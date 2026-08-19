@@ -25,6 +25,11 @@ from pathlib import Path
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# The workflows and the winget manifests live at the REPOSITORY root, which
+# stopped being this directory when the Python was moved under legacy/ for the
+# 0.8 rewrite. Walk up to whichever ancestor owns .github rather than assuming.
+REPO = next((p for p in [ROOT, *ROOT.parents] if (p / ".github").is_dir()), ROOT)
 sys.path.insert(0, str(ROOT))
 
 from voice2tts.config import Config, OutputTarget, load_config  # noqa: E402
@@ -1777,7 +1782,7 @@ def test_models_workflow() -> None:
 
     from voice2tts import translate
 
-    path = ROOT / ".github" / "workflows" / "models.yml"
+    path = REPO / ".github" / "workflows" / "models.yml"
     check("the workflow exists", path.is_file())
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
 
@@ -1848,7 +1853,7 @@ def test_release_is_gated() -> None:
     print("\n[release gating]")
     import yaml
 
-    wf = ROOT / ".github" / "workflows"
+    wf = REPO / ".github" / "workflows"
     release = yaml.safe_load((wf / "release.yml").read_text(encoding="utf-8"))
     ci = yaml.safe_load((wf / "ci.yml").read_text(encoding="utf-8"))
 
@@ -3624,7 +3629,7 @@ def test_release_powershell() -> None:
 
     import yaml
 
-    workflows = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+    workflows = sorted((REPO / ".github" / "workflows").glob("*.yml"))
     check("workflows found", bool(workflows), str([w.name for w in workflows]))
 
     # -- every pwsh block must parse -----------------------------------------
@@ -3658,7 +3663,7 @@ def test_release_powershell() -> None:
 
     # -- tag resolution actually works ---------------------------------------
     release = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+        (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
     resolve = next(
         (s for s in release["jobs"]["verify"]["steps"]
          if "version" in str(s.get("name", "")).lower() and s.get("run")), None)

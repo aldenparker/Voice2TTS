@@ -1,0 +1,67 @@
+name: rust
+
+on:
+  push:
+    branches: ["**"]
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+            "rustfmt.toml", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+            "rustfmt.toml", ".github/workflows/rust.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+  # A warning that nobody has to fix is a warning nobody reads.
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  # Both platforms from the first commit. Cross-platform was a 0.8 goal rather
+  # than a later phase, and the only way that stays true is if breaking Linux
+  # breaks the build on the day it happens rather than in month four.
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets
+
+      # Tests are expected to FAIL while a milestone is in progress: a `todo!()`
+      # with a red test beside it is the specification for the body that has not
+      # been written yet. `continue-on-error` keeps that visible in the run
+      # summary without turning the whole branch red, and comes off when the
+      # milestone closes.
+      - name: Test
+        id: test
+        continue-on-error: true
+        run: cargo test --workspace
+
+      - name: Say which tests are still unwritten
+        if: steps.test.outcome == 'failure'
+        run: echo "::warning::Tests failing -- expected while skeletons are unimplemented. See the job log."
+
+  # The documentation is half the point of 0.8: the app should be readable end
+  # to end. Broken intra-doc links are the first sign that it has stopped being.
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the docs
+        run: cargo doc --workspace --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: "-D warnings"

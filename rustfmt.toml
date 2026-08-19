@@ -1,0 +1,5 @@
+# Defaults, with one exception.
+edition = "2024"
+# 92 to match the Python side, so a ported file keeps its shape and the diff
+# against legacy/ stays readable while both exist.
+max_width = 92

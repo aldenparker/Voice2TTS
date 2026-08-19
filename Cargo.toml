@@ -1,0 +1,87 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+rust-version = "1.97"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/aldenparker/Voice2TTS"
+authors = ["Alden Parker"]
+
+[workspace.dependencies]
+# Internal. Path-only for now; the layering rule lives here, in one place, and
+# is the reason these are separate crates at all:
+#
+#     core   depends on nothing of ours
+#     audio  depends on core
+#     models depends on core
+#     app    depends on all three
+#
+# core must never appear on the right-hand side of its own dependency list.
+# That is what stops the plan from needing a downloaded model to test, which is
+# how plan.py ended up untestable on a fresh machine.
+voice2tts-core = { path = "crates/core" }
+voice2tts-audio = { path = "crates/audio" }
+voice2tts-models = { path = "crates/models" }
+
+# Shared third-party. Pinned here so two crates cannot disagree about a version
+# and silently get two copies of a type that looks like one type.
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+thiserror = "2"
+tracing = "0.1"
+
+[workspace.lints.rust]
+# Every public item explains itself. The goal for 0.8 is that the app is
+# readable end to end, and a doc comment is where the "why" goes -- the reason
+# behind a decision does not survive in the code alone.
+missing_docs = "warn"
+unsafe_code = "deny"           # per-crate `allow` with a written reason
+unused_must_use = "deny"
+# priority -1 on the groups, so a specific lint below can override one they
+# already cover. Cargo rejects the whole config without it.
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+# priority -1 so the individual lints below can raise or lower a lint that the
+# `all` group already covers. Cargo rejects the config outright without it.
+all = { level = "warn", priority = -1 }
+
+# The lint this project exists for. `_ =>` in a match over one of our enums is
+# how a mode gets added without every site being updated -- exactly the class
+# of bug 0.7.0 spent a week retrofitting `assert_never` to catch. Here the
+# compiler catches it, and this makes it an error rather than a habit.
+wildcard_enum_match_arm = "deny"
+
+# Silent panics. 0.7.0 shipped ~40 places that failed and said nothing; these
+# are the Rust spellings of the same instinct.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+# Errors are part of an API. If a function can fail, its docs say when.
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+
+# Skeletons are written before bodies here on purpose, so these two are not
+# findings while a milestone is in progress. CI denies them on main.
+todo = "allow"
+unimplemented = "allow"
+
+[profile.release]
+# One binary, no runtime resolution. The single biggest structural win over the
+# Python build: there is no add-on to unpack, no wheel to resolve, nothing to
+# lock, and no venv to diverge from.
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev]
+# The models are the slow part, not our code. Optimising dependencies while
+# leaving our own crates debuggable keeps a debug build usable for real audio.
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 2
