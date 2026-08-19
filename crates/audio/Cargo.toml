@@ -1,0 +1,17 @@
+[package]
+name = "voice2tts-audio"
+description = "Capture, playback, resampling and device enumeration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+voice2tts-core = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

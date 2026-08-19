@@ -1,0 +1,32 @@
+//! Recognition, translation, synthesis and voice activity detection.
+//!
+//! Every model this app runs, behind an interface that says what it does rather
+//! than which library does it. That boundary is not ceremony: `ct2rs` is the
+//! single largest risk in the rewrite, and if it will not build somewhere, the
+//! damage should be one crate wide.
+//!
+//! # What belongs here
+//!
+//! - Whisper, through CTranslate2
+//! - OPUS-MT translation chains, through the same
+//! - Piper synthesis, through ONNX Runtime
+//! - Silero voice activity detection, through the same
+//! - Japanese phonemisation, compiled in rather than downloaded
+//!
+//! # What does not
+//!
+//! Which model to load. That follows from the settings and the plan, both of
+//! which live in `core` — and `core` must never depend on this crate, so that
+//! working out what the app intends to do stays testable on a machine with
+//! nothing downloaded.
+//!
+//! # Proved, not present
+//!
+//! 0.7 shipped four checks that asked whether a file existed and called that
+//! installed. A model handle in this crate should only be constructible by
+//! actually loading the thing, so "checked it is there" and "proved it works"
+//! cannot be confused — see `legacy/voice2tts/probe.py` for what that cost.
+
+// See voice2tts-core: a panic is how a test reports failure, so the two lints
+// that forbid one are lifted inside test code and nowhere else.
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]

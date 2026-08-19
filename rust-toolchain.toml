@@ -1,0 +1,10 @@
+# Pinned to a channel rather than a version: a solo project does not need
+# bit-reproducible builds, but it does need CI and this machine to agree about
+# which lints exist. `stable` plus the components below is enough for that.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+# Both targets from day one. Cross-platform was a 0.8 goal, not a later phase,
+# and the cheapest way to keep it true is for `cargo check` to fail here rather
+# than in CI a week after the code was written.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]

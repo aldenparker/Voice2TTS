@@ -78,13 +78,13 @@ jobs:
             set -- $PAIRS
             for target in "$@"; do
               [ "$target" = "en" ] && continue
-              python scripts/convert_mt.py en "$target" || true
-              python scripts/convert_mt.py "$target" en || true
+              python legacy/scripts/convert_mt.py en "$target" || true
+              python legacy/scripts/convert_mt.py "$target" en || true
             done
             python -c "from pathlib import Path; import sys; sys.path.insert(0, 'scripts'); \
                        from convert_mt import write_manifest; write_manifest(Path('dist/mt'))"
           else
-            python scripts/convert_mt.py --all
+            python legacy/scripts/convert_mt.py --all
           fi
 
       # A manifest listing pairs whose archives failed to upload would send

@@ -1,0 +1,22 @@
+[package]
+name = "voice2tts"
+description = "Speak, get recognised, get re-spoken through a virtual microphone."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "voice2tts"
+path = "src/main.rs"
+
+[dependencies]
+voice2tts-core = { workspace = true }
+voice2tts-audio = { workspace = true }
+voice2tts-models = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true
