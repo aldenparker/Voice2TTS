@@ -17,7 +17,7 @@ order, and how we know a milestone is done.
 
 A cross-platform Voice2TTS with the whole signal chain, both translation
 methods, both recognition modes, a settings interface and a tray — on Windows
-and Linux, in CPU and CUDA builds.
+and Linux, from one binary that uses the GPU when the machine has one.
 
 ## What 0.8 is not
 
