@@ -124,15 +124,38 @@ detection needs no hotkey and is already a first-class mode, so on an
 unsupported compositor the setup recommends it rather than offering a binding
 that silently never fires.
 
-### Two builds, one tree
+### One binary, CUDA loaded at runtime
 
-CUDA is a build-time property of CTranslate2, so it is a Cargo feature and two
-installers: `voice2tts` and `voice2tts-cuda`. The feature flows
-`app → models → ct2rs`.
+`ct2rs` exposes CTranslate2's `CUDA_DYNAMIC_LOADING` as the `cuda-dynamic-loading`
+feature: cuBLAS and cuDNN are loaded when the binary starts rather than linked
+into it. So **one build runs everywhere** — it uses the GPU where the runtime
+libraries are present and falls back to CPU where they are not.
 
-GitHub runners have no NVIDIA hardware, so **CUDA builds are compile-verified in
-CI and run-verified only on real hardware.** That is a standing limitation, not
-a gap to close.
+This is not novel. It is the same mechanism the `ctranslate2` Python wheel uses,
+which is precisely why 0.7's "GPU pack" was 1.9 GB of NVIDIA DLLs and not a
+different CTranslate2. There is no second build to make.
+
+`ort` needs no compilation at all on this axis: its default strategy downloads
+prebuilt ONNX Runtime from Microsoft, and CUDA is one of the execution providers
+available that way.
+
+How the runtime libraries reach a user is the usual platform asymmetry:
+
+| | Windows | Linux |
+|---|---|---|
+| cuBLAS / cuDNN | no package manager, so the app offers to fetch them | from the distro; we document the package name |
+
+That is the same shape as the virtual microphone — the capability differs by
+platform, so the type says so rather than one side pretending.
+
+**Build prerequisites:** CMake, a C++ toolchain, the CUDA toolkit, and
+`CUDA_TOOLKIT_ROOT_DIR` set. `Jimver/cuda-toolkit` handles it in CI. Compiling
+CTranslate2 with `nvcc` across SM architectures is slow — that is a caching
+problem, and `cuda-small-binary` compresses the device code.
+
+GitHub runners have no NVIDIA hardware, so **the CUDA path is compile-verified
+in CI and run-verified only on real hardware.** A standing limitation, not a gap
+to close.
 
 ### No add-on packs
 
@@ -152,18 +175,22 @@ while a milestone is open; that is the specification working as intended.
 One throwaway binary that proves every load-bearing dependency, on both targets,
 in CI. Nothing else starts until this passes.
 
-- `ct2rs` transcribes a WAV with a converted Whisper model — **CPU**
-- `ct2rs` transcribes with **CUDA on Windows**, built from source
+- `ct2rs` transcribes a WAV with a converted Whisper model
 - `ct2rs` translates a sentence through a Marian pair
+- the same binary, built with `cuda` + `cuda-dynamic-loading`, **runs on a
+  machine with no CUDA runtime present** and uses the GPU on one that has it
 - `ort` synthesises through a Piper voice
 - `ort` runs Silero and returns speech probabilities
 - `jpreprocess` phonemises Japanese without a downloaded dictionary
 - `cpal` opens capture and playback on Windows and Linux
 
 **Exit:** all seven, on `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`,
-built in CI. **If `ct2rs` will not build with CUDA, stop and re-decide the GPU
-question before writing anything else** — that answer is worth two weeks, not
-six months.
+built in CI. The third is the one that would change a decision if it failed —
+but it is a well-trodden path, not an open question, so treat a failure as a
+configuration problem to solve rather than a reason to re-plan.
+
+**Also worth settling here:** how long a clean CUDA build takes and whether the
+CMake output can be cached in CI. That is the real friction on this axis.
 
 **Prerequisites on this machine:** CMake, Ninja, the Desktop development with
 C++ workload, and the CUDA toolkit. None are installed yet.
@@ -258,13 +285,16 @@ documentation.
 
 ### M8 — Packaging and updates
 
-- Windows: Inno Setup, CPU and CUDA
+- Windows: Inno Setup. One installer — there is no CPU/CUDA variant to pick.
 - Linux: `.deb`, `.rpm`, AppImage. **Not Flatpak** — its sandbox fights both
   PipeWire device creation and global shortcuts.
-- the updater, aware of which build variant it is
+- the CUDA runtime libraries: an in-app fetch on Windows, documented distro
+  packages on Linux
+- the updater
 - release workflow gating on the full test suite
 
-**Exit:** a clean VM of each platform installs, runs, and updates.
+**Exit:** a clean VM of each platform installs, runs, and updates — and a
+Windows VM with no CUDA anywhere runs on CPU without complaint.
 
 ### M9 — 0.8.0
 
@@ -298,7 +328,7 @@ Every legacy module, and where it goes. Nothing is dropped silently.
 | `paths`, `platform_win` | M3, M7 | `directories`, one trait per capability |
 | `perf` | M7 | inside diagnostics |
 | `jppack`, `probe`, `cuda` | **gone** | Japanese compiles in; nothing to prove at runtime |
-| `gpupack` | **gone** | a build variant, not a download |
+| `gpupack` | M8, much smaller | CUDA is compiled in and loaded at runtime; only the NVIDIA runtime libraries are fetched, and only on Windows |
 | `profiles` | **backlog** | three-quarters built in 0.7; comes back designed or not at all |
 | `recorder`, `dataset`, `prompts`, `training`, `checkpoints`, `studioui`, `studiopack` | **0.9** | the Voice Studio |
 | `designer`, `dsp`, `v2tvoice` | **0.9** | voice design; depends on the Studio's model handling |
@@ -307,8 +337,10 @@ Every legacy module, and where it goes. Nothing is dropped silently.
 
 ## Risks
 
-1. **`ct2rs` will not build with CUDA.** Kills the GPU decision and possibly the
-   dependency. M0 exists to find out in two weeks.
+1. **`ort` is a release candidate.** 2.0 has been in RC a long while and is what
+   everyone uses, but a pre-release is a load-bearing dependency for synthesis
+   and voice detection both. Mitigation: it sits behind the `models` crate, so
+   a change lands in one place.
 2. **M6 never ends.** GUI work always overruns and Slint is unfamiliar.
    Mitigation: M3 ships a usable headless binary, so a stalled interface still
    leaves something that works.
@@ -316,8 +348,10 @@ Every legacy module, and where it goes. Nothing is dropped silently.
    are the present. Target PipeWire, degrade to Pulse, document that bare ALSA
    gets no virtual mic.
 4. **Wayland push-to-talk is unsolvable on wlroots.** Product answer, above.
-5. **The build matrix doubles.** Two platforms × two GPU variants. Mitigation:
-   CI builds all four, tests the two CPU ones, and CUDA is run-verified by hand.
+5. **CUDA build time.** Compiling CTranslate2 with `nvcc` across SM
+   architectures is slow, and it is on the critical path of every clean build.
+   Mitigation: cache the CMake output in CI, `cuda-small-binary`, and measure it
+   at M0 so the number is known rather than discovered.
 6. **A substituted dependency is subtly worse** — `cpal` device enumeration,
    `rubato` resampling. Mitigation: measure at M3 and M5 rather than assuming
    0.7's numbers carry.
