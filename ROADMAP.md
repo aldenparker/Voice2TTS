@@ -170,10 +170,36 @@ class of bug that produced three of the last four 0.7 reports.
 Each ends with something runnable and a stated exit criterion. Tests are red
 while a milestone is open; that is the specification working as intended.
 
-### M0 — Foundations spike ⟵ **6 of 7 passing**
+### M0 — Foundations spike ✅ **DONE — 7 of 7**
 
-**Findings so far.** Every one of these would have cost an afternoon in a later
-milestone, which is what the spike is for.
+Every load-bearing dependency builds and runs. Nothing found here changes the
+plan; several things found here would have cost an afternoon each in a later
+milestone, which is what a spike is for.
+
+**The GPU decision is proven.** The same binary, built once with
+`cuda` + `cuda-dynamic-loading`:
+
+| | |
+|---|---|
+| CUDA runtime present | `CUDA ran` **and** `CPU ran`, in one process |
+| CUDA runtime absent | CUDA declines (`cublas64_12.dll is not found`), CPU runs |
+
+That is the property the whole packaging decision rests on, and it holds. One
+build, one installer, no variant for the updater to track.
+
+**Numbers, measured rather than assumed:**
+
+| | |
+|---|---|
+| CTranslate2 from source, CPU | 76 s |
+| CTranslate2 from source, CUDA | 10 m 43 s |
+| espeak-ng from source | 48 s |
+| debug binary with CUDA device code | 123 MB |
+
+The CUDA figure is the only slow one, and only on a clean build. Risk 5 stands
+but is smaller than written: cache the CMake output in CI and it is paid once.
+
+**Findings.**
 
 | | |
 |---|---|
@@ -187,10 +213,26 @@ milestone, which is what the spike is for.
 | **Build time is a non-issue** | CTranslate2 CPU from source: **76 s**. espeak-ng: **48 s**. Risk 5 was overstated. |
 | **`load-dynamic` fails by hanging** | With no library to open, the first call sits using no CPU rather than erroring. Guard on `ORT_DYLIB_PATH` before touching ort. |
 
-**Blocked on one thing:** the CUDA check. CTranslate2 calls the deprecated
-`find_package(CUDA)`, and `FindCUDA.cmake` is **broken in CMake 4.4** — the
-installed CMake is too new. `winget install Kitware.CMake --version 3.31.8`.
-The CUDA VS integration is present and correct; only the CMake version is wrong.
+**And one that cost an unnecessary install, recorded so nobody repeats it.**
+The CUDA configure failed with
+
+```
+CMake Error at .../FindCUDA.cmake:930 (find_program):
+  Syntax error in cmake code ... Invalid character escape '\P'.
+  ...PATHS;C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9;...
+```
+
+which reads like a broken CMake module and is not. **CMake treats a backslash
+as an escape character**, so a Windows path handed to `CUDA_TOOLKIT_ROOT_DIR`
+falls apart on `\P`. The fix is forward slashes:
+
+```
+CUDA_TOOLKIT_ROOT_DIR=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9
+```
+
+The error was identical under CMake 4.4 and 3.31, so the version was never
+involved. **Any build script that sets a CMake path variable on Windows has to
+normalise the separators**, and 0.8's own build will need to.
 
 
 

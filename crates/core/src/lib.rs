@@ -1,10 +1,10 @@
-//! What the app is, expressed as types. No I/O, no threads, no models.
+﻿//! What the app is, expressed as types. No I/O, no threads, no models.
 //!
 //! Everything in here is a pure function of its arguments, which is what makes
 //! it testable on a machine that has downloaded nothing. That is not an
 //! aesthetic preference: in 0.7 the equivalent module imported the translation
 //! catalogue to work out a language route, so the tests for "which voice is
-//! right for this output" quietly needed a model on disk — and four of them
+//! right for this output" quietly needed a model on disk â€” and four of them
 //! passed here and failed in CI for exactly that reason.
 //!
 //! # What belongs here
@@ -35,4 +35,5 @@
 pub mod advice;
 pub mod language;
 pub mod modes;
+pub mod settings;
 pub mod units;
