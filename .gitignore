@@ -62,3 +62,6 @@ env/
 Thumbs.db
 desktop.ini
 *.lnk
+
+# The M0 spike builds CTranslate2 and espeak-ng from source.
+spike/target/

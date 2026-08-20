@@ -1,0 +1,39 @@
+﻿# M0 -- the foundations spike. Throwaway.
+#
+# Deliberately NOT a workspace member: this code is allowed to be ugly, and the
+# three tenets do not apply to an experiment whose only job is to answer "does
+# this build and run". Deleted when M0 closes.
+[workspace]
+
+[package]
+name = "spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+# Nothing gated needs a C++ toolchain. Run `cargo run` with no features on a
+# bare machine and three of the checks still report.
+default = []
+
+# espeak-ng is built from source by espeak-rs-sys, so this needs CMake AND
+# libclang (bindgen). Piper cannot phonemise anything but Japanese without it.
+piper = ["dep:piper-rs"]
+
+# CTranslate2, built from source. Needs CMake and a C++ toolchain.
+ct2 = ["dep:ct2rs"]
+
+# The claim this whole spike exists to test: one binary that uses the GPU when
+# the runtime libraries are present and falls back to CPU when they are not.
+cuda = ["ct2", "ct2rs/cuda", "ct2rs/cuda-dynamic-loading"]
+
+[dependencies]
+anyhow = "1"
+cpal = "0.18"
+hound = "3"                      # read the test WAV without writing a parser
+jpreprocess = { version = "0.15", features = ["naist-jdic"] }
+
+ort = { version = "2.0.0-rc.12", features = ["download-binaries", "load-dynamic", "copy-dylibs"] }
+
+ct2rs = { version = "0.10", features = ["whisper"], optional = true }
+piper-rs = { version = "0.2", optional = true }
