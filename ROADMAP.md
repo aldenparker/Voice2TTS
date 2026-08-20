@@ -170,7 +170,29 @@ class of bug that produced three of the last four 0.7 reports.
 Each ends with something runnable and a stated exit criterion. Tests are red
 while a milestone is open; that is the specification working as intended.
 
-### M0 — Foundations spike ⟵ **the go/no-go**
+### M0 — Foundations spike ⟵ **6 of 7 passing**
+
+**Findings so far.** Every one of these would have cost an afternoon in a later
+milestone, which is what the spike is for.
+
+| | |
+|---|---|
+| **`jpreprocess` works, dictionary compiled in** | `一人で行きます` phonemises — the `人` reading ambiguity that needed 42 MB of sudachi in 0.7 and silently produced 0.0 s of audio without it. The Japanese add-on can stop existing. |
+| **Translation is correct** | `"Hello, can you hear me?"` → `"Hallo, kannst du mich hören?"`, through the `en_de` pair 0.7 published. |
+| **`ort` and `ct2rs` cannot both be statically linked** | `ort_sys` and `sentencepiece_sys` each embed protobuf, and `ort_sys` is `/MD` where CTranslate2 is `/MT`. **ONNX Runtime must be loaded dynamically**, which we would do anyway. |
+| **CTranslate2 needs the static CRT** | `-C target-feature=+crt-static`, or a wall of `LNK2038` that reads like a catastrophe. Bonus: the shipped binary then needs no VC++ redistributable. |
+| **`piper-rs` cannot load a multi-character phoneme map** | It deserialises phoneme keys as `char`, so `"aɪ"` fails at *load*. Not just Japanese — any diphthong voice. **Expect to own the Piper wrapper.** |
+| **Systran models ship no `preprocessor_config.json`** | `ct2rs::Whisper::new` requires one. Either write it at download time or drive `ct2rs::sys::Whisper` with our own mel. |
+| **Our translation pairs are laid out wrong for `ct2rs`** | Model in `model/`, tokenizers one level up. `Translator::new` wants them together. A publishing-side fix. |
+| **Build time is a non-issue** | CTranslate2 CPU from source: **76 s**. espeak-ng: **48 s**. Risk 5 was overstated. |
+| **`load-dynamic` fails by hanging** | With no library to open, the first call sits using no CPU rather than erroring. Guard on `ORT_DYLIB_PATH` before touching ort. |
+
+**Blocked on one thing:** the CUDA check. CTranslate2 calls the deprecated
+`find_package(CUDA)`, and `FindCUDA.cmake` is **broken in CMake 4.4** — the
+installed CMake is too new. `winget install Kitware.CMake --version 3.31.8`.
+The CUDA VS integration is present and correct; only the CMake version is wrong.
+
+
 
 One throwaway binary that proves every load-bearing dependency, on both targets,
 in CI. Nothing else starts until this passes.

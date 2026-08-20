@@ -33,6 +33,28 @@ pub fn check() -> Outcome {
         return Outcome::Skip(format!("{} is not there", model.display()));
     }
 
+    // `load-dynamic` means ort does NOT link ONNX Runtime -- it opens the
+    // library at runtime, and `download-binaries` does not supply one. With
+    // nothing to open, the first call HANGS rather than failing, which cost
+    // twenty minutes of watching a process use no CPU. Check first and say so.
+    match std::env::var_os("ORT_DYLIB_PATH") {
+        Some(path) if std::path::Path::new(&path).is_file() => {}
+        Some(path) => {
+            return Outcome::Fail(format!(
+                "ORT_DYLIB_PATH points at {}, which is not there",
+                std::path::Path::new(&path).display()
+            ));
+        }
+        None => {
+            return Outcome::Skip(
+                "ORT_DYLIB_PATH is unset. ort is built with `load-dynamic`, so it \
+                 opens onnxruntime at runtime and needs to be told where -- \
+                 without it the first call hangs silently."
+                    .into(),
+            );
+        }
+    }
+
     let mut session = match Session::builder().and_then(|mut b| b.commit_from_file(&model)) {
         Ok(s) => s,
         Err(e) => return Outcome::Fail(format!("ort will not load the model: {e}")),
