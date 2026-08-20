@@ -10,8 +10,10 @@ ask, or propose and wait.
 ## Layout
 
 - `crates/` — the 0.8 Rust workspace. `core`, `audio`, `models`, `app`.
-- `legacy/` — the 0.7 Python app. Reference and differential baseline, still
-  runs, still gated by its own CI. Deleted before this branch merges.
+- `legacy/` — the 0.7 Python app. **A catalogue of features and of hard-won
+  facts, not a specification.** Read it to find out *what* the app does and what
+  was measured; do not treat *how* it does it as settled, and do not run it.
+  0.8 is a rethink, not a port. Deleted before this branch merges.
 - `RUST_REWRITE.md` — why the rewrite, and its risks.
 - `crates/README.md` — the working guide, in prose.
 

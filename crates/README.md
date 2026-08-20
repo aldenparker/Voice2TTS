@@ -10,9 +10,14 @@ crates/core     modes, settings, the speech plan, substitution rules
 crates/audio    capture, playback, resampling, device enumeration
 crates/models   Whisper, translation, Piper, VAD, Japanese phonemisation
 crates/app      the binary: wiring, logging, command line
-legacy/         the 0.7 Python app. Reference and differential baseline.
-                Deleted before this branch merges back.
+legacy/         the 0.7 Python app. A catalogue of features and measured
+                facts -- not a specification, and not run. Deleted before
+                this branch merges back.
 ```
+
+0.8 is a rethink, not a port. Read `legacy/` to find out *what* the app does and
+what was actually measured; treat *how* it does it as one answer among several,
+and usually one shaped by what Python made easy.
 
 `engine`, `platform` and `ui` get created when there is something to put in
 them. An empty crate is a file you have to read past.
