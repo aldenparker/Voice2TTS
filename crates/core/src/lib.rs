@@ -20,9 +20,17 @@
 //! thread. If a function here needs one of those, the design is wrong and the
 //! shape to reach for is: take the answer as an argument.
 
-// `unwrap` and `expect` are how a test reports a failure: the panic and its
-// message ARE the mechanism, not a mistake. They stay warned-about in real
-// code, where a panic is a crash somebody has to read a stack trace to explain.
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        reason = "a panic and its message ARE how a test reports failure. They \
+                  stay warned-about in real code, where a panic is a crash \
+                  somebody has to read a stack trace to explain."
+    )
+)]
 
 pub mod modes;
+pub mod units;
