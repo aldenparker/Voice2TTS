@@ -33,40 +33,134 @@ toml = "0.9"
 thiserror = "2"
 tracing = "0.1"
 
+# Tenet 1 -- a struct is built by a constructor, never by a literal. `bon`
+# generates typestate builders, so a missing required field is a compile error
+# rather than a runtime check. Used where a constructor would take more than
+# about four arguments or has optional ones.
+bon = "3.9"
+
+# Tenet 3 -- if it can be a type, it is one. `nutype` generates newtypes whose
+# only constructor validates, so an out-of-range value cannot be held at all.
+# This is the bottom rung of the ladder in `core::units`: reach for an enum or
+# a struct with real fields first, and use this when the value space is a
+# genuinely open range.
+nutype = { version = "0.7", features = ["serde"] }
+
+# ===========================================================================
+# THE THREE TENETS, as lints. `crates/README.md` explains them in prose and
+# `CLAUDE.md` binds them for anything working in this tree; this is where they
+# are actually enforced.
+#
+#   1. A struct is built by a constructor, never by a literal.
+#   2. Clippy is strict, and does the work of keeping us honest.
+#   3. Ambiguity is the enemy: if it can be a type, it is one.
+#
+# CI runs with `-D warnings`, so everything below is effectively an error the
+# moment it reaches a branch. `warn` locally leaves room to think mid-edit.
+# ===========================================================================
+
 [workspace.lints.rust]
 # Every public item explains itself. The goal for 0.8 is that the app is
 # readable end to end, and a doc comment is where the "why" goes -- the reason
 # behind a decision does not survive in the code alone.
 missing_docs = "warn"
-unsafe_code = "deny"           # per-crate `allow` with a written reason
+missing_debug_implementations = "warn"
+unsafe_code = "deny"           # per-crate `expect` with a written reason
 unused_must_use = "deny"
+unreachable_pub = "warn"       # `pub` inside a private module is a lie
 # priority -1 on the groups, so a specific lint below can override one they
 # already cover. Cargo rejects the whole config without it.
 rust_2018_idioms = { level = "warn", priority = -1 }
 
 [workspace.lints.clippy]
 # priority -1 so the individual lints below can raise or lower a lint that the
-# `all` group already covers. Cargo rejects the config outright without it.
+# groups already cover. Cargo rejects the config outright without it.
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# nursery is where clippy puts lints it is still refining. Worth having, at a
+# cost: a new stable toolchain can add one and turn CI red on a commit that
+# changed nothing. When that happens the fix is to allow the new lint here with
+# a reason, not to drop the group.
+nursery = { level = "warn", priority = -1 }
 
-# The lint this project exists for. `_ =>` in a match over one of our enums is
-# how a mode gets added without every site being updated -- exactly the class
-# of bug 0.7.0 spent a week retrofitting `assert_never` to catch. Here the
-# compiler catches it, and this makes it an error rather than a habit.
+# --- Tenet 1: no raw struct initialisation -------------------------------
+# `exhaustive_structs` asks every public struct to be `#[non_exhaustive]`,
+# which is what stops another crate writing `Config { .. }`. Combined with
+# private fields, the only literal left in the codebase is the one inside the
+# constructor, in the module that defines the type -- which is the point.
+exhaustive_structs = "warn"
+partial_pub_fields = "warn"
+
+# ...and its deliberate opposite. `exhaustive_enums` would push us to mark
+# enums `#[non_exhaustive]` too, which FORCES every downstream crate to write a
+# `_ =>` arm -- destroying the one property this rewrite exists for. Structs
+# are closed to construction; enums stay open to exhaustive matching.
+exhaustive_enums = "allow"
+
+# The lint this project exists for. `_ =>` over one of our enums is how a mode
+# gets added without every site being updated -- exactly the class of bug 0.7
+# spent a week retrofitting `assert_never` to catch.
 wildcard_enum_match_arm = "deny"
 
-# Silent panics. 0.7.0 shipped ~40 places that failed and said nothing; these
-# are the Rust spellings of the same instinct.
+# --- Tenet 3: ambiguity is the enemy -------------------------------------
+# `as` silently truncates, wraps and changes sign. TryFrom says what happens.
+as_conversions = "warn"
+# An unsuffixed literal defaults to i32 or f64, which is a type nobody chose.
+default_numeric_fallback = "warn"
+# A name that means two things in one scope is the cheapest ambiguity there is.
+shadow_unrelated = "warn"
+# A parameter renamed between declaration and definition reads as two APIs.
+renamed_function_params = "warn"
+# `impl Trait` in argument position hides what the caller may pass.
+impl_trait_in_params = "warn"
+float_cmp = "warn"
+# Byte-slicing a string panics mid-character. This app handles Japanese.
+string_slice = "warn"
+str_to_string = "warn"
+
+# --- Silent failure ------------------------------------------------------
+# 0.7 shipped ~40 places that failed and said nothing. These are the Rust
+# spellings of the same instinct.
 unwrap_used = "warn"
 expect_used = "warn"
+unwrap_in_result = "warn"
 panic = "warn"
+unreachable = "warn"
+try_err = "warn"
+missing_assert_message = "warn"
+verbose_file_reads = "warn"
+mem_forget = "warn"
+rc_buffer = "warn"
 
 # Errors are part of an API. If a function can fail, its docs say when.
 missing_errors_doc = "warn"
 missing_panics_doc = "warn"
 
+# --- Keeping the lints themselves honest ---------------------------------
+# `#[expect]` over `#[allow]`: an expectation that stops being needed becomes a
+# warning, so a silenced lint cannot outlive the reason it was silenced.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+self_named_module_files = "warn"       # `foo.rs`, never `foo/mod.rs`
+
+# --- Deliberately off ----------------------------------------------------
+# Bounds checks and checked arithmetic are the right default for software that
+# parses hostile input. This parses its own settings file and processes audio
+# it captured itself, and the cost -- every `buf[i]` becoming `.get(i)?`, every
+# `a + b` becoming `a.checked_add(b)?` -- buys very little here and is paid on
+# every line of DSP.
+indexing_slicing = "allow"
+arithmetic_side_effects = "allow"
+
+# `voice2tts_core::modes::TriggerMode` is a good name, not a repetition.
+module_name_repetitions = "allow"
+# `#[must_use]` is worth putting where it carries meaning. Everywhere is noise.
+must_use_candidate = "allow"
+
 # Skeletons are written before bodies here on purpose, so these two are not
-# findings while a milestone is in progress. CI denies them on main.
+# findings while a milestone is open. See `crates/README.md`.
 todo = "allow"
 unimplemented = "allow"
 

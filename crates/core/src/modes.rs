@@ -29,13 +29,41 @@ use serde::{Deserialize, Serialize};
 /// Carries the offending text and what was expected, because the message the
 /// user sees has to name both — "unknown mode" on its own is not something
 /// anybody can act on.
+///
+/// `#[non_exhaustive]` and private fields are tenet 1: the only way to make one
+/// is [`UnknownValue::new`], so a caller cannot assemble a half-filled error
+/// that reads as though it knew what it wanted.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{found:?} is not one of: {expected}")]
+#[error("{found:?} is not one of: {}", .expected.join(", "))]
+#[non_exhaustive]
 pub struct UnknownValue {
-    /// Exactly what the file said, quoted back.
-    pub found: String,
-    /// The legal values, comma separated, for the message.
-    pub expected: String,
+    found: String,
+    expected: &'static [&'static str],
+}
+
+impl UnknownValue {
+    /// Record a value the settings file offered and this build does not have.
+    ///
+    /// `expected` is the slice rather than a joined string on purpose: the
+    /// interface wants the values one at a time to offer them, and the log
+    /// wants them joined. Joining early throws away the only structure there
+    /// was, and every caller then re-splits it.
+    #[must_use]
+    pub fn new(_found: &str, _expected: &'static [&'static str]) -> Self {
+        todo!("store the two; see the tests at the bottom of this module")
+    }
+
+    /// Exactly what the file said, quoted back to the user.
+    #[must_use]
+    pub fn found(&self) -> &str {
+        todo!("return the stored text")
+    }
+
+    /// Every value this build would have accepted, in the order to offer them.
+    #[must_use]
+    pub fn expected(&self) -> &'static [&'static str] {
+        todo!("return the stored slice")
+    }
 }
 
 /// How the app decides you have started talking.
@@ -67,9 +95,11 @@ pub enum RecognitionMode {
     Streaming,
 }
 
-/// What we ask the recogniser for. Derived from how translation happens, never
-/// stored — storing it beside the other translation setting is what let the two
-/// disagree, and produce English while every report said German.
+/// What we ask the recogniser for.
+///
+/// Derived from how translation happens, never stored — storing it beside the
+/// other translation setting is what let the two disagree, and produce English
+/// while every report said German.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WhisperTask {
     /// Emit what was said, in the language it was said in.
@@ -102,9 +132,9 @@ pub enum SttDevice {
     Cpu,
 }
 
-/// CTranslate2 quantisation. `Auto` is float16 on CUDA, int8 on CPU.
+/// `CTranslate2` quantisation. `Auto` is float16 on CUDA, int8 on CPU.
 ///
-/// These names are CTranslate2's, not ours: an unrecognised one reaches the
+/// These names are `CTranslate2`'s, not ours: an unrecognised one reaches the
 /// model loader and fails there, with a message about nothing the user typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -196,9 +226,27 @@ mod tests {
     #[test]
     fn refuses_anything_else_and_says_what_it_wanted() {
         let refused = TriggerMode::parse("telepathy").expect_err("should refuse");
-        assert_eq!(refused.found, "telepathy");
-        assert!(refused.expected.contains("ptt"), "{}", refused.expected);
-        assert!(refused.expected.contains("vad"), "{}", refused.expected);
+        assert_eq!(
+            refused.found(),
+            "telepathy",
+            "quote back what the file said"
+        );
+        assert!(
+            refused.expected().contains(&"ptt"),
+            "the message has to name the choices: {refused:?}"
+        );
+        assert!(refused.expected().contains(&"vad"), "{refused:?}");
+    }
+
+    /// The rendered message is what a user actually sees, so it is worth a test
+    /// of its own — the fields being right does not mean the sentence is.
+    #[test]
+    fn reads_as_a_sentence_someone_can_act_on() {
+        let refused = UnknownValue::new("telepathy", &["ptt", "vad", "both"]);
+        assert_eq!(
+            refused.to_string(),
+            r#""telepathy" is not one of: ptt, vad, both"#
+        );
     }
 
     /// `ALL` is written by hand, so this is what stops it going stale when a

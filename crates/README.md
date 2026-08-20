@@ -69,20 +69,69 @@ failing the branch.
 The doc comment carries the *why*. That is the part that does not survive in
 the code, and the reason 0.7's modules are readable two years on.
 
-## Lints worth knowing
+## The three tenets
 
-Set once in the workspace `Cargo.toml`, inherited by every crate.
+Set once in the workspace `Cargo.toml`, inherited by every crate, and denied in
+CI. `CLAUDE.md` states them for anything working in this tree.
+
+### 1. A struct is built by a constructor, never by a literal
+
+Fields are private, public structs are `#[non_exhaustive]`, and
+`clippy::exhaustive_structs` catches one you forgot. Between those, the only
+struct literal left is the one inside the constructor, in the module that
+defines the type — which is where it has to be.
+
+Optional fields mean a builder, and the builder comes from `bon`: its typestate
+builders make a missing required field a compile error rather than a runtime
+check.
+
+**Enums are the deliberate opposite.** `clippy::exhaustive_enums` would push
+them to `#[non_exhaustive]` too, which *forces* every downstream crate to write
+a `_ =>` arm — destroying the one property this rewrite exists for. So:
+
+> Structs are closed to construction. Enums stay open to exhaustive matching.
+
+### 2. Clippy does the heavy lifting
+
+`pedantic` + `nursery` + a curated set from `restriction`. Silence a lint with
+`#[expect(..., reason = "...")]` and never `#[allow]` — an expectation that stops
+being needed becomes a warning, so a silenced lint cannot outlive its reason.
 
 | Lint | Why it is here |
 |---|---|
-| `clippy::wildcard_enum_match_arm` = **deny** | `_ =>` over one of our enums is how a mode gets added without every site being updated. This is the lint the rewrite exists for. |
-| `unsafe_code` = deny | Per-crate `allow` with a written reason, if `audio` ever genuinely needs it. |
-| `missing_docs` = warn | Every public item explains itself. |
-| `clippy::unwrap_used`, `expect_used`, `panic` = warn | The Rust spellings of `except: pass`. |
-| `clippy::todo` = allow | Skeletons are written before bodies here on purpose. |
+| `wildcard_enum_match_arm` = **deny** | `_ =>` over one of our enums is how a mode gets added without every site being updated. The lint the rewrite exists for. |
+| `exhaustive_structs` | Tenet 1, in one line. |
+| `as_conversions` | `as` silently truncates, wraps and changes sign. `TryFrom` says what happens. |
+| `default_numeric_fallback` | An unsuffixed literal defaults to `i32` or `f64` — a type nobody chose. |
+| `string_slice` | Byte-slicing a string panics mid-character. This app handles Japanese. |
+| `shadow_unrelated`, `renamed_function_params` | The cheapest ambiguities there are. |
+| `unwrap_used`, `expect_used`, `panic`, `unreachable` | The Rust spellings of `except: pass`. |
+| `allow_attributes`, `allow_attributes_without_reason` | Keeps the lint config itself honest. |
 
-`unwrap` and `expect` are allowed inside `#[cfg(test)]` — a panic with a message
+Two are deliberately **off**: `indexing_slicing` and `arithmetic_side_effects`.
+Bounds checks and checked arithmetic are right for software parsing hostile
+input; this parses its own settings file and processes audio it captured itself,
+and the cost is paid on every line of DSP.
+
+`unwrap` and `expect` are lifted inside `#[cfg(test)]` — a panic with a message
 is how a test reports failure, not a mistake.
+
+### 3. If it can be a type, it is one
+
+A ladder, not a binary. Reach for the highest rung the value supports;
+`core/src/units.rs` documents it in full and demonstrates rung 3.
+
+| Rung | When | Example |
+|---|---|---|
+| **Enum** | the value space is closed and known | `TriggerMode` |
+| **Struct with real fields** | the value is compound | `Hotkey { modifiers, key }`, never `"ctrl+alt+v"` |
+| **Validated newtype** (`nutype`) | a genuinely open range | `BeamSize(1..=10)`, `NonZeroU64` over a `u64` that must not be zero |
+| **Bare `String`** | text with no shape | a substitution pattern, a window title, the raw side of a file being parsed |
+
+Rung 4 is where 0.7 sat for nearly everything, and it is where
+`review_timeout_s = 0` came to mean "wait forever" in a setting documented to do
+the opposite. `core::units::ReviewTimeout` is that bug with nowhere left to
+live.
 
 ## A note about OneDrive
 

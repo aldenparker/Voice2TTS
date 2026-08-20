@@ -7,7 +7,7 @@
 //!
 //! # What belongs here
 //!
-//! - Whisper, through CTranslate2
+//! - Whisper, through `CTranslate2`
 //! - OPUS-MT translation chains, through the same
 //! - Piper synthesis, through ONNX Runtime
 //! - Silero voice activity detection, through the same
@@ -27,6 +27,14 @@
 //! actually loading the thing, so "checked it is there" and "proved it works"
 //! cannot be confused — see `legacy/voice2tts/probe.py` for what that cost.
 
-// See voice2tts-core: a panic is how a test reports failure, so the two lints
-// that forbid one are lifted inside test code and nowhere else.
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        reason = "see voice2tts-core: a panic and its message ARE how a test
+                  reports failure, so the lints that forbid one are lifted
+                  inside test code and nowhere else."
+    )
+)]

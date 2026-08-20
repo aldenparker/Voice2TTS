@@ -22,9 +22,17 @@
 //!
 //! `cpal` covers WASAPI and ALSA/PipeWire, but *creating* a virtual microphone
 //! does not belong here — it is a platform capability with genuinely different
-//! answers (a driver the user installs on Windows, a PipeWire node the app can
+//! answers (a driver the user installs on Windows, a `PipeWire` node the app can
 //! make for itself on Linux) and it will live behind a platform trait.
 
-// See voice2tts-core: a panic is how a test reports failure, so the two lints
-// that forbid one are lifted inside test code and nowhere else.
-#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        reason = "see voice2tts-core: a panic and its message ARE how a test
+                  reports failure, so the lints that forbid one are lifted
+                  inside test code and nowhere else."
+    )
+)]
