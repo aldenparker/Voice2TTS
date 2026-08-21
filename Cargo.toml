@@ -183,6 +183,12 @@ arboard = "3.6"
 # presses can only offer press-to-toggle.
 global-hotkey = "0.8"
 
+# Starting with the desktop, and refusing to start twice. Both are one platform
+# API each, both are places a user has a right to know about, and both are the
+# sort of thing that is three hundred lines of `windows-sys` if written here.
+auto-launch = "0.6"
+single-instance = "0.3"
+
 clap = "4"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"

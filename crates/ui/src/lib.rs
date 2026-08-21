@@ -35,5 +35,7 @@ mod clipboard;
 mod form;
 mod keys;
 mod shell;
+mod startup;
 
-pub use shell::{UiFault, run};
+pub use shell::{Hidden, UiFault, run};
+pub use startup::already_running;

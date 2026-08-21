@@ -503,9 +503,18 @@ pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
 ///
 /// [`Fault`] when the settings cannot be read, the runtime will not load, or
 /// the platform will not give us a window.
-pub(crate) fn window(places: &Places) -> Result<(), Fault> {
-    voice2tts_ui::run(places.clone())?;
-    Ok(())
+pub(crate) fn window(places: &Places, hidden: voice2tts_ui::Hidden) -> Result<(), Fault> {
+    match voice2tts_ui::run(places.clone(), hidden) {
+        Ok(()) => Ok(()),
+        // Not an error: starting the app twice is something people do by
+        // accident all day, and an error for it would be rude. It says where
+        // the first copy is and stops.
+        Err(why) if why.is_already_running() => {
+            report::line(&why.to_string());
+            Ok(())
+        }
+        Err(why) => Err(Fault::from(why)),
+    }
 }
 
 /// `voice2tts transcribe <file>` — recognise a WAV.

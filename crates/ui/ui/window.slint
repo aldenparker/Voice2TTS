@@ -86,6 +86,7 @@ export component MainWindow inherits Window {
     // Zero means review is off. Not "no timeout" -- that was the 0.7 bug.
     in-out property <int> review-seconds: 0;
     in-out property <float> monitor-gain: 1.0;
+    in-out property <bool> start-with-desktop: false;
     in-out property <string> talk-key;
     in-out property <string> clipboard-key;
     in-out property <string> stop-key;
@@ -516,6 +517,14 @@ export component MainWindow inherits Window {
                     VerticalBox {
                         padding: Theme.pad;
                         spacing: Theme.pad;
+                        Field {
+                            label: "Start with the desktop";
+                            because: "Starts minimised to the notification area when you log in, so the keys work without opening anything. Read from the system, so it says what will actually happen.";
+                            CheckBox {
+                                text: "Start Voice2TTS when I log in";
+                                checked <=> root.start-with-desktop;
+                            }
+                        }
                         Field {
                             label: "Check before speaking";
                             because: "Seconds to wait for you to approve each utterance. Zero turns it off. It cannot be set to wait for ever — that was a real bug, and it held the app open until it was killed.";
