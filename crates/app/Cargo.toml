@@ -37,3 +37,50 @@ serde = { workspace = true }
 
 [lints]
 workspace = true
+
+# ===========================================================================
+# Linux packaging, for `cargo deb` and `cargo generate-rpm`.
+#
+# The depends list is the *runtime* one and it is short on purpose: everything
+# heavy -- CTranslate2, oneDNN, espeak-ng, the Japanese dictionary -- is linked
+# into the binary, which is the whole one-binary decision. What is left is what
+# no application may sensibly carry: the sound server's client library, the
+# desktop's text and keyboard libraries, and OpenGL.
+#
+# NOT listed: the CUDA runtime. A distribution package that depended on it
+# would be uninstallable on every machine without an NVIDIA card, and the
+# binary runs perfectly well without it -- see `models::cuda`.
+# ===========================================================================
+[package.metadata.deb]
+name = "voice2tts"
+maintainer = "Alden Parker"
+copyright = "Alden Parker"
+license-file = ["../../LICENSE.txt", "0"]
+extended-description = """
+Speak into a microphone, have it recognised, optionally translated, and spoken
+back through a synthetic voice into a virtual microphone -- so the person on the
+other end of a call hears the synthesised voice rather than yours.
+"""
+section = "sound"
+priority = "optional"
+depends = "libasound2, libfontconfig1, libxkbcommon0, libdbus-1-3, libgl1"
+assets = [
+    ["target/release/voice2tts", "usr/bin/", "755"],
+    ["../../packaging/linux/voice2tts.desktop", "usr/share/applications/", "644"],
+    ["../../crates/ui/ui/art/tray.png", "usr/share/icons/hicolor/64x64/apps/voice2tts.png", "644"],
+    ["../../README.md", "usr/share/doc/voice2tts/README", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/voice2tts", dest = "/usr/bin/voice2tts", mode = "755" },
+    { source = "packaging/linux/voice2tts.desktop", dest = "/usr/share/applications/voice2tts.desktop", mode = "644" },
+    { source = "crates/ui/ui/art/tray.png", dest = "/usr/share/icons/hicolor/64x64/apps/voice2tts.png", mode = "644" },
+]
+
+# Named as Fedora and openSUSE spell them, which is not how Debian does.
+[package.metadata.generate-rpm.requires]
+alsa-lib = "*"
+fontconfig = "*"
+libxkbcommon = "*"
+dbus-libs = "*"

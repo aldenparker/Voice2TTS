@@ -81,11 +81,15 @@ regex = "1"
 # `crates/models/tests/streaming_cost.rs`.
 #
 # oneDNN is MIT, builds from source in about two minutes, and covers x86 and
-# ARM; Intel's oneMKL would be the alternative and is neither. The OpenMP cost
-# is one shared library: MSVC has no static OpenMP runtime, so `/openmp` links
-# `vcomp140.dll`, which is redistributable and goes beside the binary exactly
-# as `onnxruntime.dll` already does. On Linux it is `gomp`, which every
-# distribution already has.
+# ARM; Intel's oneMKL would be the alternative and is neither.
+#
+# OpenMP was expected to cost a shared library -- MSVC has no static OpenMP
+# runtime, so `/openmp` normally pulls in `vcomp140.dll`. Checked with
+# `dumpbin /DEPENDENTS` on the release binary: it does NOT import it, and the
+# release build recognises 44 s of speech in 2.1 s end to end, which is the
+# threaded number. A release *test* binary does import it, so the two link
+# differently; packaging should re-check rather than assume either way.
+# On Linux it is `gomp`, which every distribution already has.
 ct2rs = { version = "0.10", features = ["whisper", "dnnl", "openmp-runtime-comp"] }
 
 # Piper synthesis and Silero endpointing. `load-dynamic` is not a preference:
@@ -331,7 +335,17 @@ unimplemented = "allow"
 # lock, and no venv to diverge from.
 lto = "thin"
 codegen-units = 1
-strip = "debuginfo"
+# Symbols, not just debug info -- and measured rather than assumed: it makes
+# almost no difference (156.6 MB either way). The binary is large because of
+# what is IN it, not because of what describes it: CTranslate2, oneDNN,
+# espeak-ng, a 50 MB Japanese dictionary and a GUI toolkit, all statically
+# linked. That is the one-binary decision showing up on the disk, and it is
+# the trade that deletes 0.7's five add-on packs.
+#
+# Kept anyway, because it costs nothing: a panic here reports a message rather
+# than a backtrace, by design -- `unwrap` is forbidden and every failure is a
+# value with a sentence in it.
+strip = "symbols"
 # indexing_slicing and arithmetic_side_effects are deliberately off (see
 # PRINCIPLES.md 2), so this is the safety net: an overflow panics with a
 # location instead of wrapping into a plausible wrong number.
