@@ -63,10 +63,15 @@ pub enum Severity {
 
 /// Something the app will do that the user probably did not intend.
 ///
+/// `#[must_use]` on the TYPE, not just the constructors: advice that is
+/// produced and then dropped is advice the user never saw, which is the exact
+/// failure 0.7 shipped when `validate()` logged its repairs and moved on.
+///
 /// Private fields and `#[non_exhaustive]`: the only ways to make one are
 /// [`Advice::note`] and [`Advice::serious`], which is tenet 1 — and here it
 /// carries its weight, because those two constructors are the entire
 /// vocabulary. A caller cannot invent a third severity by filling in a struct.
+#[must_use = "advice that is dropped is advice the user never saw"]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Advice {
@@ -80,7 +85,6 @@ impl Advice {
     ///
     /// Reach for this when the app will still do broadly what was asked, and
     /// somebody who knows what they are doing might reasonably want it anyway.
-    #[must_use]
     pub fn note<S: Into<String>>(_text: S, _at: Where) -> Self {
         todo!("build a Note; see the tests")
     }
@@ -90,7 +94,6 @@ impl Advice {
     /// Reach for this when the difference is audible to the person listening
     /// and they have no way to know why — a German voice reading English, a
     /// recogniser that cannot hear the language being spoken.
-    #[must_use]
     pub fn serious<S: Into<String>>(_text: S, _at: Where) -> Self {
         todo!("build a Serious; see the tests")
     }
