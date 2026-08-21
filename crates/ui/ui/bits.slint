@@ -2,7 +2,7 @@
 
 import { Palette, ComboBox, LineEdit, CheckBox, Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Line, RuleRow } from "types.slint";
+import { Fact, Line, RuleRow } from "types.slint";
 
 // A labelled row, so every setting on every page lines up the same way.
 //
@@ -44,7 +44,7 @@ export component Choose inherits ComboBox {
 // itself in `_render_route`, and disagreed with the pipeline for three
 // releases.
 export component Whatever inherits Rectangle {
-    in property <[string]> lines;
+    in property <[Fact]> facts;
     in property <[Line]> advice;
     callback fix(string);
 
@@ -60,9 +60,19 @@ export component Whatever inherits Rectangle {
             text: "What will happen";
             font-weight: 700;
         }
-        for line in root.lines: Text {
-            text: line;
-            wrap: word-wrap;
+        for fact in root.facts: HorizontalBox {
+            padding: 0;
+            spacing: Theme.gap;
+            Text {
+                text: fact.name;
+                color: Theme.quiet;
+                width: 90px;
+            }
+            Text {
+                text: fact.value;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
         }
         for one in root.advice: HorizontalBox {
             padding: 0;

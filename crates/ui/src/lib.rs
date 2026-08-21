@@ -1,4 +1,20 @@
 //! The window, the tray, and the plan rendered where somebody can read it.
+//!
+//! # Why this is its own crate
+//!
+//! Because `slint::include_modules!()` pastes tens of thousands of lines of
+//! generated code into whichever crate calls it, and no generator is going to
+//! satisfy three tenets it has never heard of. Weakening the lints everywhere
+//! to accommodate one dependency would be the tail wagging the dog; a crate
+//! boundary is a line the compiler enforces. See this crate's `[lints]`.
+//!
+//! # Nothing here decides anything
+//!
+//! The window renders [`voice2tts_core::plan::Plan`] and hands every choice
+//! back to [`voice2tts_engine`]. There is no `.en` check here, no language
+//! comparison, no second opinion about what the app is doing. 0.7 had all
+//! three, in `gui._render_route`, and they disagreed with the pipeline for
+//! three releases.
 
 // Slint's compiler writes a module into this crate's build output and
 // `include_modules!` pastes it in here. It is machine-generated: no doc
@@ -12,4 +28,11 @@ mod generated {
     slint::include_modules!();
 }
 
-pub use generated::{Line, MainWindow, RuleRow, Spoken};
+pub use generated::{Fact, Line, MainWindow, RuleRow, Spoken, Tray};
+
+mod choices;
+mod clipboard;
+mod form;
+mod shell;
+
+pub use shell::{UiFault, run};

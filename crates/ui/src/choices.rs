@@ -51,7 +51,9 @@ impl<T: Copy + 'static> Choices<T> {
             .unwrap_or_else(|| {
                 tracing::warn!(index, "a picker index the window should not have had");
                 self.values.first().copied().unwrap_or_else(|| {
-                    unreachable!("every Choices in this module is built from a non-empty list")
+                    unreachable!(
+                        "every Choices in this module is built from a non-empty list"
+                    )
                 })
             })
     }
@@ -100,9 +102,7 @@ pub(crate) const LANGUAGES: Choices<Language> = Choices {
 };
 
 /// How a substitution rule finds its text.
-pub(crate) const MATCHES: Choices<Match> = Choices {
-    values: Match::ALL,
-};
+pub(crate) const MATCHES: Choices<Match> = Choices { values: Match::ALL };
 
 /// The words for the three ways of translating.
 ///
@@ -281,7 +281,10 @@ mod tests {
             Where::Advanced,
         ] {
             let title = tab_for(at);
-            assert!(TABS.contains(&title), "{at:?} names {title}, which is not a tab");
+            assert!(
+                TABS.contains(&title),
+                "{at:?} names {title}, which is not a tab"
+            );
             assert!(
                 tab_index(title) > 0,
                 "{title} resolved to the Speak tab, which fixes nothing"

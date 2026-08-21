@@ -541,29 +541,53 @@ impl Plan {
         }
     }
 
-    /// The plan as lines for a log or a bug report.
+    /// What the app will do, as name-and-value pairs.
     ///
-    /// The same value the settings window renders. 0.7's diagnostics re-derived
-    /// all of this and got it wrong in exactly the way the settings window used
-    /// to: it reported a voice/model language mismatch without ever mentioning
-    /// that translation was on.
+    /// Pairs rather than formatted lines, because a window lays them out in
+    /// two columns and a terminal pads them with spaces, and neither should
+    /// have to unpick the other's formatting to do it. [`Plan::describe`] is
+    /// the terminal's version, built from this.
+    ///
+    /// Deliberately **without** the advice: what the app is going to do and
+    /// what is wrong with it are two different lists, and joining them is how
+    /// 0.7's window came to show the same problem twice in two shapes.
     #[must_use]
-    pub fn describe(&self) -> Vec<String> {
-        let mut lines = vec![
-            format!("triggering  : {}", self.trigger),
-            format!("recognition : {} ({})", self.recognition, self.task()),
-            format!("heard       : {}", self.heard.language()),
-            format!("spoken      : {}", self.spoken.language()),
-            format!("voice       : {}", self.voice().unwrap_or("(none chosen)")),
-            format!("summary     : {}", self.summary()),
+    pub fn facts(&self) -> Vec<(&'static str, String)> {
+        let mut facts = vec![
+            ("triggering", self.trigger.to_string()),
+            (
+                "recognition",
+                format!("{} ({})", self.recognition, self.task()),
+            ),
+            ("heard", self.heard.language().to_string()),
+            ("spoken", self.spoken.language().to_string()),
+            ("voice", self.voice().unwrap_or("(none chosen)").to_owned()),
+            ("summary", self.summary()),
         ];
         if let Some(requested) = self.requested {
-            lines.push(format!("requested   : {requested}"));
+            facts.push(("requested", requested.to_string()));
         }
         if let Some(route) = self.route.as_ref() {
             let chain: Vec<String> = route.hops().iter().map(Hop::to_string).collect();
-            lines.push(format!("chain       : {}", chain.join(" via ")));
+            facts.push(("chain", chain.join(" via ")));
         }
+        facts
+    }
+
+    /// The plan as lines for a log or a bug report.
+    ///
+    /// The same value the settings window renders — see [`Plan::facts`], which
+    /// this is built from. 0.7's diagnostics re-derived all of this and got it
+    /// wrong in exactly the way the settings window used to: it reported a
+    /// voice/model language mismatch without ever mentioning that translation
+    /// was on.
+    #[must_use]
+    pub fn describe(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .facts()
+            .into_iter()
+            .map(|(name, value)| format!("{name:<12}: {value}"))
+            .collect();
         for one in &self.advice {
             let tag = if one.is_serious() { "PROBLEM" } else { "note" };
             lines.push(format!("{tag:<12}: {one}"));

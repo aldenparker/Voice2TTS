@@ -26,6 +26,7 @@ voice2tts-core = { path = "crates/core" }
 voice2tts-audio = { path = "crates/audio" }
 voice2tts-models = { path = "crates/models" }
 voice2tts-engine = { path = "crates/engine" }
+voice2tts-ui = { path = "crates/ui" }
 
 # Shared third-party. Pinned here so two crates cannot disagree about a version
 # and silently get two copies of a type that looks like one type.

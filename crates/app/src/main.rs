@@ -107,6 +107,8 @@ enum Command {
     Setup,
     /// Show what the app would do with the current settings.
     Plan,
+    /// Open the window. What a double click does.
+    Window,
 }
 
 /// Why the command line could not be turned into a [`Command`].
@@ -154,8 +156,11 @@ fn interface() -> clap::Command {
     clap::Command::new("voice2tts")
         .version(env!("CARGO_PKG_VERSION"))
         .about("Speak, get recognised, get re-spoken through a virtual microphone.")
-        .arg_required_else_help(true)
-        .subcommand_required(true)
+        // No subcommand opens the window. Somebody who double-clicked the
+        // binary is not asking for help with a command line they never typed;
+        // they are asking for the app.
+        .arg_required_else_help(false)
+        .subcommand_required(false)
         .arg(where_to_live)
         .arg(verbose)
         .subcommand(transcribing())
@@ -191,6 +196,10 @@ fn interface() -> clap::Command {
         .subcommand(
             clap::Command::new("plan")
                 .about("Show what the app would do with the current settings"),
+        )
+        .subcommand(
+            clap::Command::new("window")
+                .about("Open the settings window (the default when nothing is asked for)"),
         )
 }
 
@@ -319,15 +328,15 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
         Some(("setup", _args)) => Ok(Command::Setup),
         Some(("voices", _args)) => Ok(Command::Voices),
         Some(("plan", _args)) => Ok(Command::Plan),
+        Some(("window", _args)) => Ok(Command::Window),
         // `subcommand_required` means `clap` has already refused everything
         // else, so this arm is what a new subcommand added above and not wired
         // in here would reach.
         Some((other, _args)) => Err(ArgumentFault::Missing {
             what: Box::leak(format!("a handler for `{other}`").into_boxed_str()),
         }),
-        None => Err(ArgumentFault::Missing {
-            what: "a subcommand",
-        }),
+        // Nothing asked for is the window. See `interface`.
+        None => Ok(Command::Window),
     }
 }
 
@@ -384,6 +393,7 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
         Command::Setup => commands::setup(places),
         Command::Voices => commands::voices(places),
         Command::Plan => commands::show_plan(places),
+        Command::Window => commands::window(places),
     }
 }
 
@@ -437,11 +447,29 @@ mod tests {
         assert!(refused.is_err(), "--out is required");
     }
 
-    /// Running with no subcommand shows help rather than doing something.
+    /// Running with no subcommand opens the window.
+    ///
+    /// This test used to assert the opposite, and the opposite was right while
+    /// there was no window: an app with only subcommands should say what they
+    /// are rather than sit there. Now there is one, and somebody who
+    /// double-clicked the binary is not asking for help with a command line
+    /// they never typed.
     #[test]
-    fn no_subcommand_is_not_a_default_action() {
-        let refused = interface().try_get_matches_from(["voice2tts"]);
-        assert!(refused.is_err(), "there is no default action");
+    fn no_subcommand_opens_the_window() {
+        let matches = interface()
+            .try_get_matches_from(["voice2tts"])
+            .expect("no subcommand is allowed");
+        assert!(matches!(understand(&matches), Ok(Command::Window)));
+    }
+
+    /// And it can still be asked for by name, so a shortcut or a desktop entry
+    /// can be explicit about what it is starting.
+    #[test]
+    fn the_window_can_also_be_asked_for() {
+        let matches = interface()
+            .try_get_matches_from(["voice2tts", "window"])
+            .expect("window is a subcommand");
+        assert!(matches!(understand(&matches), Ok(Command::Window)));
     }
 
     use std::path::Path;

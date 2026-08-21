@@ -17,13 +17,14 @@ default = []
 
 # Passed straight through. The binary is one build either way; this only
 # decides whether CTranslate2's CUDA device code is compiled into it.
-cuda = ["voice2tts-models/cuda", "voice2tts-engine/cuda"]
+cuda = ["voice2tts-models/cuda", "voice2tts-engine/cuda", "voice2tts-ui/cuda"]
 
 [dependencies]
 voice2tts-core = { workspace = true }
 voice2tts-audio = { workspace = true }
 voice2tts-models = { workspace = true }
 voice2tts-engine = { workspace = true }
+voice2tts-ui = { workspace = true }
 
 thiserror = { workspace = true }
 tracing = { workspace = true }

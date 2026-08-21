@@ -21,10 +21,12 @@ import {
     Palette, ScrollView, Slider, SpinBox, TabWidget, TextEdit, VerticalBox
 } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Line, RuleRow, Spoken } from "types.slint";
+import { Fact, Line, RuleRow, Spoken } from "types.slint";
 import { Field, RuleLine, Whatever } from "bits.slint";
+import { Tray } from "tray.slint";
 
-export { Line, RuleRow, Spoken }
+// Re-exported so one `slint_build::compile` reaches everything. See build.rs.
+export { Fact, Line, RuleRow, Spoken, Tray }
 
 export component MainWindow inherits Window {
     title: "Voice2TTS";
@@ -40,7 +42,7 @@ export component MainWindow inherits Window {
     in property <string> trouble: "";
 
     // ----- the plan, and everything worth saying about it ----------------
-    in property <[string]> plan-lines;
+    in property <[Fact]> plan-facts;
     in property <[Line]> advice;
 
     // ----- what has been said --------------------------------------------
@@ -512,7 +514,7 @@ export component MainWindow inherits Window {
         }
 
         Whatever {
-            lines: root.plan-lines;
+            facts: root.plan-facts;
             advice: root.advice;
             vertical-stretch: 0;
             fix(where) => { root.fix(where); }

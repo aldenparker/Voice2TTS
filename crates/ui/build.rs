@@ -5,7 +5,9 @@
 //! comes up missing a button.
 
 fn main() {
-    // One entry point. Everything else is `import`ed from it, so this file and
-    // the window agree about what exists.
+    // One entry point, and it has to be one: a second `compile` call replaces
+    // the generated-module list rather than adding to it, so the first root
+    // silently disappears. Everything else -- the tray included -- is
+    // `import`ed and re-exported from here.
     slint_build::compile("ui/window.slint").expect("the markup compiles");
 }

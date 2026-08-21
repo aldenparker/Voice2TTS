@@ -43,6 +43,9 @@ pub(crate) enum Fault {
     /// The graph could not be built from these settings.
     #[error(transparent)]
     Start(#[from] voice2tts_engine::assemble::StartFault),
+    /// The window could not be opened.
+    #[error(transparent)]
+    Window(#[from] voice2tts_ui::UiFault),
     /// ONNX Runtime could not be loaded.
     #[error(transparent)]
     Onnx(#[from] voice2tts_models::runtime::OnnxFault),
@@ -485,6 +488,23 @@ pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
     for line in plan.describe() {
         report::line(&line);
     }
+    Ok(())
+}
+
+/// `voice2tts window` — open the settings window, which is also what a double
+/// click does.
+///
+/// Everything the window shows comes from the same functions the subcommands
+/// use. That is the point of `voice2tts_engine::assemble`: the terminal and the
+/// window cannot come to disagree about what the app is doing, because there is
+/// only one thing to ask.
+///
+/// # Errors
+///
+/// [`Fault`] when the settings cannot be read, the runtime will not load, or
+/// the platform will not give us a window.
+pub(crate) fn window(places: &Places) -> Result<(), Fault> {
+    voice2tts_ui::run(places.clone())?;
     Ok(())
 }
 
