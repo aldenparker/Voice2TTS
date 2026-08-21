@@ -33,31 +33,67 @@ use crate::choices::{
     self, ANY_DEVICE, COMPUTES, DEVICES, LANGUAGES, MATCHES, RECOGNITIONS, TRIGGERS,
 };
 
-/// The device lists, which are the only pickers whose contents are discovered
-/// rather than known.
+/// One thing a picker can offer.
 ///
-/// Held together because they are read together: the window shows both and a
-/// refresh finds both.
+/// # Why "missing" is an entry rather than an absence
+///
+/// Because the alternative is worse in a way 0.7 shipped. If the microphone in
+/// the settings has been unplugged, dropping it from the list means the window
+/// shows some *other* microphone as selected — and the moment anybody saves,
+/// their choice is gone, replaced by whichever device happened to sort first.
+/// 0.7 did exactly that, by substring, and told nobody.
+///
+/// So it stays in the list, marked, and selected. Nothing is lost by plugging
+/// the device back in, and nothing is silently changed by leaving it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Offered {
+    /// It is here, and this is its name.
+    Here(String),
+    /// It is named in the settings and is not here.
+    Missing(String),
+}
+
+impl Offered {
+    /// The name as the settings file spells it.
+    pub(crate) fn name(&self) -> &str {
+        match *self {
+            Self::Here(ref name) | Self::Missing(ref name) => name,
+        }
+    }
+
+    /// The name as a person reads it.
+    fn label(&self) -> String {
+        match *self {
+            Self::Here(ref name) => name.clone(),
+            Self::Missing(ref name) => format!("{name} — not found"),
+        }
+    }
+}
+
+/// What is installed, and whatever the settings name that is not.
+///
+/// Held together because they are read together: the window shows all four and
+/// a refresh finds all four.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub(crate) struct Found {
-    /// Microphone names, exactly as the system reports them.
-    pub(crate) microphones: Vec<String>,
-    /// Output device names.
-    pub(crate) speakers: Vec<String>,
+    /// Microphones, exactly as the system reports them.
+    pub(crate) microphones: Vec<Offered>,
+    /// Output devices.
+    pub(crate) speakers: Vec<Offered>,
     /// Voice keys that actually loaded.
-    pub(crate) voices: Vec<String>,
+    pub(crate) voices: Vec<Offered>,
     /// Recognition model directory names.
-    pub(crate) models: Vec<String>,
+    pub(crate) models: Vec<Offered>,
 }
 
 impl Found {
     /// A new list of everything installed.
     pub(crate) const fn new(
-        microphones: Vec<String>,
-        speakers: Vec<String>,
-        voices: Vec<String>,
-        models: Vec<String>,
+        microphones: Vec<Offered>,
+        speakers: Vec<Offered>,
+        voices: Vec<Offered>,
+        models: Vec<Offered>,
     ) -> Self {
         Self {
             microphones,
@@ -68,34 +104,56 @@ impl Found {
     }
 }
 
-/// Where a name sits in a device list, given that index 0 is "no preference".
+/// Add whatever the settings name and this machine does not have.
 ///
-/// A name that is not in the list is **not** silently replaced by the first
-/// entry. It comes back as index 0 — "system default" — because the honest
-/// answer to "your microphone is not here" is that the app will use whatever
-/// the system offers, and the plan says so separately. 0.7 bound the name by
-/// substring to whichever device sorted first and told nobody.
-fn device_index(names: &[String], chosen: Option<&str>) -> i32 {
+/// Called once per list when the machine is looked at. See [`Offered`] for why
+/// a missing thing is an entry rather than an absence.
+pub(crate) fn including(present: Vec<String>, chosen: Option<&str>) -> Vec<Offered> {
+    let mut offered: Vec<Offered> = present.into_iter().map(Offered::Here).collect();
+    if let Some(wanted) = chosen
+        && !offered.iter().any(|one| one.name() == wanted)
+    {
+        offered.push(Offered::Missing(wanted.to_owned()));
+    }
+    offered
+}
+
+/// Where a name sits in a device list, given that index 0 is "no preference".
+fn device_index(offered: &[Offered], chosen: Option<&str>) -> i32 {
     let Some(wanted) = chosen else {
         return 0;
     };
-    let found = names.iter().position(|one| one == wanted);
+    let found = offered.iter().position(|one| one.name() == wanted);
     found.map_or(0, |at| i32::try_from(at.saturating_add(1)).unwrap_or(0))
 }
 
 /// The name at an index, or `None` for "system default".
-fn device_at(names: &[String], index: i32) -> Option<String> {
+fn device_at(offered: &[Offered], index: i32) -> Option<String> {
     let at = usize::try_from(index).ok()?.checked_sub(1)?;
-    names.get(at).cloned()
+    offered.get(at).map(|one| one.name().to_owned())
 }
 
 /// Where a key sits in a list that has no "default" entry.
-fn key_index(keys: &[String], chosen: Option<&str>) -> i32 {
+fn key_index(offered: &[Offered], chosen: Option<&str>) -> i32 {
     let Some(wanted) = chosen else {
         return 0;
     };
-    let found = keys.iter().position(|one| one == wanted);
+    let found = offered.iter().position(|one| one.name() == wanted);
     i32::try_from(found.unwrap_or(0)).unwrap_or(0)
+}
+
+/// The key at an index.
+fn key_at(offered: &[Offered], index: i32) -> Option<String> {
+    let at = usize::try_from(index).ok()?;
+    offered.get(at).map(|one| one.name().to_owned())
+}
+
+/// The words for a list, in the same order as its values.
+fn worded(offered: &[Offered]) -> Vec<slint::SharedString> {
+    offered
+        .iter()
+        .map(|one| slint::SharedString::from(one.label()))
+        .collect()
 }
 
 /// Fill the window from the settings file.
@@ -120,60 +178,68 @@ pub(crate) fn show(window: &MainWindow, raw: &RawSettings, found: &Found) {
             .collect(),
     ));
 
-    let with_default = |names: &[String]| {
-        let mut all = Vec::with_capacity(names.len().saturating_add(1));
+    let with_default = |offered: &[Offered]| {
+        let mut all = Vec::with_capacity(offered.len().saturating_add(1));
         all.push(slint::SharedString::from(ANY_DEVICE));
-        all.extend(names.iter().map(slint::SharedString::from));
+        all.extend(worded(offered));
         models_of(all)
     };
     window.set_microphones(with_default(&found.microphones));
     window.set_speakers(with_default(&found.speakers));
-    window.set_voices(models_of(
-        found.voices.iter().map(slint::SharedString::from).collect(),
-    ));
-    window.set_whisper_models(models_of(
-        found.models.iter().map(slint::SharedString::from).collect(),
-    ));
+    window.set_voices(models_of(worded(&found.voices)));
+    window.set_whisper_models(models_of(worded(&found.models)));
 
     // The closed sets read their own default when the file says nothing, which
     // is the same default `parse` would apply -- so the window shows what the
     // app would actually do rather than a blank.
-    window.set_trigger(TRIGGERS.index_of(
-        raw.trigger
-            .as_deref()
-            .and_then(|word| voice2tts_core::modes::TriggerMode::parse(word).ok())
-            .unwrap_or_default(),
-    ));
-    window.set_recognition(RECOGNITIONS.index_of(
-        raw.recognition
-            .as_deref()
-            .and_then(|word| voice2tts_core::modes::RecognitionMode::parse(word).ok())
-            .unwrap_or_default(),
-    ));
-    window.set_compute_device(DEVICES.index_of(
-        raw.device
-            .as_deref()
-            .and_then(|word| voice2tts_core::modes::SttDevice::parse(word).ok())
-            .unwrap_or_default(),
-    ));
-    window.set_compute(COMPUTES.index_of(
-        raw.compute
-            .as_deref()
-            .and_then(|word| voice2tts_core::modes::ComputeType::parse(word).ok())
-            .unwrap_or_default(),
-    ));
-    window.set_speaking(LANGUAGES.index_of(
-        raw.speaking
-            .as_deref()
-            .and_then(|code| voice2tts_core::language::Language::parse(code).ok())
-            .unwrap_or(voice2tts_core::language::Language::English),
-    ));
-    window.set_target(LANGUAGES.index_of(
-        raw.target
-            .as_deref()
-            .and_then(|code| voice2tts_core::language::Language::parse(code).ok())
-            .unwrap_or(voice2tts_core::language::Language::English),
-    ));
+    window.set_trigger(
+        TRIGGERS.index_of(
+            raw.trigger
+                .as_deref()
+                .and_then(|word| voice2tts_core::modes::TriggerMode::parse(word).ok())
+                .unwrap_or_default(),
+        ),
+    );
+    window.set_recognition(
+        RECOGNITIONS.index_of(
+            raw.recognition
+                .as_deref()
+                .and_then(|word| voice2tts_core::modes::RecognitionMode::parse(word).ok())
+                .unwrap_or_default(),
+        ),
+    );
+    window.set_compute_device(
+        DEVICES.index_of(
+            raw.device
+                .as_deref()
+                .and_then(|word| voice2tts_core::modes::SttDevice::parse(word).ok())
+                .unwrap_or_default(),
+        ),
+    );
+    window.set_compute(
+        COMPUTES.index_of(
+            raw.compute
+                .as_deref()
+                .and_then(|word| voice2tts_core::modes::ComputeType::parse(word).ok())
+                .unwrap_or_default(),
+        ),
+    );
+    window.set_speaking(
+        LANGUAGES.index_of(
+            raw.speaking
+                .as_deref()
+                .and_then(|code| voice2tts_core::language::Language::parse(code).ok())
+                .unwrap_or(voice2tts_core::language::Language::English),
+        ),
+    );
+    window.set_target(
+        LANGUAGES.index_of(
+            raw.target
+                .as_deref()
+                .and_then(|code| voice2tts_core::language::Language::parse(code).ok())
+                .unwrap_or(voice2tts_core::language::Language::English),
+        ),
+    );
     window.set_translation(choices::method_index(
         raw.translate.as_deref().unwrap_or("off"),
     ));
@@ -199,21 +265,20 @@ pub(crate) fn show(window: &MainWindow, raw: &RawSettings, found: &Found) {
 /// else is a picker or a number, and comes from here.
 pub(crate) fn read(window: &MainWindow, found: &Found, into: &mut RawSettings) {
     into.trigger = Some(TRIGGERS.at(window.get_trigger()).as_str().to_owned());
-    into.recognition = Some(RECOGNITIONS.at(window.get_recognition()).as_str().to_owned());
+    into.recognition = Some(
+        RECOGNITIONS
+            .at(window.get_recognition())
+            .as_str()
+            .to_owned(),
+    );
     into.device = Some(DEVICES.at(window.get_compute_device()).as_str().to_owned());
     into.compute = Some(COMPUTES.at(window.get_compute()).as_str().to_owned());
     into.speaking = Some(LANGUAGES.at(window.get_speaking()).code().to_owned());
     into.target = Some(LANGUAGES.at(window.get_target()).code().to_owned());
     into.translate = Some(choices::method_at(window.get_translation()).to_owned());
 
-    into.voice = found
-        .voices
-        .get(usize::try_from(window.get_voice()).unwrap_or(0))
-        .cloned();
-    into.model = found
-        .models
-        .get(usize::try_from(window.get_whisper_model()).unwrap_or(0))
-        .cloned();
+    into.voice = key_at(&found.voices, window.get_voice());
+    into.model = key_at(&found.models, window.get_whisper_model());
     into.microphone = device_at(&found.microphones, window.get_microphone());
     into.speaker = device_at(&found.speakers, window.get_speaker());
 
@@ -269,8 +334,11 @@ fn models_of<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
 mod tests {
     use super::*;
 
-    fn names() -> Vec<String> {
-        vec!["Microphone (USB)".to_owned(), "Line In".to_owned()]
+    fn names() -> Vec<Offered> {
+        vec![
+            Offered::Here("Microphone (USB)".to_owned()),
+            Offered::Here("Line In".to_owned()),
+        ]
     }
 
     /// Index 0 is "system default", not the first device. Getting this off by
@@ -285,20 +353,50 @@ mod tests {
         assert_eq!(device_at(&names(), 2).as_deref(), Some("Line In"));
     }
 
-    /// A device that has been unplugged since the settings were written falls
-    /// back to "system default" rather than to some other device — and says so
-    /// through the plan, not by silently picking a neighbour.
+    /// The 0.7 bug, as a test. A microphone that has been unplugged since the
+    /// settings were written stays in the list, marked, and stays selected — so
+    /// saving does not quietly replace a choice with whichever device happened
+    /// to sort first.
     #[test]
-    fn a_device_that_is_gone_falls_back_to_no_preference() {
-        assert_eq!(device_index(&names(), Some("Headset that was sold")), 0);
+    fn a_device_that_is_gone_is_still_offered_and_still_chosen() {
+        let gone = "Headset that was sold";
+        let offered = including(vec!["Microphone (USB)".to_owned()], Some(gone));
+        let index = device_index(&offered, Some(gone));
+        assert_ne!(index, 0, "it must not fall back to the system default");
+        assert_eq!(device_at(&offered, index).as_deref(), Some(gone));
+        assert!(
+            offered
+                .iter()
+                .any(|one| matches!(*one, Offered::Missing(_))),
+            "and it has to be marked as missing"
+        );
+    }
+
+    /// A machine that has the device does not gain a second entry for it.
+    #[test]
+    fn a_device_that_is_here_is_offered_once() {
+        let offered = including(vec!["Line In".to_owned()], Some("Line In"));
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered.first(), Some(&Offered::Here("Line In".to_owned())));
+    }
+
+    /// A missing entry reads differently from a present one, or nobody would
+    /// know why their microphone is not working.
+    #[test]
+    fn a_missing_entry_says_so() {
+        let here = Offered::Here("Line In".to_owned());
+        let gone = Offered::Missing("Line In".to_owned());
+        assert_eq!(here.name(), gone.name());
+        assert_ne!(here.label(), gone.label());
+        assert!(gone.label().contains("not found"), "{}", gone.label());
     }
 
     /// Every device name survives being shown and read back.
     #[test]
     fn a_device_name_survives_the_round_trip() {
-        for (at, name) in names().iter().enumerate() {
-            let index = device_index(&names(), Some(name));
-            assert_eq!(device_at(&names(), index).as_deref(), Some(name.as_str()));
+        for (at, one) in names().iter().enumerate() {
+            let index = device_index(&names(), Some(one.name()));
+            assert_eq!(device_at(&names(), index).as_deref(), Some(one.name()));
             assert_eq!(usize::try_from(index).unwrap_or(0), at.saturating_add(1));
         }
     }

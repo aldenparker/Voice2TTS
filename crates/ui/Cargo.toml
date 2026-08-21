@@ -19,6 +19,7 @@ voice2tts-models = { workspace = true }
 voice2tts-engine = { workspace = true }
 
 slint = { workspace = true }
+toml = { workspace = true }
 arboard = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

@@ -18,6 +18,16 @@ export struct Line {
     fix-on: string,
 }
 
+// One thing the app is going to do: a name and a value.
+//
+// Two fields rather than one formatted line, so the window can lay them out in
+// two columns and the terminal can pad them with spaces, without either having
+// to unpick the other's idea of formatting.
+export struct Fact {
+    name: string,
+    value: string,
+}
+
 // One utterance, as it appears in the history list.
 export struct Spoken {
     heard: string,

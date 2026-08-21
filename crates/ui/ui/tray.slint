@@ -1,0 +1,46 @@
+// The tray icon and its menu.
+//
+// A top-level component of its own: Slint's `SystemTrayIcon` has no window,
+// and the icon exists for exactly as long as the instance does. That is why
+// the shell holds one for the life of the process rather than creating it with
+// the settings window — closing the window must not take the app away.
+//
+// The menu is what the app looks like most of the time. Somebody using
+// Voice2TTS is talking to another person; the window is where they set it up,
+// not where they use it.
+
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("art/tray.png");
+    tooltip: "Voice2TTS — " + root.doing;
+
+    in property <string> doing: "idle";
+    in property <bool> running: false;
+
+    callback show-window();
+    callback start();
+    callback stop();
+    callback speak-clipboard();
+    callback quit();
+
+    Menu {
+        MenuItem {
+            title: "Settings…";
+            activated => { root.show-window(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: root.running ? "Stop listening" : "Start listening";
+            activated => { root.running ? root.stop() : root.start(); }
+        }
+        MenuItem {
+            title: "Say the clipboard";
+            enabled: root.running;
+            activated => { root.speak-clipboard(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit(); }
+        }
+    }
+}

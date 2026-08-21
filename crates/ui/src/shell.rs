@@ -1,0 +1,895 @@
+//! What holds the window, the tray and the engine together.
+//!
+//! # The window does not own the app
+//!
+//! The tray does. Closing the settings window hides it; the graph keeps
+//! running and the icon stays in the notification area, because somebody using
+//! this app is talking to another person and the window is where they set it
+//! up, not where they use it.
+//!
+//! # Settings are applied, not live
+//!
+//! Pressing Save writes the file, re-reads it, rebuilds the plan and — if the
+//! graph is running — stops and starts it. That is deliberate: half the
+//! settings name a model that has to be loaded, and a change that took effect
+//! for the voice but not for the recogniser would be a mode nobody chose.
+//!
+//! # Everything shown comes from one place
+//!
+//! [`Shell::render`] is the only function that writes to the window. There is
+//! no second path that updates one property in passing, so the window cannot
+//! hold a mixture of two states — which is how 0.7's came to say "speaking"
+//! about a device that had been unplugged for a minute.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use slint::ComponentHandle as _;
+use voice2tts_core::advice::Advice;
+use voice2tts_core::language::Heard;
+use voice2tts_core::plan::Plan;
+use voice2tts_core::settings::{RawSettings, Settings};
+use voice2tts_core::substitutions::Rule;
+use voice2tts_engine::assemble;
+use voice2tts_engine::configuration;
+use voice2tts_engine::events::{Event, Source, Ticket};
+use voice2tts_engine::places::Places;
+use voice2tts_engine::session::Running;
+use voice2tts_engine::stages::Verdict;
+use voice2tts_models::runtime::Onnx;
+
+use crate::choices;
+use crate::form::{self, Found};
+use crate::{Fact, Line, MainWindow, Spoken, Tray};
+
+/// How often the window catches up with the engine.
+///
+/// Ten times a second. Fast enough that the status light tracks speech, slow
+/// enough that a window nobody is looking at costs nothing. The engine never
+/// waits on this — see [`Running::news`], which does not block.
+const TICK: Duration = Duration::from_millis(100);
+
+/// How many utterances the history keeps.
+///
+/// Enough to find the one you want to say again, bounded because an app left
+/// running all day must not grow without limit. 0.7's history had no bound at
+/// all.
+const REMEMBERED: usize = 200;
+
+/// Why the window could not be opened at all.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum UiFault {
+    /// The settings file exists and cannot be used.
+    #[error(transparent)]
+    Settings(#[from] configuration::SettingsFault),
+    /// ONNX Runtime could not be loaded, so nothing could speak or listen.
+    #[error(transparent)]
+    Onnx(#[from] voice2tts_models::runtime::OnnxFault),
+    /// Slint could not create a window or run its loop.
+    #[error("the window could not be opened: {0}")]
+    Window(String),
+}
+
+/// Everything the interface holds.
+struct Shell {
+    places: Places,
+    runtime: Onnx,
+    /// What is on disk. Undo goes back to this.
+    saved: RawSettings,
+    /// What the form holds. Rules are edited here directly.
+    editing: RawSettings,
+    /// The checked form of `saved`, which is what the graph runs from.
+    settings: Settings,
+    /// What is installed, discovered once and on request.
+    found: Found,
+    /// What the app would do. Rendered, never recomputed by the window.
+    plan: Plan,
+    /// Everything worth saying about the settings and the plan.
+    advice: Vec<Advice>,
+    running: Option<Running>,
+    history: Vec<Spoken>,
+    /// The text of the last recognised utterance, waiting to be paired with
+    /// what was actually spoken so the history can show both.
+    heard: Option<String>,
+    /// The review on screen, if any, and when it started.
+    review: Option<(Ticket, Instant)>,
+    /// A stage that stopped, or something that was not said.
+    trouble: String,
+}
+
+impl Shell {
+    /// Read everything off the disk and work out what the app would do.
+    fn open(places: Places) -> Result<Self, UiFault> {
+        let saved = configuration::raw(&places.settings())?;
+        let (settings, advice) = saved.clone().parse();
+        let runtime = Onnx::load(Some(places.root()))?;
+        let found = look(&places, runtime, &saved);
+        let plan = assemble::plan_for(&places, &settings, runtime, None);
+
+        Ok(Self {
+            editing: saved.clone(),
+            places,
+            runtime,
+            saved,
+            settings,
+            found,
+            plan,
+            advice,
+            running: None,
+            history: Vec::new(),
+            heard: None,
+            review: None,
+            trouble: String::new(),
+        })
+    }
+
+    /// Whether the form asks for something different from what is running.
+    ///
+    /// Compared **after parsing**, not as text. A form always writes every
+    /// field out — that is what a form is — while a settings file left alone
+    /// says nothing about the fields nobody touched. Comparing the two as text
+    /// would report a fresh install as unsaved before anybody had touched a
+    /// control, which is the sort of small lie that teaches people to ignore
+    /// the interface.
+    fn unsaved(&self, window: &MainWindow) -> bool {
+        let mut asked = self.editing.clone();
+        form::read(window, &self.found, &mut asked);
+        asked.parse().0 != self.saved.clone().parse().0
+    }
+
+    /// Write everything the window shows, in one pass.
+    fn render(&self, window: &MainWindow) {
+        window.set_doing(match self.running {
+            Some(_) => window.get_doing(),
+            None => "idle".into(),
+        });
+        window.set_running(self.running.is_some());
+        window.set_trouble(self.trouble.as_str().into());
+
+        let facts: Vec<Fact> = self
+            .plan
+            .facts()
+            .into_iter()
+            .map(|(name, value)| Fact {
+                name: name.into(),
+                value: value.as_str().into(),
+            })
+            .collect();
+        window.set_plan_facts(slint::ModelRc::new(slint::VecModel::from(facts)));
+
+        let advice: Vec<Line> = self
+            .advice
+            .iter()
+            .chain(self.plan.advice())
+            .map(|one| Line {
+                text: one.text().into(),
+                serious: one.is_serious(),
+                fix_on: choices::tab_for(one.at()).into(),
+            })
+            .collect();
+        window.set_advice(slint::ModelRc::new(slint::VecModel::from(advice)));
+
+        window.set_history(slint::ModelRc::new(slint::VecModel::from(
+            self.history.clone(),
+        )));
+        window.set_unsaved(self.unsaved(window));
+    }
+
+    /// Rebuild the plan from whatever is on disk now.
+    fn replan(&mut self) {
+        let (settings, advice) = self.saved.clone().parse();
+        self.settings = settings;
+        self.advice = advice;
+        self.plan = assemble::plan_for(&self.places, &self.settings, self.runtime, None);
+    }
+
+    /// Start the graph, or say why it cannot start.
+    fn start(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        match assemble::session_for(&self.places, &self.settings, &self.plan, self.runtime)
+        {
+            Ok((session, advice)) => {
+                self.advice.extend(advice);
+                self.trouble.clear();
+                self.running = Some(session.start());
+            }
+            Err(why) => {
+                // Shown in the window rather than only logged. A Start button
+                // that does nothing is the shape of 0.7's worst bugs.
+                self.trouble = why.to_string();
+                tracing::error!(%why, "the graph could not be started");
+            }
+        }
+    }
+
+    /// Stop the graph and wait for it.
+    fn stop(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.stop();
+        }
+        self.review = None;
+    }
+
+    /// Take everything the stages have said and turn it into what the window
+    /// shows.
+    ///
+    /// Returns whether anything changed, so a quiet second costs one channel
+    /// poll rather than a full re-render.
+    fn catch_up(&mut self, window: &MainWindow) -> bool {
+        let Some(running) = self.running.as_ref() else {
+            return false;
+        };
+        let news = running.news();
+        if news.is_empty() {
+            return false;
+        }
+
+        for one in news {
+            match one {
+                Event::Now(doing) => window.set_doing(doing.to_string().into()),
+                Event::Recognised { text, language: _ } => self.heard = Some(text),
+                Event::Spoke {
+                    text,
+                    language,
+                    source,
+                } => {
+                    let heard = self.heard.take().unwrap_or_else(|| text.clone());
+                    self.history.insert(
+                        0,
+                        Spoken {
+                            heard: heard.into(),
+                            said: text.into(),
+                            source: source.to_string().into(),
+                            language: language.language().name().into(),
+                        },
+                    );
+                    self.history.truncate(REMEMBERED);
+                }
+                Event::HeardNothing { why } => self.trouble = why,
+                Event::Reviewing {
+                    ticket,
+                    text,
+                    language: _,
+                } => {
+                    self.review = Some((ticket, Instant::now()));
+                    window.set_review_text(text.as_str().into());
+                    window.set_reviewing(true);
+                    // A review nobody can see is a review nobody answers, and
+                    // the stage will time it out. Showing the window is the
+                    // only honest thing to do with a modal question.
+                    window.show().ok().unwrap_or_default();
+                }
+                Event::NotSaid { text, why } => {
+                    self.review = None;
+                    window.set_reviewing(false);
+                    self.trouble = format!("{why}: {text}");
+                }
+                Event::Advises(advice) => self.advice.push(advice),
+                Event::Recovering { stage, why } => {
+                    self.trouble = format!("{stage} is restarting: {why}");
+                }
+                Event::Stopped { stage, why } => {
+                    self.trouble = format!("{stage} has stopped: {why}");
+                }
+            }
+        }
+        true
+    }
+
+    /// Save the form, re-read it, and put the graph back the way it was.
+    ///
+    /// Saved **then** re-read, rather than trusting what was in the form:
+    /// what runs is what is in the file, so if those two ever differ the file
+    /// wins and the difference is visible rather than hidden in memory.
+    fn apply(&mut self, window: &MainWindow) {
+        form::read(window, &self.found, &mut self.editing);
+        if let Err(why) = configuration::save(&self.places.settings(), &self.editing) {
+            // A Save button that quietly did nothing is worse than no Save
+            // button. Shown, and the form keeps what was typed.
+            self.trouble = why.to_string();
+            tracing::error!(%why, "the settings could not be saved");
+            self.render(window);
+            return;
+        }
+
+        self.saved = self.editing.clone();
+        self.trouble.clear();
+        self.replan();
+
+        // Stopped and started, not adjusted. Half these settings name a model
+        // that has to be loaded, and a change that reached the voice but not
+        // the recogniser would be a mode nobody chose.
+        if self.running.is_some() {
+            self.stop();
+            self.start();
+        }
+
+        form::show(window, &self.editing, &self.found);
+        self.render(window);
+    }
+
+    /// Say something that was typed, pasted or said before.
+    ///
+    /// [`Heard`], not `Spoken`: this is text going IN, and the composer will
+    /// translate it exactly as it would speech. That is the whole reason the
+    /// typed path joins the graph at the composer — 0.7's typed text went
+    /// straight to the voice and quietly skipped translation and every rule.
+    fn say(&mut self, text: &str, source: Source) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let Some(running) = self.running.as_ref() else {
+            self.trouble = "Nothing is running — press Start first.".to_owned();
+            return;
+        };
+        let language: Heard = self.settings.heard();
+        match running.say(text, language, source) {
+            Ok(()) => self.trouble.clear(),
+            // Handed back rather than dropped, so the words are still on
+            // screen and somebody can press the button again.
+            Err(back) => {
+                self.trouble = format!("The engine is busy; {back:?} was not said.");
+            }
+        }
+    }
+
+    /// Say whatever is on the clipboard.
+    fn say_clipboard(&mut self) {
+        match crate::clipboard::read() {
+            crate::clipboard::Copied::Text(text) => self.say(&text, Source::Clipboard),
+            // An empty clipboard and a busy one are different, and only one of
+            // them is worth trying again. 0.7 reported both as silence.
+            other => self.trouble = other.describe(),
+        }
+    }
+
+    /// Answer the review that is on screen.
+    ///
+    /// The ticket comes from the event, never from a counter here: an answer
+    /// that names the wrong review is one the stage will ignore, and that is
+    /// exactly the outcome wanted if this and the graph have come apart.
+    fn decide(&mut self, make: impl FnOnce(Ticket) -> Verdict) {
+        let Some((ticket, _since)) = self.review.take() else {
+            return;
+        };
+        let Some(running) = self.running.as_ref() else {
+            return;
+        };
+        if running.decide(make(ticket)) == voice2tts_engine::link::Handed::NobodyLeft {
+            self.trouble = "That review had already closed.".to_owned();
+        }
+    }
+
+    /// Write everything somebody would have to ask for in a bug report.
+    ///
+    /// # What it does not carry
+    ///
+    /// Anything anybody said. The history is the most useful thing in the app
+    /// and the most private, and a support file that quietly carries a day of
+    /// somebody's conversations is a file nobody should be asked to attach.
+    /// The count is here; the words are not.
+    fn write_report(&mut self) {
+        let mut report = String::new();
+        report.push_str("Voice2TTS ");
+        report.push_str(env!("CARGO_PKG_VERSION"));
+        report.push_str("\n\n");
+
+        report.push_str("What the app would do\n---------------------\n");
+        for line in self.plan.describe() {
+            report.push_str(&line);
+            report.push('\n');
+        }
+        report.push('\n');
+
+        report.push_str("What is wrong with it\n---------------------\n");
+        let mut said_anything = false;
+        for one in self.advice.iter().chain(self.plan.advice()) {
+            let tag = if one.is_serious() { "problem" } else { "note" };
+            report.push_str(&format!("{tag}: {one}\n"));
+            said_anything = true;
+        }
+        if !said_anything {
+            report.push_str("Nothing.\n");
+        }
+        report.push('\n');
+
+        report.push_str("Settings\n--------\n");
+        report.push_str(&written(&self.saved));
+        report.push('\n');
+
+        report.push_str("This machine\n------------\n");
+        report.push_str(&format!(
+            "microphones: {}\noutputs: {}\nvoices that load: {}\nrecognition models: {}\n\
+             threads available: {}\nutterances this session: {}\n",
+            self.found.microphones.len(),
+            self.found.speakers.len(),
+            self.found.voices.len(),
+            self.found.models.len(),
+            std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
+            self.history.len(),
+        ));
+
+        let at = self.places.root().join("report.txt");
+        match std::fs::write(&at, report) {
+            Ok(()) => self.trouble = format!("Wrote {}", at.display()),
+            Err(why) => {
+                self.trouble = format!("{} could not be written: {why}", at.display())
+            }
+        }
+    }
+
+    /// How long the person has left to answer, as a sentence.
+    fn countdown(&self) -> String {
+        let Some(patience) = self.settings.review() else {
+            return String::new();
+        };
+        let Some((_ticket, since)) = self.review else {
+            return String::new();
+        };
+        let whole = u64::from(patience.into_inner());
+        let left = whole.saturating_sub(since.elapsed().as_secs());
+        format!("{left} s left")
+    }
+}
+
+/// What is installed, looked at rather than assumed.
+///
+/// Voices are **proved**: only the ones that loaded are offered as present.
+/// Offering a voice that is there and broken is how 0.7 came to speak silence.
+///
+/// `chosen` is what the settings already name, and whatever it names that this
+/// machine does not have is added to the list, marked. See
+/// [`crate::form::Offered`] — dropping it instead would silently replace
+/// somebody's microphone with whichever one sorted first.
+fn look(places: &Places, runtime: Onnx, chosen: &RawSettings) -> Found {
+    let mut present: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    for (direction, into) in [
+        (voice2tts_audio::devices::Direction::Input, 0_usize),
+        (voice2tts_audio::devices::Direction::Output, 1),
+    ] {
+        match voice2tts_audio::devices::Devices::list(direction) {
+            Ok(devices) => {
+                let names = devices.present().iter().map(|one| one.name().to_owned());
+                if let Some(slot) = present.get_mut(into) {
+                    slot.extend(names);
+                }
+            }
+            // A machine with no sound card is a machine somebody can still
+            // configure. Reported, and the list stays empty.
+            Err(why) => tracing::warn!(%why, ?direction, "no devices could be listed"),
+        }
+    }
+    let [microphones, speakers] = present;
+
+    let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&places.voices());
+    let voices: Vec<String> = catalogue
+        .installed()
+        .iter()
+        .filter(|one| {
+            matches!(
+                voice2tts_models::synth::prove(one, runtime),
+                voice2tts_core::plan::Speakable::Yes
+            )
+        })
+        .map(|one| one.key().to_owned())
+        .collect();
+
+    let mut models: Vec<String> = std::fs::read_dir(places.models())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    models.sort();
+
+    Found::new(
+        form::including(microphones, chosen.microphone.as_deref()),
+        form::including(speakers, chosen.speaker.as_deref()),
+        form::including(voices, chosen.voice.as_deref()),
+        form::including(models, chosen.model.as_deref()),
+    )
+}
+
+/// The settings file as text, for comparing two of them.
+fn written(settings: &RawSettings) -> String {
+    toml::to_string(settings).unwrap_or_default()
+}
+
+/// Open the window and run until the app is quit.
+///
+/// # Errors
+///
+/// [`UiFault`] when the settings cannot be read, the runtime will not load, or
+/// the platform will not give us a window.
+pub fn run(places: Places) -> Result<(), UiFault> {
+    let shell = Rc::new(RefCell::new(Shell::open(places)?));
+    let window = MainWindow::new().map_err(|why| UiFault::Window(why.to_string()))?;
+    let tray = Tray::new().map_err(|why| UiFault::Window(why.to_string()))?;
+
+    {
+        let held = shell.borrow();
+        form::show(&window, &held.editing, &held.found);
+        held.render(&window);
+    }
+
+    wire(&shell, &window, &tray);
+    // Held on the stack for exactly as long as the event loop runs. A timer
+    // dropped early stops; one leaked outlives what it updates.
+    let _ticking = ticking(&shell, &window, &tray);
+
+    window
+        .show()
+        .map_err(|why| UiFault::Window(why.to_string()))?;
+    slint::run_event_loop_until_quit().map_err(|why| UiFault::Window(why.to_string()))?;
+    shell.borrow_mut().stop();
+    Ok(())
+}
+
+/// Everything the window and the tray can ask for.
+///
+/// One function rather than a method per callback, because each of these is
+/// three lines and the interesting part is which state it touches — which is
+/// easier to see with them side by side than spread over a file.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a list of one-line handlers; splitting it would hide the thing \
+              worth seeing, which is that they are all short"
+)]
+fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
+    // --- the engine ---------------------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_start(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.start();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_stop(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.stop();
+        shell.render(&window);
+    });
+
+    // --- saving -------------------------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_apply(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.apply(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_revert(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        // Back to the file, not to the defaults. Undo means "forget what I
+        // just typed", and a button that quietly meant "forget everything I
+        // have ever set" would be the last thing anybody pressed twice.
+        shell.editing = shell.saved.clone();
+        form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    // --- speaking -----------------------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_say(move |text| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.say(&text, Source::Typed);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_speak_clipboard(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.say_clipboard();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_repeat(move |at| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        // What was HEARD, not what was said: saying the translated text again
+        // would send it through translation a second time. 0.7 wrote
+        // `source="repeat"` into its history, which was not even one of the
+        // sources its own pipeline documented.
+        let again = usize::try_from(at)
+            .ok()
+            .and_then(|at| shell.history.get(at))
+            .map(|one| one.heard.to_string());
+        if let Some(text) = again {
+            shell.say(&text, Source::Repeated);
+        }
+        shell.render(&window);
+    });
+
+    // --- reviewing ----------------------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_approve(move |text| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.decide(|ticket| Verdict::Say {
+            ticket,
+            text: text.to_string(),
+        });
+        window.set_reviewing(false);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_discard(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.decide(|ticket| Verdict::Discard { ticket });
+        window.set_reviewing(false);
+        shell.render(&window);
+    });
+
+    // --- the rules ----------------------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_add_source_rule(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell
+            .editing
+            .source_rules
+            .get_or_insert_with(Vec::new)
+            .push(form::blank_rule());
+        form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_set_source_rule(move |at, row| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        set_rule(shell.editing.source_rules.as_mut(), at, &row);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_remove_source_rule(move |at| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        remove_rule(shell.editing.source_rules.as_mut(), at);
+        form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_add_target_rule(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell
+            .editing
+            .target_rules
+            .get_or_insert_with(Vec::new)
+            .push(form::blank_rule());
+        form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_set_target_rule(move |at, row| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        set_rule(shell.editing.target_rules.as_mut(), at, &row);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_remove_target_rule(move |at| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        remove_rule(shell.editing.target_rules.as_mut(), at);
+        form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    // --- everything else ----------------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_refresh_devices(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.found = look(&shell.places, shell.runtime, &shell.editing);
+        form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    window.on_open_data_folder(move || {
+        let shell = held.borrow();
+        open(shell.places.root());
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_write_report(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.write_report();
+        shell.render(&window);
+    });
+
+    let watching = window.as_weak();
+    window.on_fix(move |where_to| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        // The advice names a tab; the window is the only thing that knows what
+        // a tab's number is. See `choices::tab_for`.
+        window.set_page(choices::tab_index(&where_to));
+    });
+
+    // --- the tray -----------------------------------------------------
+    let watching = window.as_weak();
+    tray.on_show_window(move || {
+        if let Some(window) = watching.upgrade() {
+            let _shown = window.show();
+        }
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    tray.on_start(move || {
+        let mut shell = held.borrow_mut();
+        shell.start();
+        if let Some(window) = watching.upgrade() {
+            shell.render(&window);
+        }
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    tray.on_stop(move || {
+        let mut shell = held.borrow_mut();
+        shell.stop();
+        if let Some(window) = watching.upgrade() {
+            shell.render(&window);
+        }
+    });
+
+    let held = Rc::clone(shell);
+    tray.on_speak_clipboard(move || {
+        held.borrow_mut().say_clipboard();
+    });
+
+    tray.on_quit(|| {
+        // The graph is stopped in `run`, after the loop returns, so that a quit
+        // from the tray and a quit from anywhere else shut down the same way.
+        let _quitting = slint::quit_event_loop();
+    });
+}
+
+/// Replace one rule in a list, or ignore an index that is not there.
+///
+/// An index the window sent for a row that has since gone is a window and a
+/// list that have come apart — a bug, but not one worth taking the app down
+/// for, and never one worth writing a rule into the wrong slot for.
+fn set_rule(rules: Option<&mut Vec<Rule>>, at: i32, row: &crate::RuleRow) {
+    let Some(rules) = rules else {
+        return;
+    };
+    let Ok(at) = usize::try_from(at) else {
+        return;
+    };
+    if let Some(slot) = rules.get_mut(at) {
+        *slot = form::rule_from(row);
+    }
+}
+
+/// Take one rule out of a list.
+fn remove_rule(rules: Option<&mut Vec<Rule>>, at: i32) {
+    let Some(rules) = rules else {
+        return;
+    };
+    let Ok(at) = usize::try_from(at) else {
+        return;
+    };
+    if at < rules.len() {
+        let _removed = rules.remove(at);
+    }
+}
+
+/// Show a directory in whatever the desktop uses for the job.
+///
+/// Best effort, and it says so when it fails rather than leaving somebody
+/// clicking a button that does nothing.
+fn open(path: &std::path::Path) {
+    let opener = if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    match std::process::Command::new(opener).arg(path).spawn() {
+        Ok(_child) => {}
+        Err(why) => tracing::warn!(%why, opener, "the data folder could not be opened"),
+    }
+}
+
+/// The timer that keeps the window in step with the engine.
+///
+/// A timer rather than a thread posting into the loop: everything it touches
+/// belongs to the interface, and the one thing it reads from the engine —
+/// [`Running::news`] — never blocks.
+#[must_use]
+fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slint::Timer {
+    let timer = slint::Timer::default();
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    let icon = tray.as_weak();
+    timer.start(slint::TimerMode::Repeated, TICK, move || {
+        let (Some(window), Some(tray)) = (watching.upgrade(), icon.upgrade()) else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        let moved = shell.catch_up(&window);
+        window.set_review_countdown(shell.countdown().as_str().into());
+        tray.set_doing(window.get_doing());
+        tray.set_running(shell.running.is_some());
+        if moved {
+            shell.render(&window);
+        }
+    });
+    timer
+}
