@@ -47,9 +47,7 @@
 )]
 
 pub(crate) mod commands;
-pub(crate) mod configuration;
 pub(crate) mod logging;
-pub(crate) mod paths;
 pub(crate) mod report;
 
 use std::path::PathBuf;
@@ -58,7 +56,7 @@ use std::process::ExitCode;
 use clap::{Arg, ArgAction, ArgMatches, value_parser};
 use voice2tts_core::pcm::SampleRate;
 
-use crate::paths::Places;
+use voice2tts_engine::places::Places;
 
 /// What the user asked the binary to do, once the arguments have been read.
 ///

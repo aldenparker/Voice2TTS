@@ -19,6 +19,8 @@ voice2tts-models = { workspace = true }
 bon = { workspace = true }
 ct2rs = { workspace = true }
 
+directories = { workspace = true }
+toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 

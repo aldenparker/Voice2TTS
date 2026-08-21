@@ -53,8 +53,11 @@
     )
 )]
 
+pub mod assemble;
+pub mod configuration;
 pub mod events;
 pub mod link;
+pub mod places;
 pub mod session;
 pub mod stages;
 
