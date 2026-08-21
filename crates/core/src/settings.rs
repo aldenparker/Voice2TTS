@@ -480,10 +480,17 @@ impl RawSettings {
             voice: self.voice,
             microphone: self.microphone,
             speaker: self.speaker,
-            // The bundled model. Small enough to ship, good enough to
-            // transcribe English, and named here rather than in four places
-            // that would each get to disagree about it.
-            model: self.model.unwrap_or_else(|| "base.en".to_owned()),
+            // The default model, named here and nowhere else.
+            //
+            // Multilingual, not `base.en`, and that is the whole reason it is
+            // this one: an `.en` model has no translate token in its
+            // vocabulary at all, so somebody who later chooses "translate with
+            // the recogniser" would be choosing a combination their default
+            // model cannot do. It is also the model the app can actually
+            // fetch -- `voice2tts_models::catalogue` offers multilingual only,
+            // for exactly the same reason, and a default the app cannot
+            // download is a first run that ends in a shrug.
+            model: self.model.unwrap_or_else(|| "base".to_owned()),
             device,
             compute,
             beam,

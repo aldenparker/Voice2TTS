@@ -82,8 +82,11 @@ enum Command {
         /// A sample rate to write at, instead of the voice's own.
         rate: Option<SampleRate>,
     },
-    /// List the installed voices, and whether each one loads.
-    Voices,
+    /// List the installed voices, or fetch one.
+    Voices {
+        /// A voice to fetch, instead of listing.
+        wanted: Option<String>,
+    },
     /// Run the whole thing with no window.
     Run {
         /// Say this once at startup, without waiting for speech.
@@ -205,7 +208,12 @@ fn interface() -> clap::Command {
         )
         .subcommand(
             clap::Command::new("voices")
-                .about("List the installed voices, and whether each one actually loads"),
+                .about("List the installed voices, or fetch one")
+                .arg(
+                    Arg::new("key")
+                        .value_name("KEY")
+                        .help("A voice to fetch, such as `de_DE-thorsten-medium`"),
+                ),
         )
         .subcommand(
             clap::Command::new("plan")
@@ -340,7 +348,9 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
         }),
         Some(("devices", _args)) => Ok(Command::Devices),
         Some(("setup", _args)) => Ok(Command::Setup),
-        Some(("voices", _args)) => Ok(Command::Voices),
+        Some(("voices", args)) => Ok(Command::Voices {
+            wanted: args.get_one::<String>("key").cloned(),
+        }),
         Some(("plan", _args)) => Ok(Command::Plan),
         Some(("window", args)) => Ok(Command::Window {
             hidden: hiding(args.get_flag("hidden")),
@@ -421,7 +431,7 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
         Command::Pairs { wanted } => commands::pairs(places, wanted),
         Command::Devices => commands::devices(places),
         Command::Setup => commands::setup(places),
-        Command::Voices => commands::voices(places),
+        Command::Voices { wanted } => commands::voices(places, wanted),
         Command::Plan => commands::show_plan(places),
         Command::Window { hidden } => commands::window(places, hidden),
     }

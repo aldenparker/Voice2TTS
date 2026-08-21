@@ -51,6 +51,11 @@ export component MainWindow inherits Window {
     // What virtual cable this machine has, and what the last check of it
     // found. Two lines, because "you have one" and "it carries audio" are
     // different claims and only the second one is proof.
+    // What a fresh install is still missing, and how the fetching is going.
+    in property <string> missing: "";
+    in property <string> progress: "";
+    in property <bool> setting-up: false;
+
     in property <string> cable: "";
     in property <string> cable-proof: "";
     in property <bool> checking: false;
@@ -114,6 +119,7 @@ export component MainWindow inherits Window {
     callback repeat(int);
     callback refresh-devices();
     callback check-cable();
+    callback set-up();
     callback open-data-folder();
     callback write-report();
     callback fix(string);
@@ -575,7 +581,47 @@ export component MainWindow inherits Window {
             }
         }
 
-        Whatever {
+        // The first run, above the plan and instead of it. Somebody with
+        // nothing installed does not need to be told what would happen; they
+        // need the thing that makes anything happen at all.
+        if root.missing != "": Rectangle {
+            background: Theme.panel;
+            border-color: Theme.edge;
+            border-width: 1px;
+            border-radius: Theme.radius;
+            vertical-stretch: 0;
+            VerticalBox {
+                padding: Theme.pad;
+                spacing: Theme.gap;
+                Text {
+                    text: "Not quite ready";
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.missing;
+                    wrap: word-wrap;
+                }
+                HorizontalBox {
+                    padding: 0;
+                    spacing: Theme.gap;
+                    Button {
+                        text: root.setting-up ? "Fetching…" : "Download what is missing";
+                        primary: !root.setting-up;
+                        enabled: !root.setting-up;
+                        clicked => { root.set-up(); }
+                    }
+                    Text {
+                        text: root.progress;
+                        color: Theme.quiet;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+
+        if root.missing == "": Whatever {
             facts: root.plan-facts;
             advice: root.advice;
             vertical-stretch: 0;

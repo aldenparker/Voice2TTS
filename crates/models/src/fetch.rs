@@ -35,20 +35,46 @@ use sha2::{Digest as _, Sha256};
 /// progress line moves on a slow connection.
 const CHUNK: usize = 64 * 1024;
 
-/// One file to fetch: where from, where to, and what it must hash to.
+/// How a downloaded file is known to be the right one.
 ///
-/// Built by [`Wanted::new`], which takes all three. There is no constructor
-/// that omits the checksum, which is the whole point of the type.
+/// # Why this is a type and not an empty string
+///
+/// Because an empty checksum is a hole that looks exactly like a checksum. The
+/// only way to skip verification here is to name the thing that verifies it
+/// instead, in a sentence that ends up in the log — so a reviewer sees a claim
+/// rather than a blank, and a `grep` for the second variant finds every one of
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    /// Against a published SHA-256. What almost everything uses.
+    Against(String),
+    /// By using it, because no usable digest is published for this file.
+    ///
+    /// The Piper voice configs are the case: Hugging Face stores small files as
+    /// ordinary git blobs and reports a SHA-**1** of the git object, which is a
+    /// digest of something else entirely. They are proved by being parsed and
+    /// then by the voice being loaded, which is a stronger claim than a hash —
+    /// see [`crate::library`].
+    ByUsing {
+        /// What proves it, for the log and for whoever reads this next.
+        how: &'static str,
+    },
+}
+
+/// One file to fetch: where from, where to, and how it will be checked.
+///
+/// Built by [`Wanted::new`] or [`Wanted::proved_by_use`]. There is no
+/// constructor that omits both, which is the whole point of the type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Wanted {
     url: String,
     to: PathBuf,
-    sha256: String,
+    checked: Checked,
 }
 
 impl Wanted {
-    /// Describe a file to fetch.
+    /// Describe a file to fetch, and the digest it must have.
     ///
     /// `sha256` is the lowercase hex digest. Case and surrounding space are
     /// forgiven, because it is usually pasted from a release page.
@@ -57,7 +83,21 @@ impl Wanted {
         Self {
             url: url.into(),
             to,
-            sha256: sha256.trim().to_lowercase(),
+            checked: Checked::Against(sha256.trim().to_lowercase()),
+        }
+    }
+
+    /// Describe a file that no usable digest is published for.
+    ///
+    /// A second constructor rather than an empty string, so the only way to
+    /// skip the hash is to write down what proves the file instead — and that
+    /// sentence ends up in the log. See [`Checked::ByUsing`].
+    #[must_use]
+    pub fn proved_by_use<U: Into<String>>(url: U, to: PathBuf, how: &'static str) -> Self {
+        Self {
+            url: url.into(),
+            to,
+            checked: Checked::ByUsing { how },
         }
     }
 
@@ -73,10 +113,19 @@ impl Wanted {
         &self.to
     }
 
-    /// What it must hash to.
+    /// How it will be checked.
+    #[must_use]
+    pub const fn checked(&self) -> &Checked {
+        &self.checked
+    }
+
+    /// What it must hash to, or the empty string when nothing does.
     #[must_use]
     pub fn sha256(&self) -> &str {
-        &self.sha256
+        match self.checked {
+            Checked::Against(ref digest) => digest,
+            Checked::ByUsing { .. } => "",
+        }
     }
 }
 
@@ -145,11 +194,24 @@ pub enum FetchFault {
 /// is deleted rather than left as a `.part`, because a half-download somebody
 /// finds later is a bug report about the wrong thing.
 pub fn one(wanted: &Wanted) -> Result<Fetched, FetchFault> {
-    if let Ok(existing) = digest_of(wanted.to())
-        && existing == wanted.sha256
-    {
-        tracing::debug!(file = %wanted.to().display(), "already have it");
-        return Ok(Fetched::AlreadyHad);
+    match *wanted.checked() {
+        Checked::Against(ref digest) => {
+            if let Ok(existing) = digest_of(wanted.to())
+                && existing == *digest
+            {
+                tracing::debug!(file = %wanted.to().display(), "already have it");
+                return Ok(Fetched::AlreadyHad);
+            }
+        }
+        // Nothing to compare against, so "is it there" is the only question
+        // this function can answer. Whatever `how` names is what actually
+        // proves it, and that happens after this returns.
+        Checked::ByUsing { how } => {
+            if wanted.to().is_file() {
+                tracing::debug!(file = %wanted.to().display(), how, "already have it");
+                return Ok(Fetched::AlreadyHad);
+            }
+        }
     }
 
     if let Some(parent) = wanted.to().parent() {
@@ -165,13 +227,21 @@ pub fn one(wanted: &Wanted) -> Result<Fetched, FetchFault> {
     tracing::info!(url = wanted.url(), to = %wanted.to().display(), "downloading");
 
     let got = stream_to(wanted.url(), &partial)?;
-    if got != wanted.sha256 {
-        let _ignored = fs::remove_file(&partial);
-        return Err(FetchFault::WrongFile {
-            url: wanted.url().to_owned(),
-            wanted: wanted.sha256().to_owned(),
-            got,
-        });
+    match *wanted.checked() {
+        Checked::Against(ref digest) => {
+            if got != *digest {
+                let _ignored = fs::remove_file(&partial);
+                return Err(FetchFault::WrongFile {
+                    url: wanted.url().to_owned(),
+                    wanted: digest.clone(),
+                    got,
+                });
+            }
+        }
+        Checked::ByUsing { how } => {
+            tracing::info!(file = %wanted.to().display(), how, "no digest is published; \
+                                                               proved by use instead");
+        }
     }
 
     fs::rename(&partial, wanted.to()).map_err(|why| FetchFault::Storage {

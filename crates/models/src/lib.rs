@@ -41,6 +41,7 @@
 
 pub mod catalogue;
 pub mod fetch;
+pub mod library;
 pub mod phonemes;
 pub mod recognise;
 pub mod runtime;

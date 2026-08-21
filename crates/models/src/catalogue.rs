@@ -177,6 +177,23 @@ pub fn offered(key: &str) -> Option<&'static Offered> {
 mod tests {
     use super::*;
 
+    /// The default model has to be one the app can fetch.
+    ///
+    /// The two live in different crates on purpose — `core` decides what the
+    /// settings mean and may not look at what is downloadable — so nothing but
+    /// a test can hold them together. Without this, a fresh install downloads
+    /// everything except the one thing it is configured to use, and says
+    /// nothing.
+    #[test]
+    fn the_default_model_is_one_we_offer() {
+        let (settings, _advice) = voice2tts_core::settings::RawSettings::default().parse();
+        assert!(
+            offered(settings.model()).is_some(),
+            "the settings default to {:?}, which is not in the catalogue",
+            settings.model()
+        );
+    }
+
     /// A checksum is not optional, and neither is a non-empty one. An entry
     /// with a blank hash would verify nothing while looking as though it did.
     #[test]
