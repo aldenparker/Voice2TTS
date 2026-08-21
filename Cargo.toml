@@ -178,6 +178,11 @@ slint-build = "1.17"
 # three platform APIs.
 arboard = "3.6"
 
+# The three global keys. Reports press AND release, which is the whole
+# requirement: push-to-talk is a key being HELD, and a crate that only reports
+# presses can only offer press-to-toggle.
+global-hotkey = "0.8"
+
 clap = "4"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"

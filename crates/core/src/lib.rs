@@ -39,6 +39,7 @@
 
 pub mod advice;
 pub mod endpoint;
+pub mod hotkey;
 pub mod language;
 pub mod modes;
 pub mod pcm;

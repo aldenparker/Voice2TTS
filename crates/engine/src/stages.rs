@@ -19,11 +19,11 @@ use std::time::{Duration, Instant};
 
 use voice2tts_audio::capture::Capture;
 use voice2tts_audio::devices::{Chosen, Devices, Direction};
-use voice2tts_audio::playback::Sink;
+use voice2tts_audio::playback::{Played, Sink};
 use voice2tts_audio::resample;
-use voice2tts_core::endpoint::{Endpointing, Segmenter, WINDOW};
+use voice2tts_core::endpoint::{Endpointing, Probability, Segmenter, WINDOW};
 use voice2tts_core::language::{Heard, Spoken};
-use voice2tts_core::modes::WhisperTask;
+use voice2tts_core::modes::{TriggerMode, WhisperTask};
 use voice2tts_core::pcm::{Pcm, SampleRate};
 use voice2tts_core::substitutions::Substituter;
 use voice2tts_core::units::{BeamSize, Gain, ReviewTimeout};
@@ -139,16 +139,25 @@ impl ToSpeak {
     }
 }
 
-/// The two flags every stage can see.
+/// The three flags every stage can see.
 ///
 /// Deliberately tiny. This is the only shared mutable state in the graph, it is
-/// two booleans, and both of them are things a stage needs to *ask* rather than
-/// be told: "should I stop" and "is the app speaking right now".
+/// three booleans, and each is something a stage needs to *ask* rather than be
+/// told: "should I stop", "is the app speaking right now", and "is the talk key
+/// down".
+///
+/// The third one is a flag rather than a channel because it is a *level*, not
+/// an event. A stage that missed a "key went down" message would record
+/// nothing and never find out; a stage that reads the flag late records a few
+/// milliseconds less. The interface writes it and the listener reads it, and
+/// neither has to keep a state machine in step with the other.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Shared {
     stopping: Arc<AtomicBool>,
     speaking: Arc<AtomicBool>,
+    holding: Arc<AtomicBool>,
+    hushing: Arc<AtomicBool>,
 }
 
 impl Default for Shared {
@@ -164,6 +173,8 @@ impl Shared {
         Self {
             stopping: Arc::new(AtomicBool::new(false)),
             speaking: Arc::new(AtomicBool::new(false)),
+            holding: Arc::new(AtomicBool::new(false)),
+            hushing: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -191,6 +202,44 @@ impl Shared {
     /// Say whether the app is speaking.
     fn set_speaking(&self, yes: bool) {
         self.speaking.store(yes, Ordering::Relaxed);
+    }
+
+    /// Whether the talk key is down right now.
+    ///
+    /// Only meaningful under [`voice2tts_core::modes::TriggerMode::Ptt`] and
+    /// `Both`. Under voice detection alone nothing writes it.
+    #[must_use]
+    pub fn is_holding(&self) -> bool {
+        self.holding.load(Ordering::Relaxed)
+    }
+
+    /// Say whether the talk key is down.
+    ///
+    /// Written by whatever is watching the keyboard — the window, today. The
+    /// graph never asks for it, which is what keeps the platform out of here.
+    pub fn hold(&self, down: bool) {
+        self.holding.store(down, Ordering::Relaxed);
+    }
+
+    /// Stop the voice mid-sentence.
+    ///
+    /// The feature everybody needs and nobody thinks about until the app is
+    /// halfway through reading out something they did not mean to send.
+    /// Cleared by the speaking stage once it has acted, so this is a message
+    /// rather than a mode.
+    pub fn hush(&self) {
+        self.hushing.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the voice has been asked to stop.
+    #[must_use]
+    pub fn is_hushing(&self) -> bool {
+        self.hushing.load(Ordering::Relaxed)
+    }
+
+    /// Take the request, so the next sentence is not cut too.
+    fn heard_the_hush(&self) -> bool {
+        self.hushing.swap(false, Ordering::Relaxed)
     }
 }
 
@@ -296,23 +345,27 @@ pub struct Listening {
     rules: Endpointing,
     detector: std::path::PathBuf,
     runtime: Onnx,
+    /// What starts an utterance: a held key, the detector, or either.
+    trigger: TriggerMode,
 }
 
 impl Listening {
-    /// A microphone, the rules for when speech starts and stops, and the
-    /// detector that decides.
+    /// A microphone, the rules for when speech starts and stops, the detector
+    /// that decides, and what is allowed to start one.
     #[must_use]
     pub const fn new(
         device: Chosen,
         rules: Endpointing,
         detector: std::path::PathBuf,
         runtime: Onnx,
+        trigger: TriggerMode,
     ) -> Self {
         Self {
             device,
             rules,
             detector,
             runtime,
+            trigger,
         }
     }
 }
@@ -405,9 +458,15 @@ pub fn listen(
                 }
                 pending.extend_from_slice(&converting.feed(arrived.samples())?);
 
+                // Push-to-talk is the same segmenter with the answer supplied.
+                // Held means certainly speech, released means certainly not,
+                // and the endpointing rules then do what they always do -- so
+                // the pre-roll, the hangover and the maximum length are the
+                // same code in both modes rather than two that drift.
+                let held = shared.is_holding();
                 while pending.len() >= WINDOW {
                     let window: Vec<f32> = pending.drain(..WINDOW).collect();
-                    let speech = detector.hear(&window)?;
+                    let speech = decide(what.trigger, held, &mut detector, &window)?;
                     if let Some(utterance) = segmenter.push(&window, speech)
                         && out.hand_on(utterance) == Handed::NobodyLeft
                     {
@@ -436,6 +495,49 @@ pub fn listen(
             Ok(())
         },
     );
+}
+
+/// Whether this window is speech, according to whatever gets to say so.
+///
+/// # Three modes, one segmenter
+///
+/// Push-to-talk does not get its own loop. It supplies the answer the detector
+/// would have given — certain while the key is down, certain-not while it is
+/// up — and everything after that is the same code: the same pre-roll, the same
+/// hangover, the same maximum length. Two loops would be two sets of those, and
+/// they would drift.
+///
+/// `Both` is the union, which is what it says: the key forces speech on, and
+/// the detector is still free to start one without it.
+///
+/// The detector is run even under push-to-talk, deliberately. It costs about
+/// a millisecond per window and it means the mode can be changed without
+/// reloading anything — and it is what makes `Both` a matter of an `||` rather
+/// than a second code path.
+fn decide(
+    trigger: TriggerMode,
+    held: bool,
+    detector: &mut Silero,
+    window: &[f32],
+) -> Result<Probability, ListenFault> {
+    let heard = detector.hear(window)?;
+    Ok(match trigger {
+        TriggerMode::Vad => heard,
+        TriggerMode::Ptt => {
+            if held {
+                Probability::certain()
+            } else {
+                Probability::silent()
+            }
+        }
+        TriggerMode::Both => {
+            if held {
+                Probability::certain()
+            } else {
+                heard
+            }
+        }
+    })
 }
 
 /// Everything the recognition stage needs to rebuild itself.
@@ -831,25 +933,45 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                 shared.set_speaking(true);
                 tell.say(Event::Now(Doing::Speaking));
 
+                // A stop pressed while the previous sentence was finishing is
+                // about that sentence, not this one. Taken here so it cannot
+                // silence something nobody asked it to.
+                let _stale = shared.heard_the_hush();
+
                 let spoken = voice.speak(wanted.text());
                 match spoken {
                     Ok(audio) => {
-                        if let Err(why) = sink.play(&audio) {
-                            // An overflow is one lost sentence, not a dead
-                            // device. Said out loud and carried on.
-                            tracing::warn!(%why, "the output could not keep up");
-                            tell.say(Event::Recovering {
-                                stage: "speak",
-                                why: why.to_string(),
-                            });
-                        } else {
-                            tell.say(Event::Spoke {
-                                text: wanted.text().to_owned(),
-                                language: wanted.language(),
-                                source: wanted.source(),
-                            });
+                        match sink.play_while(&audio, || !shared.is_hushing()) {
+                            Ok(Played::Whole) => {
+                                tell.say(Event::Spoke {
+                                    text: wanted.text().to_owned(),
+                                    language: wanted.language(),
+                                    source: wanted.source(),
+                                });
+                                wait_out(&sink, shared, audio.duration());
+                            }
+                            // Cut on purpose. NOT `Spoke` -- the far end heard
+                            // part of a sentence, and a history that claims it
+                            // was said is a history that lies about the one
+                            // thing somebody pressed a key to prevent.
+                            Ok(Played::Cut { left }) => {
+                                let _taken = shared.heard_the_hush();
+                                tell.say(Event::NotSaid {
+                                    text: wanted.text().to_owned(),
+                                    why: "stopped part way through".to_owned(),
+                                });
+                                tracing::info!(left, "the voice was stopped");
+                            }
+                            Err(why) => {
+                                // An overflow is one lost sentence, not a dead
+                                // device. Said out loud and carried on.
+                                tracing::warn!(%why, "the output could not keep up");
+                                tell.say(Event::Recovering {
+                                    stage: "speak",
+                                    why: why.to_string(),
+                                });
+                            }
                         }
-                        wait_out(&sink, shared, audio.duration());
                     }
                     Err(why) => {
                         // A voice that cannot say THIS is not a voice that

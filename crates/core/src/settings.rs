@@ -29,6 +29,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::advice::{Advice, Where};
+use crate::hotkey::{Hotkey, Key, Modifier};
 use crate::language::{Heard, Language};
 use crate::modes::{ComputeType, RecognitionMode, SttDevice, TriggerMode, UnknownValue};
 use crate::substitutions::Rule;
@@ -140,6 +141,9 @@ pub struct Settings {
     compute: ComputeType,
     beam: BeamSize,
     threads: Threads,
+    talk_key: Hotkey,
+    clipboard_key: Hotkey,
+    stop_key: Hotkey,
     review: Option<ReviewTimeout>,
     monitor_gain: Gain,
     source_rules: Vec<Rule>,
@@ -238,6 +242,32 @@ impl Settings {
         self.beam
     }
 
+    /// The key held to talk, and the one that starts and stops listening.
+    ///
+    /// One key with two jobs, decided by [`Settings::trigger`]: held down it
+    /// records under push-to-talk, and pressed once it starts or stops
+    /// listening under voice detection. 0.7 had the same key doing both and
+    /// documented it nowhere.
+    #[must_use]
+    pub const fn talk_key(&self) -> &Hotkey {
+        &self.talk_key
+    }
+
+    /// The key that speaks whatever is on the clipboard.
+    #[must_use]
+    pub const fn clipboard_key(&self) -> &Hotkey {
+        &self.clipboard_key
+    }
+
+    /// The key that stops the voice mid-sentence.
+    ///
+    /// The one everybody needs and nobody thinks about until the app is
+    /// halfway through reading out something they did not mean to send.
+    #[must_use]
+    pub const fn stop_key(&self) -> &Hotkey {
+        &self.stop_key
+    }
+
     /// How many threads the models may use.
     ///
     /// The setting exists because the answer is a trade rather than a maximum:
@@ -316,6 +346,12 @@ pub struct RawSettings {
     pub beam: Option<u8>,
     /// How many threads the models may use. Absent means the app decides.
     pub threads: Option<u16>,
+    /// The key held to talk, such as `ctrl+alt+v`.
+    pub talk_key: Option<String>,
+    /// The key that speaks the clipboard.
+    pub clipboard_key: Option<String>,
+    /// The key that stops the voice mid-sentence.
+    pub stop_key: Option<String>,
     /// Seconds. Absent or `0` means review is off.
     pub review_seconds: Option<u16>,
     /// 0.0 to 4.0.
@@ -419,6 +455,20 @@ impl RawSettings {
         let recognition = settle_recognition(asked, trigger, &mut advice);
         let beam = settle_beam(self.beam, &mut advice);
         let threads = settle_threads(self.threads, &mut advice);
+        let talk_key =
+            settle_key(self.talk_key.as_deref(), talking(), "talk_key", &mut advice);
+        let clipboard_key = settle_key(
+            self.clipboard_key.as_deref(),
+            clipboarding(),
+            "clipboard_key",
+            &mut advice,
+        );
+        let stop_key = settle_key(
+            self.stop_key.as_deref(),
+            stopping(),
+            "stop_key",
+            &mut advice,
+        );
         let review = settle_review(self.review_seconds, &mut advice);
         let monitor_gain = settle_gain(self.monitor_gain, &mut advice);
 
@@ -438,6 +488,9 @@ impl RawSettings {
             compute,
             beam,
             threads,
+            talk_key,
+            clipboard_key,
+            stop_key,
             review,
             monitor_gain,
             source_rules: self.source_rules.unwrap_or_default(),
@@ -556,6 +609,48 @@ fn settle_beam(asked: Option<u8>, advice: &mut Vec<Advice>) -> BeamSize {
         ));
     }
     BeamSize::try_new(held).unwrap_or_default()
+}
+
+/// The key held to talk, when the file says nothing. `ctrl+alt+v`, as in 0.7.
+fn talking() -> Hotkey {
+    Hotkey::new([Modifier::Ctrl, Modifier::Alt], Key::V)
+}
+
+/// The key that speaks the clipboard, when the file says nothing.
+fn clipboarding() -> Hotkey {
+    Hotkey::new([Modifier::Ctrl, Modifier::Alt], Key::C)
+}
+
+/// The key that stops the voice, when the file says nothing.
+fn stopping() -> Hotkey {
+    Hotkey::new([Modifier::Ctrl, Modifier::Alt], Key::X)
+}
+
+/// Read one key combination, out loud when it will not do.
+///
+/// A hotkey that cannot be parsed becomes the default **and says so**. That is
+/// the difference between this and 0.7, where a key that failed
+/// canonicalisation simply never matched: the app looked exactly as though it
+/// were working, and the key did nothing, for ever, with no message anywhere.
+fn settle_key(
+    asked: Option<&str>,
+    fallback: Hotkey,
+    field: &str,
+    advice: &mut Vec<Advice>,
+) -> Hotkey {
+    let Some(asked) = asked else {
+        return fallback;
+    };
+    match Hotkey::parse(asked) {
+        Ok(combination) => combination,
+        Err(why) => {
+            advice.push(Advice::serious(
+                format!("{field} = {asked:?} is not a key combination ({why}); using {fallback}."),
+                Where::Triggers,
+            ));
+            fallback
+        }
+    }
 }
 
 /// Read a thread count, or let the app decide.
@@ -738,6 +833,35 @@ mod tests {
             BeamSize::try_new(10).expect("ten is legal")
         );
         assert!(!advice.is_empty(), "a silent clamp is the bug");
+    }
+
+    /// A file that says nothing about keys gets the ones 0.7 used, so an
+    /// upgrade does not silently move somebody's push-to-talk key.
+    #[test]
+    fn the_keys_have_the_defaults_0_7_had() {
+        let (settings, advice) = parse("");
+        assert_eq!(settings.talk_key().to_string(), "ctrl+alt+v");
+        assert_eq!(settings.clipboard_key().to_string(), "ctrl+alt+c");
+        assert_eq!(settings.stop_key().to_string(), "ctrl+alt+x");
+        assert!(advice.is_empty(), "{advice:?}");
+    }
+
+    #[test]
+    fn a_key_that_was_asked_for_is_kept() {
+        let (settings, advice) = parse("talk_key = \"f8\"");
+        assert_eq!(settings.talk_key().to_string(), "f8");
+        assert!(advice.is_empty(), "{advice:?}");
+    }
+
+    /// The 0.7 bug, as a test. A key that could not be read simply never
+    /// matched, and the app looked exactly as though it were working.
+    #[test]
+    fn a_key_that_cannot_be_read_is_reported_rather_than_ignored() {
+        let (settings, advice) = parse("talk_key = \"ctrl+alt\"");
+        assert_eq!(settings.talk_key().to_string(), "ctrl+alt+v");
+        assert_eq!(advice.len(), 1, "{advice:?}");
+        assert!(advice[0].is_serious(), "a key that does nothing is serious");
+        assert_eq!(advice[0].at(), Where::Triggers);
     }
 
     /// The M5 finding, as a test. A file that says nothing about threads must

@@ -62,6 +62,26 @@ pub const WINDOW_TIME: Duration = Duration::from_millis(32);
 )]
 pub struct Probability(f32);
 
+impl Probability {
+    /// This window is speech, and there is nothing to be uncertain about.
+    ///
+    /// Push-to-talk. Somebody holding a key down has told the app what this
+    /// window is, and no detector is going to know better.
+    #[must_use]
+    pub fn certain() -> Self {
+        Self::try_new(1.0).unwrap_or_default()
+    }
+
+    /// This window is not speech, and there is nothing to be uncertain about.
+    ///
+    /// The other half of push-to-talk. `Default` is the same value, and this
+    /// exists so the call site says which of the two questions it is answering.
+    #[must_use]
+    pub fn silent() -> Self {
+        Self::default()
+    }
+}
+
 /// When an utterance is considered to have started and finished.
 ///
 /// Built by [`Endpointing::builder`], because every field has a default that
