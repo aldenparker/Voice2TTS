@@ -38,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 pub mod advice;
+pub mod cable;
 pub mod endpoint;
 pub mod hotkey;
 pub mod language;
@@ -46,6 +47,7 @@ pub mod pcm;
 pub mod plan;
 pub mod sentences;
 pub mod settings;
+pub mod silence;
 pub mod streaming;
 pub mod substitutions;
 pub mod units;

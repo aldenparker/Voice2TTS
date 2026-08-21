@@ -21,10 +21,12 @@ use voice2tts_audio::capture::Capture;
 use voice2tts_audio::devices::{Chosen, Devices, Direction};
 use voice2tts_audio::playback::{Played, Sink};
 use voice2tts_audio::resample;
+use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::{Endpointing, Probability, Segmenter, WINDOW};
 use voice2tts_core::language::{Heard, Spoken};
 use voice2tts_core::modes::{TriggerMode, WhisperTask};
 use voice2tts_core::pcm::{Pcm, SampleRate};
+use voice2tts_core::silence::{Hearing, Watch};
 use voice2tts_core::substitutions::Substituter;
 use voice2tts_core::units::{BeamSize, Gain, ReviewTimeout};
 use voice2tts_models::recognise::{Recogniser, Transcript};
@@ -422,6 +424,11 @@ pub fn listen(
             let mut pending: Vec<f32> = Vec::with_capacity(WINDOW * 4);
             let mut was_speaking = false;
             let mut saying = Doing::Listening;
+            // A microphone delivering exact zeros looks, from in here, exactly
+            // like a quiet room: the detector finds nothing, nothing is
+            // recognised, and the window says "listening" for as long as
+            // somebody keeps talking. See `voice2tts_core::silence`.
+            let mut watch = Watch::new();
             tell.say(Event::Now(Doing::Listening));
 
             while !shared.stopping() {
@@ -455,6 +462,14 @@ pub fn listen(
                 if arrived.is_empty() {
                     std::thread::sleep(LISTEN_TICK);
                     continue;
+                }
+                if watch.heard(arrived.samples(), arrived.duration())
+                    == Hearing::NothingAtAll
+                {
+                    tell.say(Event::Advises(Advice::serious(
+                        Watch::describe(heard.device()),
+                        Where::Audio,
+                    )));
                 }
                 pending.extend_from_slice(&converting.feed(arrived.samples())?);
 
