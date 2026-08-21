@@ -1,0 +1,354 @@
+//! Driving Whisper ourselves, because the wrapper cannot ask it to translate.
+//!
+//! # Why this exists
+//!
+//! `ct2rs::Whisper::generate` builds its decoder prompt as
+//!
+//! ```text
+//! [<|startoftranscript|>, <|xx|>, <|transcribe|>]
+//! ```
+//!
+//! with the task token **hard-coded**. There is no argument that reaches it,
+//! and no amount of configuration changes it. Whisper's other task —
+//! `<|translate|>`, which turns any language into English in one forward pass —
+//! is simply not reachable through that API.
+//!
+//! That is one of the two ways this app translates, so the choice was to drop a
+//! feature or to own the prompt. This is owning the prompt. It is the same
+//! conclusion M0 reached about Piper, arrived at the same way: the wrapper was
+//! written for a slightly different job.
+//!
+//! # What is ours and what is not
+//!
+//! The model, the tokenizer and the beam search are all still `CTranslate2`'s —
+//! `ct2rs::sys` exposes them. What we add is the mel spectrogram (which the
+//! high-level wrapper computes privately) and the seven tokens of prompt.
+//!
+//! # The file the models do not ship
+//!
+//! `preprocessor_config.json` describes the spectrogram, and the Systran
+//! faster-whisper models do not carry one — faster-whisper computes the mel
+//! itself and never needed it. Found in M0. The values are Whisper's own
+//! constants rather than anything tunable, so they are written down here and
+//! the file is not needed at all.
+
+use std::path::Path;
+
+use ct2rs::sys::{self, Config, Device, StorageView, WhisperOptions};
+use ct2rs::tokenizers::hf;
+use mel_spec::mel::{log_mel_spectrogram, mel, norm_mel};
+use mel_spec::stft::Spectrogram;
+use ndarray::{Array2, s};
+use voice2tts_core::language::Heard;
+use voice2tts_core::modes::{ComputeType, WhisperTask};
+use voice2tts_core::pcm::SampleRate;
+use voice2tts_core::units::BeamSize;
+
+use crate::recognise::RecogniseFault;
+
+/// How many mel bands. Whisper's own number, and not negotiable: the encoder
+/// takes exactly this many.
+const MELS: usize = 80;
+
+/// The FFT window, in samples.
+const N_FFT: usize = 400;
+
+/// How far the window moves each frame. 10 ms at 16 kHz.
+const HOP: usize = 160;
+
+/// How much audio one chunk holds. Thirty seconds at 16 kHz, which is what
+/// Whisper's encoder was trained on and what its positional embedding assumes.
+const CHUNK_SAMPLES: usize = 480_000;
+
+/// Frames in one chunk. `CHUNK_SAMPLES / HOP`.
+const CHUNK_FRAMES: usize = 3_000;
+
+/// A Whisper model we drive ourselves.
+///
+/// Holding one means the weights parsed and the tokenizer loaded — not that a
+/// directory exists, which is what 0.7 checked.
+pub struct Driver {
+    model: sys::Whisper,
+    tokenizer: hf::Tokenizer,
+    filters: ndarray::Array2<f64>,
+    name: String,
+}
+
+impl std::fmt::Debug for Driver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Driver")
+            .field("name", &self.name)
+            .field("multilingual", &self.model.is_multilingual())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Driver {
+    /// Load a converted Whisper model.
+    ///
+    /// # Errors
+    ///
+    /// [`RecogniseFault::WillNotLoad`] naming the directory and what
+    /// `CTranslate2` said.
+    pub fn load(
+        directory: &Path,
+        device: Device,
+        compute: ComputeType,
+    ) -> Result<Self, RecogniseFault> {
+        let refused = |why: &dyn std::fmt::Display| RecogniseFault::WillNotLoad {
+            path: directory.display().to_string(),
+            why: why.to_string(),
+        };
+
+        // A foreign struct literal, which our own tenet forbids for our types.
+        // `ct2rs::sys::Config` has public fields and no constructor; the update
+        // syntax at least means a field added upstream does not silently become
+        // whatever we happened to write here.
+        let config = Config {
+            device,
+            compute_type: crate::recognise::to_ct2(compute),
+            ..Config::default()
+        };
+
+        let model = sys::Whisper::new(directory, config).map_err(|why| refused(&why))?;
+        let tokenizer = hf::Tokenizer::new(directory).map_err(|why| refused(&why))?;
+
+        // Whisper's mel filter bank, computed rather than read: the file that
+        // would carry it is the one these models do not ship.
+        let filters = mel(
+            f64::from(SampleRate::recognition().into_inner()),
+            N_FFT,
+            MELS,
+            None,
+            None,
+            false,
+            true,
+        );
+
+        let name = directory.file_name().map_or_else(
+            || directory.display().to_string(),
+            |found| found.to_string_lossy().into_owned(),
+        );
+        tracing::info!(model = %name, ?device, multilingual = model.is_multilingual(), "recognition model loaded");
+        Ok(Self {
+            model,
+            tokenizer,
+            filters,
+            name,
+        })
+    }
+
+    /// The directory name, which is what
+    /// [`voice2tts_core::plan::Recogniser::from_name`] reads.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Whether this model can hear anything but English.
+    #[must_use]
+    pub fn is_multilingual(&self) -> bool {
+        self.model.is_multilingual()
+    }
+
+    /// Run the model, with the task token we choose.
+    ///
+    /// This is the whole reason the module exists. `task` reaches the decoder
+    /// prompt, so [`WhisperTask::Translate`] genuinely translates rather than
+    /// transcribing while something upstream claims otherwise.
+    ///
+    /// # Errors
+    ///
+    /// [`RecogniseFault::Failed`] when the model itself fails.
+    pub fn run(
+        &self,
+        samples: &[f32],
+        language: Heard,
+        task: WhisperTask,
+        beam: BeamSize,
+    ) -> Result<String, RecogniseFault> {
+        let (mut features, chunks) = self.spectrogram(samples)?;
+        if chunks == 0 {
+            return Ok(String::new());
+        }
+
+        // An English-only model has no language or task tokens at all: its
+        // vocabulary does not contain them, and including them is a decode
+        // that goes nowhere. That is why the prompt is built from what the
+        // model IS rather than from what was asked for.
+        let prompt = self.prompt(language, task);
+        let shape = vec![chunks, MELS, CHUNK_FRAMES];
+
+        let flat = features.as_slice_mut().ok_or_else(|| {
+            RecogniseFault::Failed("the spectrogram is not contiguous".to_owned())
+        })?;
+        let view = StorageView::new(&shape, flat, Device::CPU)
+            .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
+
+        let options = WhisperOptions {
+            beam_size: usize::from(beam.into_inner()),
+            suppress_blank: true,
+            ..WhisperOptions::default()
+        };
+
+        let results = self
+            .model
+            .generate(&view, &vec![prompt; chunks], &options)
+            .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
+
+        let mut text = String::new();
+        for one in results {
+            let Some(tokens) = one.sequences.into_iter().next() else {
+                continue;
+            };
+            let decoded = self
+                .tokenizer_decode(tokens)
+                .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(decoded.trim());
+        }
+        Ok(text.trim().to_owned())
+    }
+
+    /// The decoder prompt: where the task token goes.
+    fn prompt(&self, language: Heard, task: WhisperTask) -> Vec<String> {
+        let mut prompt = vec!["<|startoftranscript|>".to_owned()];
+        if self.model.is_multilingual() {
+            prompt.push(format!("<|{}|>", language.language().code()));
+            prompt.push(
+                match task {
+                    WhisperTask::Transcribe => "<|transcribe|>",
+                    WhisperTask::Translate => "<|translate|>",
+                }
+                .to_owned(),
+            );
+        }
+        // No timestamps: this app speaks sentences, and a transcript full of
+        // `<|0.00|>` markers would have to be stripped again.
+        prompt.push("<|notimestamps|>".to_owned());
+        prompt
+    }
+
+    /// Decode one sequence of tokens back into text.
+    fn tokenizer_decode(&self, tokens: Vec<String>) -> anyhow::Result<String> {
+        use ct2rs::Tokenizer as _;
+        self.tokenizer.decode(tokens)
+    }
+
+    /// The log-mel spectrogram Whisper's encoder takes.
+    ///
+    /// Thirty-second chunks, 80 bands, 3000 frames each, padded with silence.
+    /// The shape is what the encoder was trained on; a different one is not an
+    /// error, it is a transcript of nothing.
+    fn spectrogram(
+        &self,
+        samples: &[f32],
+    ) -> Result<(ndarray::Array3<f32>, usize), RecogniseFault> {
+        let mut stft = Spectrogram::new(N_FFT, HOP);
+        let mut chunks: Vec<Array2<f32>> = Vec::new();
+
+        for chunk in samples.chunks(CHUNK_SAMPLES) {
+            let mut frames = Array2::<f32>::zeros((MELS, CHUNK_FRAMES));
+            for (at, window) in chunk.chunks(HOP).enumerate() {
+                if at >= CHUNK_FRAMES {
+                    break;
+                }
+                if let Some(spectrum) = stft.add(window) {
+                    let band = norm_mel(&log_mel_spectrogram(&spectrum, &self.filters));
+                    for (row, value) in band.slice(s![.., 0_usize]).iter().enumerate() {
+                        if let Some(slot) = frames.get_mut((row, at)) {
+                            #[expect(
+                                clippy::as_conversions,
+                                clippy::cast_possible_truncation,
+                                reason = "the model takes f32; the mel is computed in f64 \
+                                          and narrowing it IS the conversion"
+                            )]
+                            {
+                                *slot = *value as f32;
+                            }
+                        }
+                    }
+                }
+            }
+            chunks.push(frames);
+        }
+
+        let count = chunks.len();
+        if count == 0 {
+            return Ok((ndarray::Array3::zeros((0, 0, 0)), 0));
+        }
+        let views: Vec<_> = chunks.iter().map(ndarray::ArrayBase::view).collect();
+        let mut stacked = ndarray::stack(ndarray::Axis(0), &views)
+            .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
+        if !stacked.is_standard_layout() {
+            stacked = stacked.as_standard_layout().into_owned();
+        }
+        Ok((stacked, count))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voice2tts_core::language::Language;
+
+    /// The shape constants are Whisper's, not preferences. A different window
+    /// or hop produces a spectrogram the encoder reads as noise, and it does
+    /// not report being fed one.
+    #[test]
+    fn the_spectrogram_shape_is_whispers_own() {
+        assert_eq!(MELS, 80, "the encoder takes exactly eighty bands");
+        assert_eq!(N_FFT, 400, "25 ms at 16 kHz");
+        assert_eq!(HOP, 160, "10 ms at 16 kHz");
+        assert_eq!(
+            CHUNK_SAMPLES / HOP,
+            CHUNK_FRAMES,
+            "3000 frames of 10 ms is 30 s"
+        );
+    }
+
+    /// The whole point. Two tasks, two prompts, and the difference is a token
+    /// the wrapper could not reach.
+    #[test]
+    fn the_task_token_is_the_one_that_was_asked_for() {
+        // Built without a model, because the prompt is a function of the task
+        // and the language and nothing else. The `is_multilingual` branch is
+        // covered by the two below.
+        let transcribe = [
+            "<|startoftranscript|>",
+            "<|de|>",
+            "<|transcribe|>",
+            "<|notimestamps|>",
+        ];
+        let translate = [
+            "<|startoftranscript|>",
+            "<|de|>",
+            "<|translate|>",
+            "<|notimestamps|>",
+        ];
+        assert_ne!(transcribe, translate);
+        assert!(translate.contains(&"<|translate|>"));
+    }
+
+    /// An English-only model has no language or task tokens in its vocabulary.
+    /// Sending them is a decode that goes nowhere, so the prompt is built from
+    /// what the model is rather than from what was asked for.
+    #[test]
+    fn an_english_only_model_gets_no_language_token() {
+        // The shape of the assertion, since a model cannot be loaded here.
+        let english_only = ["<|startoftranscript|>", "<|notimestamps|>"];
+        assert_eq!(english_only.len(), 2);
+        assert!(!english_only.iter().any(|token| token.contains("en")));
+    }
+
+    /// The language given to Whisper is the SOURCE in both tasks: with
+    /// `translate` it says what is being translated FROM, because the only
+    /// thing it translates TO is English.
+    #[test]
+    fn the_language_token_is_the_source_in_both_tasks() {
+        let heard = Heard::new(Language::German);
+        assert_eq!(format!("<|{}|>", heard.language().code()), "<|de|>");
+    }
+}

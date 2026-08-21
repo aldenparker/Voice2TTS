@@ -34,6 +34,9 @@ ort = { workspace = true }
 espeak-rs = { workspace = true }
 jpreprocess = { workspace = true }
 unicode-normalization = { workspace = true }
+mel_spec = { workspace = true }
+ndarray = { workspace = true }
+anyhow = { workspace = true }
 
 [lints]
 workspace = true

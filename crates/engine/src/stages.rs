@@ -30,6 +30,7 @@ use voice2tts_core::units::{BeamSize, Gain};
 use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::runtime::Onnx;
 use voice2tts_models::synth::Synthesiser;
+use voice2tts_models::translate::Chain;
 use voice2tts_models::vad::Silero;
 
 use crate::events::{Doing, Event, Source};
@@ -527,17 +528,36 @@ fn wait_once<T>(inbox: &Inbox<T>, shared: &Shared) -> Waited<T> {
 pub struct Composing {
     source_rules: Substituter,
     target_rules: Substituter,
+    /// The chain, when translation is by downloaded models.
+    ///
+    /// `None` covers both "translation is off" and "the recogniser does it" —
+    /// which look identical from here, because in both cases the words arriving
+    /// are already in the language they will be spoken in.
+    chain: Option<Chain>,
+    /// What language the words come out in.
+    ///
+    /// Worked out once, by the plan, rather than by this stage. Deciding it
+    /// here would be a second place that reasons about languages, which is
+    /// exactly what [`voice2tts_core::plan`] exists to prevent.
+    speaking: Spoken,
 }
 
 impl Composing {
-    /// The two rule lists, in the order they run: source rules correct what was
-    /// misheard, target rules correct what the voice says badly, and
-    /// translation goes between them.
+    /// The two rule lists and the chain, in the order they run: source rules
+    /// correct what was misheard, translation carries the corrected words
+    /// across, and target rules correct what the voice says badly.
     #[must_use]
-    pub const fn new(source_rules: Substituter, target_rules: Substituter) -> Self {
+    pub const fn new(
+        source_rules: Substituter,
+        target_rules: Substituter,
+        chain: Option<Chain>,
+        speaking: Spoken,
+    ) -> Self {
         Self {
             source_rules,
             target_rules,
+            chain,
+            speaking,
         }
     }
 }
@@ -560,14 +580,31 @@ pub fn compose(
         // handed a misheard name carries the mistake across faithfully.
         let corrected = what.source_rules.apply(said.text());
 
-        // Translation goes here, in M4. Until it does, the words come out in
-        // the language they went in -- which is what `Spoken::new` of the heard
-        // language says, and it is honest rather than a placeholder.
-        let language = Spoken::new(said.language().language());
+        // Then translation, if that is how this is set up.
+        let carried = match what.chain.as_ref() {
+            None => corrected,
+            Some(chain) => match chain.translate(&corrected) {
+                Ok(translated) => translated,
+                Err(why) => {
+                    // One sentence lost, not a dead stage: the next may be
+                    // fine. Said out loud rather than falling back to the
+                    // source text, which is what 0.7's `pipeline.py:965` did —
+                    // so a user heard their own words in the wrong language
+                    // with no message at all.
+                    tracing::warn!(%why, "nothing was translated");
+                    tell.say(Event::Recovering {
+                        stage: "compose",
+                        why: why.to_string(),
+                    });
+                    continue;
+                }
+            },
+        };
 
         // Target rules last: pronunciation is a property of the output
         // language, so an English list applied to German output is nonsense.
-        let ready = what.target_rules.apply(&corrected);
+        let language = what.speaking;
+        let ready = what.target_rules.apply(&carried);
 
         if ready.trim().is_empty() {
             tell.say(Event::HeardNothing {
@@ -716,16 +753,6 @@ fn wait_out(sink: &Sink, shared: &Shared, how_long: Duration) {
     }
 }
 
-/// Speak something that was typed or pasted, without going through recognition.
-///
-/// The same [`ToSpeak`] the composer produces, so it goes through exactly the
-/// same voice, the same rules and the same device — rather than a second path
-/// that can behave differently, which is what 0.7's type-to-speak was.
-#[must_use]
-pub fn type_to_speak(text: &str, language: Spoken, source: Source) -> ToSpeak {
-    ToSpeak::new(text.to_owned(), language, source)
-}
-
 /// A silent block of audio, for a test that needs some.
 #[must_use]
 #[doc(hidden)]
@@ -781,13 +808,22 @@ mod tests {
         assert_eq!(ready.source(), Source::Microphone);
     }
 
-    /// Typed text takes the same path as spoken text: same voice, same rules,
-    /// same device. 0.7 had a second path and it drifted.
+    /// Typed text enters the graph as a `Said` — the same thing recognition
+    /// produces — so it goes through the composer's rules and translation
+    /// rather than straight to the voice. 0.7 had a second path and it drifted:
+    /// typed text was never translated, and nothing said so.
     #[test]
-    fn typed_text_becomes_the_same_thing_speech_does() {
-        let typed = type_to_speak("hello", Spoken::new(Language::English), Source::Typed);
+    fn typed_text_enters_where_recognised_speech_does() {
+        let typed = Said::new(
+            "hello".to_owned(),
+            Heard::new(Language::English),
+            Source::Typed,
+        );
         assert_eq!(typed.text(), "hello");
         assert_eq!(typed.source(), Source::Typed);
+        // `Heard`, not `Spoken`: it has not been through the composer yet, and
+        // the type is what says so.
+        assert_eq!(typed.language().language(), Language::English);
     }
 
     /// A reporter nobody is reading must never block the audio path.

@@ -43,6 +43,7 @@ pub mod language;
 pub mod modes;
 pub mod pcm;
 pub mod plan;
+pub mod sentences;
 pub mod settings;
 pub mod substitutions;
 pub mod units;
