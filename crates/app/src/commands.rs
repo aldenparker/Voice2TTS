@@ -108,7 +108,10 @@ fn settings_of(places: &Places) -> Result<Settings, Fault> {
 /// # Errors
 ///
 /// [`Fault`] when the settings cannot be read or ONNX Runtime will not load.
-pub(crate) fn voices(places: &Places) -> Result<(), Fault> {
+pub(crate) fn voices(places: &Places, wanted: Option<String>) -> Result<(), Fault> {
+    if let Some(key) = wanted {
+        return get_voice(places, &key);
+    }
     let settings = settings_of(places)?;
     let runtime = Onnx::load(Some(places.root()))?;
     let (catalogue, advice) = Catalogue::scan(&places.voices());
@@ -489,6 +492,57 @@ pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
         report::line(&line);
     }
     Ok(())
+}
+
+/// `voice2tts voices <key>` — fetch one and prove it speaks.
+///
+/// Proved, not merely downloaded. The config that comes with a Piper voice has
+/// no published digest worth checking — see [`voice2tts_models::library`] — so
+/// the thing that verifies it is loading the voice, and that happens here,
+/// before anybody is told it worked.
+fn get_voice(places: &Places, key: &str) -> Result<(), Fault> {
+    let Some(offered) = voice2tts_models::library::offered(key) else {
+        report::problem(&format!("{key:?} is not a voice this build offers."));
+        report::line("");
+        offer_voices();
+        return Ok(());
+    };
+
+    report::line(&format!(
+        "Fetching {key} — about {} MB.",
+        offered.megabytes()
+    ));
+    let model = offered.fetch(&places.voices())?;
+
+    let runtime = Onnx::load(Some(places.root()))?;
+    let (catalogue, advice) = Catalogue::scan(&places.voices());
+    announce(&advice);
+    let Some(installed) = catalogue.find(key) else {
+        return Err(Fault::NoVoice {
+            what: format!(
+                "{key} downloaded to {} and then would not scan",
+                model.display()
+            ),
+        });
+    };
+    let mut synth = Synthesiser::load(installed, runtime)?;
+    let _proved = synth.speak("Ready.")?;
+
+    report::line(&format!("{key} is installed and speaks."));
+    Ok(())
+}
+
+/// Every voice on offer, for somebody who asked for one that is not.
+fn offer_voices() {
+    report::line("These can be fetched with `voice2tts voices <key>`:");
+    for one in voice2tts_models::library::OFFERED {
+        report::line(&format!(
+            "  {:<28} {:<12} {} MB",
+            one.key(),
+            one.speaks().name(),
+            one.megabytes()
+        ));
+    }
 }
 
 /// `voice2tts window` — open the settings window, which is also what a double

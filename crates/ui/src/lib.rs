@@ -32,6 +32,7 @@ pub use generated::{Fact, Line, MainWindow, RuleRow, Spoken, Tray};
 
 mod choices;
 mod clipboard;
+mod firstrun;
 mod form;
 mod keys;
 mod shell;

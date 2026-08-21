@@ -40,6 +40,7 @@ use voice2tts_engine::stages::Verdict;
 use voice2tts_models::runtime::Onnx;
 
 use crate::choices;
+use crate::firstrun::{self, Step};
 use crate::form::{self, Found};
 use crate::keys::{Keys, Pressed};
 use crate::{Fact, Line, MainWindow, Spoken, Tray};
@@ -109,7 +110,12 @@ impl UiFault {
 /// Everything the interface holds.
 struct Shell {
     places: Places,
-    runtime: Onnx,
+    /// `None` on a fresh install, where nothing has been downloaded yet.
+    ///
+    /// The window still opens. An app that will not start until a file is
+    /// present is an app whose first impression is a message about a file —
+    /// which is what 0.7 gave anybody whose add-on had not arrived.
+    runtime: Option<Onnx>,
     /// What is on disk. Undo goes back to this.
     saved: RawSettings,
     /// What the form holds. Rules are edited here directly.
@@ -118,8 +124,8 @@ struct Shell {
     settings: Settings,
     /// What is installed, discovered once and on request.
     found: Found,
-    /// What the app would do. Rendered, never recomputed by the window.
-    plan: Plan,
+    /// What the app would do, once there is enough installed to say.
+    plan: Option<Plan>,
     /// Everything worth saying about the settings and the plan.
     advice: Vec<Advice>,
     running: Option<Running>,
@@ -143,6 +149,10 @@ struct Shell {
     /// On a thread because it opens two devices and plays for a second, and a
     /// window that freezes while it does is a window nobody presses twice.
     checking: Option<std::sync::mpsc::Receiver<voice2tts_audio::loopback::Proof>>,
+    /// A first-run download running on a worker thread.
+    setting_up: Option<std::sync::mpsc::Receiver<Step>>,
+    /// What the first run last said.
+    progress: String,
     /// The three global keys, held so they stay registered.
     ///
     /// `None` on a desktop that would not give us any — a state the window
@@ -155,10 +165,12 @@ impl Shell {
     fn open(places: Places) -> Result<Self, UiFault> {
         let saved = configuration::raw(&places.settings())?;
         let (settings, advice) = saved.clone().parse();
-        let runtime = Onnx::load(Some(places.root()))?;
+        // Not `?`. A runtime that is not here yet is a first run, not a
+        // failure, and the window is exactly where somebody finds that out.
+        let runtime = Onnx::load(Some(places.root())).ok();
         let found = look(&places, runtime, &saved);
         let cables = cables_among(&found);
-        let plan = assemble::plan_for(&places, &settings, runtime, None);
+        let plan = runtime.map(|held| assemble::plan_for(&places, &settings, held, None));
 
         Ok(Self {
             editing: saved.clone(),
@@ -174,6 +186,8 @@ impl Shell {
             heard: None,
             review: None,
             trouble: String::new(),
+            setting_up: None,
+            progress: String::new(),
             cables,
             proof: String::new(),
             checking: None,
@@ -255,7 +269,9 @@ impl Shell {
 
         let facts: Vec<Fact> = self
             .plan
-            .facts()
+            .as_ref()
+            .map(Plan::facts)
+            .unwrap_or_default()
             .into_iter()
             .map(|(name, value)| Fact {
                 name: name.into(),
@@ -264,10 +280,15 @@ impl Shell {
             .collect();
         window.set_plan_facts(slint::ModelRc::new(slint::VecModel::from(facts)));
 
+        window.set_missing(self.still_missing().unwrap_or_default().as_str().into());
+        window.set_progress(self.progress.as_str().into());
+        window.set_setting_up(self.setting_up.is_some());
+
+        let plan_advice: &[Advice] = self.plan.as_ref().map_or(&[], Plan::advice);
         let advice: Vec<Line> = self
             .advice
             .iter()
-            .chain(self.plan.advice())
+            .chain(plan_advice)
             .map(|one| Line {
                 text: one.text().into(),
                 serious: one.is_serious(),
@@ -296,7 +317,96 @@ impl Shell {
         let (settings, advice) = self.saved.clone().parse();
         self.settings = settings;
         self.advice = advice;
-        self.plan = assemble::plan_for(&self.places, &self.settings, self.runtime, None);
+        self.plan = self
+            .runtime
+            .map(|held| assemble::plan_for(&self.places, &self.settings, held, None));
+    }
+
+    /// Choose the voice the first run just downloaded.
+    ///
+    /// Only when nothing was chosen. Downloading a voice and then leaving the
+    /// settings saying "no voice is chosen" would be the app doing the work and
+    /// then telling somebody it had not — and choosing over an existing answer
+    /// would be the opposite mistake, which is the one 0.7 made.
+    ///
+    /// Saved, not merely set: a first run that is undone by closing the window
+    /// is a first run somebody does twice.
+    fn chose_the_voice_it_fetched(&mut self) {
+        if self.editing.voice.is_some() {
+            return;
+        }
+        let Some(first) = self.found.voices.first() else {
+            return;
+        };
+        self.editing.voice = Some(first.name().to_owned());
+        self.saved.voice = self.editing.voice.clone();
+        if let Err(why) = configuration::save(&self.places.settings(), &self.saved) {
+            self.trouble = why.to_string();
+        }
+    }
+
+    /// What a fresh install is still missing, if anything.
+    fn still_missing(&self) -> Option<String> {
+        firstrun::missing(
+            self.places.root(),
+            self.found.voices.len(),
+            self.found.models.len(),
+            self.settings.model(),
+        )
+    }
+
+    /// Fetch everything a fresh install needs, on a worker thread.
+    fn set_up(&mut self) {
+        if self.setting_up.is_some() {
+            return;
+        }
+        let root = self.places.root().to_path_buf();
+        let speaks = self.settings.heard().language();
+        let model = self.settings.model().to_owned();
+        let (told, waiting) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("voice2tts-setup".to_owned())
+            .spawn(move || {
+                firstrun::fetch_everything(&root, speaks, &model, &|step| {
+                    // Nobody left to tell is not a failure: the window closed.
+                    let _said = told.send(step);
+                });
+            });
+        match started {
+            Ok(_thread) => {
+                self.progress = "Starting…".to_owned();
+                self.setting_up = Some(waiting);
+            }
+            Err(why) => self.progress = format!("Setting up could not start: {why}"),
+        }
+    }
+
+    /// Take whatever the first-run thread has said.
+    fn setup_moved(&mut self) -> bool {
+        let Some(waiting) = self.setting_up.as_ref() else {
+            return false;
+        };
+        let mut moved = false;
+        let mut finished = false;
+        for step in waiting.try_iter() {
+            self.progress = step.describe();
+            moved = true;
+            if matches!(step, Step::Ready | Step::Stopped(_)) {
+                finished = true;
+            }
+        }
+        if finished {
+            self.setting_up = None;
+            // Everything is here now, so the runtime loads, the voices prove
+            // and the plan can be worked out. One reload rather than a special
+            // case in each of them.
+            self.runtime = Onnx::load(Some(self.places.root())).ok();
+            self.found = look(&self.places, self.runtime, &self.editing);
+            self.cables = cables_among(&self.found);
+            self.chose_the_voice_it_fetched();
+            self.replan();
+        }
+        moved
     }
 
     /// Start the graph, or say why it cannot start.
@@ -304,8 +414,11 @@ impl Shell {
         if self.running.is_some() {
             return;
         }
-        match assemble::session_for(&self.places, &self.settings, &self.plan, self.runtime)
-        {
+        let (Some(runtime), Some(plan)) = (self.runtime, self.plan.as_ref()) else {
+            self.trouble = "There is nothing installed to run yet — see below.".to_owned();
+            return;
+        };
+        match assemble::session_for(&self.places, &self.settings, plan, runtime) {
             Ok((session, advice)) => {
                 self.advice.extend(advice);
                 self.trouble.clear();
@@ -505,15 +618,21 @@ impl Shell {
         report.push_str("\n\n");
 
         report.push_str("What the app would do\n---------------------\n");
-        for line in self.plan.describe() {
-            report.push_str(&line);
-            report.push('\n');
+        match self.plan.as_ref() {
+            Some(plan) => {
+                for line in plan.describe() {
+                    report.push_str(&line);
+                    report.push('\n');
+                }
+            }
+            None => report.push_str("Nothing is installed yet.\n"),
         }
         report.push('\n');
 
         report.push_str("What is wrong with it\n---------------------\n");
         let mut said_anything = false;
-        for one in self.advice.iter().chain(self.plan.advice()) {
+        let plan_advice: &[Advice] = self.plan.as_ref().map_or(&[], Plan::advice);
+        for one in self.advice.iter().chain(plan_advice) {
             let tag = if one.is_serious() { "problem" } else { "note" };
             report.push_str(&format!("{tag}: {one}\n"));
             said_anything = true;
@@ -633,7 +752,7 @@ impl Shell {
 /// machine does not have is added to the list, marked. See
 /// [`crate::form::Offered`] — dropping it instead would silently replace
 /// somebody's microphone with whichever one sorted first.
-fn look(places: &Places, runtime: Onnx, chosen: &RawSettings) -> Found {
+fn look(places: &Places, runtime: Option<Onnx>, chosen: &RawSettings) -> Found {
     let mut present: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for (direction, into) in [
         (voice2tts_audio::devices::Direction::Input, 0_usize),
@@ -653,18 +772,23 @@ fn look(places: &Places, runtime: Onnx, chosen: &RawSettings) -> Found {
     }
     let [microphones, speakers] = present;
 
+    // With no runtime there is nothing to prove a voice with, so none are
+    // offered. That is the honest answer on a fresh install: the window says
+    // what is missing rather than listing voices it cannot load.
     let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&places.voices());
-    let voices: Vec<String> = catalogue
-        .installed()
-        .iter()
-        .filter(|one| {
-            matches!(
-                voice2tts_models::synth::prove(one, runtime),
-                voice2tts_core::plan::Speakable::Yes
-            )
-        })
-        .map(|one| one.key().to_owned())
-        .collect();
+    let voices: Vec<String> = runtime.map_or_else(Vec::new, |held| {
+        catalogue
+            .installed()
+            .iter()
+            .filter(|one| {
+                matches!(
+                    voice2tts_models::synth::prove(one, held),
+                    voice2tts_core::plan::Speakable::Yes
+                )
+            })
+            .map(|one| one.key().to_owned())
+            .collect()
+    });
 
     let mut models: Vec<String> = std::fs::read_dir(places.models())
         .into_iter()
@@ -992,6 +1116,17 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
 
     let held = Rc::clone(shell);
     let watching = window.as_weak();
+    window.on_set_up(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.set_up();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
     window.on_check_cable(move || {
         let Some(window) = watching.upgrade() else {
             return;
@@ -1142,7 +1277,8 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         let mut shell = held.borrow_mut();
         shell.keys_since();
         let answered = shell.check_finished();
-        let moved = shell.catch_up(&window) || answered;
+        let fetched = shell.setup_moved();
+        let moved = shell.catch_up(&window) || answered || fetched;
         window.set_review_countdown(shell.countdown().as_str().into());
         tray.set_doing(window.get_doing());
         tray.set_running(shell.running.is_some());
