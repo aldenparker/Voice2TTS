@@ -17,13 +17,21 @@
 //! push-to-talk saw it stay selected, and nothing happened, and nothing said
 //! why.
 //!
-//! # Absent and default are different
+//! # Saving writes every field, and that is a choice
 //!
-//! A field the user has not touched stays `None`, so the file does not fill up
-//! with every default the app happens to have this release. That matters more
-//! than it sounds: a written-out default is a decision frozen at the version
-//! that wrote it, and it stops the app from ever improving that default for
-//! somebody who never expressed an opinion.
+//! A form has no notion of "untouched" — every control shows a value, and the
+//! value it shows is the one the app is going to use. So [`read`] writes them
+//! all, and the file that comes out states in full what the app will do.
+//!
+//! The cost is that a default is frozen at the version that saved it: somebody
+//! who never had an opinion about `beam` now has one on record, and a later
+//! release improving that default will not reach them. That is accepted
+//! because the alternative is worse — a file that is silent about half of what
+//! the app is doing is a file nobody can read to find out, and reading it is
+//! the first thing anybody does with a bug report.
+//!
+//! A file **written by hand** still says only what it wants to. `parse` fills
+//! in the rest, and nothing here rewrites a file that was not saved.
 
 use voice2tts_core::settings::RawSettings;
 use voice2tts_core::substitutions::{Match, Rule};
@@ -274,8 +282,15 @@ pub(crate) fn read(window: &MainWindow, found: &Found, into: &mut RawSettings) {
     into.device = Some(DEVICES.at(window.get_compute_device()).as_str().to_owned());
     into.compute = Some(COMPUTES.at(window.get_compute()).as_str().to_owned());
     into.speaking = Some(LANGUAGES.at(window.get_speaking()).code().to_owned());
-    into.target = Some(LANGUAGES.at(window.get_target()).code().to_owned());
     into.translate = Some(choices::method_at(window.get_translation()).to_owned());
+    // Written only when it is used. `target` means nothing unless a chain is
+    // doing the translating -- the recogniser can only ever produce English --
+    // and a file that states an unused target earns itself a line of advice
+    // saying so, every time it is saved. See `Translation` in `core`.
+    into.target = match window.get_translation() {
+        1 => Some(LANGUAGES.at(window.get_target()).code().to_owned()),
+        _ => None,
+    };
 
     into.voice = key_at(&found.voices, window.get_voice());
     into.model = key_at(&found.models, window.get_whisper_model());
