@@ -22,10 +22,28 @@ ask, or propose and wait.
 enforced by review, a crate boundary by the compiler. If something in `core`
 seems to need a model or a device, take the answer as an argument instead.
 
-## The three tenets
+## The principles
 
-Enforced in `Cargo.toml` under `[workspace.lints]`. If you find yourself wanting
-to relax one, raise it rather than adding an `#[expect]`.
+**`PRINCIPLES.md` is the full set, and it states what enforces each one.** Read
+it before writing code here. The summary below is the part you need in your head;
+the document has the reasoning, the scars, and the rules nothing can enforce.
+
+Enforced in `Cargo.toml`, `clippy.toml` and `crates/core/clippy.toml`. If you
+find yourself wanting to relax one, raise it rather than adding an `#[expect]`.
+
+Beyond the three tenets, and equally binding:
+
+- **A query changes nothing.** `core` bans `Cell`, `RefCell`, `Mutex`, `RwLock`.
+- **`core` is a pure function of its inputs.** No clock, no filesystem, no
+  environment, no randomness — they are arguments.
+- **A boolean parameter is a missing enum.** At most one per function.
+- **Nothing is silently dropped.** `Advice` is `#[must_use]` as a type.
+- **Degrade, never collapse.** Recoverable: recover and log loudly.
+  Unrecoverable: fail with an error that names the problem and leaves an obvious
+  path to a bug report. Carrying on quietly is the bug.
+- **Illegal states are unrepresentable.** Variants carry their own data.
+- **Parse once, at the edge.** A `Raw*` type mirrors the file; the checked type's
+  only constructor is `parse`, which returns `(Checked, Vec<Advice>)`.
 
 ### 1. No raw struct initialisation
 
@@ -71,7 +89,12 @@ Rung 4 is where 0.7 sat for nearly everything.
 
 ## How work arrives
 
-Alden writes the bodies. You write **types, signatures, doc comments and failing
+You write the bodies too now. **The order still holds**: types, doc comment and
+failing test first; body second, and only once the test says what the body has
+to do. A test written after the body agrees with the code rather than specifying
+it, and green looks identical either way.
+
+So a milestone still starts as **types, signatures, doc comments and failing
 tests**, with `todo!()` where the body goes:
 
 ```rust

@@ -1,4 +1,4 @@
-﻿//! What the app is, expressed as types. No I/O, no threads, no models.
+//! What the app is, expressed as types. No I/O, no threads, no models.
 //!
 //! Everything in here is a pure function of its arguments, which is what makes
 //! it testable on a machine that has downloaded nothing. That is not an
@@ -31,6 +31,11 @@
                   somebody has to read a stack trace to explain."
     )
 )]
+// Principle 2: forbid, not deny. `core` is pure logic with no FFI and no hot
+// loop, so there is no legitimate use of `unsafe` here -- now or later. `audio`
+// keeps `deny`, so a real-time buffer can make a written exception if it ever
+// genuinely needs one.
+#![forbid(unsafe_code)]
 
 pub mod advice;
 pub mod language;

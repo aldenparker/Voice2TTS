@@ -100,7 +100,10 @@ exhaustive_enums = "allow"
 # The lint this project exists for. `_ =>` over one of our enums is how a mode
 # gets added without every site being updated -- exactly the class of bug 0.7
 # spent a week retrofitting `assert_never` to catch.
-wildcard_enum_match_arm = "deny"
+#
+# FORBID, not deny: this cannot be silenced by an inner allow anywhere, which is
+# the point -- the moment somebody wants to is 2am with a build to get through.
+wildcard_enum_match_arm = "forbid"
 
 # --- Tenet 3: ambiguity is the enemy -------------------------------------
 # `as` silently truncates, wraps and changes sign. TryFrom says what happens.
@@ -171,6 +174,10 @@ unimplemented = "allow"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+# indexing_slicing and arithmetic_side_effects are deliberately off (see
+# PRINCIPLES.md 2), so this is the safety net: an overflow panics with a
+# location instead of wrapping into a plausible wrong number.
+overflow-checks = true
 
 [profile.dev]
 # The models are the slow part, not our code. Optimising dependencies while

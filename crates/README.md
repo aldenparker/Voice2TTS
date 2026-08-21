@@ -71,13 +71,24 @@ a green test is a lie. `cargo test` is therefore **expected to fail** while a
 milestone is open, and `rust.yml` marks those runs with a warning rather than
 failing the branch.
 
+**The order still holds now that bodies get written in the same pass.** Types,
+doc comment and failing test first; body second, and only once the test says
+what the body has to do. Writing the body first and the test after produces a
+test that agrees with the code rather than one that specifies it — and those
+two are indistinguishable when green.
+
 The doc comment carries the *why*. That is the part that does not survive in
 the code, and the reason 0.7's modules are readable two years on.
 
-## The three tenets
+## The principles
 
-Set once in the workspace `Cargo.toml`, inherited by every crate, and denied in
-CI. `CLAUDE.md` states them for anything working in this tree.
+**`PRINCIPLES.md` at the repository root is the full set**, and it states the
+enforcement tier for each one -- compiler, lint, test, or review. What follows is
+the three original tenets in detail; the document adds seven more and is honest
+about the five that nothing but a person enforces.
+
+Set once in the workspace `Cargo.toml` and the two `clippy.toml` files,
+inherited by every crate, and denied in CI.
 
 ### 1. A struct is built by a constructor, never by a literal
 
@@ -104,7 +115,7 @@ being needed becomes a warning, so a silenced lint cannot outlive its reason.
 
 | Lint | Why it is here |
 |---|---|
-| `wildcard_enum_match_arm` = **deny** | `_ =>` over one of our enums is how a mode gets added without every site being updated. The lint the rewrite exists for. |
+| `wildcard_enum_match_arm` = **forbid** | `_ =>` over one of our enums is how a mode gets added without every site being updated. The lint the rewrite exists for — and forbidden, so it cannot be silenced anywhere, by anyone. |
 | `exhaustive_structs` | Tenet 1, in one line. |
 | `as_conversions` | `as` silently truncates, wraps and changes sign. `TryFrom` says what happens. |
 | `default_numeric_fallback` | An unsuffixed literal defaults to `i32` or `f64` — a type nobody chose. |
@@ -152,10 +163,14 @@ setx CARGO_TARGET_DIR "$env:LOCALAPPDATA\voice2tts-target"
 export CARGO_TARGET_DIR="$HOME/.cache/voice2tts-target"
 ```
 
-## Still to install (Windows)
+## Building the model crates (Windows)
 
-`ct2rs` compiles CTranslate2 from source, so the Phase 0 spike needs:
+All installed and proven by M0. Two things that are not obvious:
 
-- **CMake** — not currently on this machine
-- **Desktop development with C++** in the Visual Studio 2022 installer
-- **Ninja** — optional, but a large improvement on the default generator
+- **`CUDA_TOOLKIT_ROOT_DIR` needs forward slashes.** CMake treats backslash as an
+  escape character, so a Windows path dies on `P` in `Program Files` with a
+  message that reads like a broken CMake module. Any build script that sets a
+  CMake path variable has to normalise the separators.
+- **CTranslate2 links against the static CRT.** `-C target-feature=+crt-static`,
+  or a wall of `LNK2038`. A useful side effect: the shipped binary then needs no
+  Visual C++ redistributable.

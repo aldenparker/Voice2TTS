@@ -1,0 +1,31 @@
+# Workspace-wide clippy configuration. See PRINCIPLES.md for the reasoning.
+#
+# NOTE: clippy does not MERGE configuration files -- it uses the nearest one and
+# ignores the rest. `crates/core/clippy.toml` therefore repeats everything here
+# and adds core's purity rules on top. If you add a rule below, add it there too.
+
+# --- Principle 4: a boolean parameter is a missing enum ---------------------
+# `whisper.generate(&samples, Some("en"), false, &options)` is real code and the
+# `false` means `timestamp`. One well-named bool is usually still readable at a
+# call site; two never are.
+max-fn-params-bools = 1
+max-struct-bools = 1
+
+# A function reaching seven arguments is usually a struct that has not been
+# written yet.
+too-many-arguments-threshold = 6
+
+# --- Principle 3: ambiguity is the enemy ------------------------------------
+disallowed-names = ["foo", "bar", "baz", "tmp", "data", "val", "res", "obj"]
+
+# --- Principle 7: nothing is silently dropped -------------------------------
+# Output goes through `tracing`, which has levels, targets and a file. `println!`
+# goes to a console that does not exist in a windowed build, so a message
+# written that way is not quiet -- it is *gone*.
+disallowed-macros = [
+    { path = "std::println", reason = "use tracing::info! -- a windowed build has no console" },
+    { path = "std::print", reason = "use tracing::info! -- a windowed build has no console" },
+    { path = "std::eprintln", reason = "use tracing::warn! or error!" },
+    { path = "std::eprint", reason = "use tracing::warn! or error!" },
+    { path = "std::dbg", reason = "left in by accident; use tracing::debug!" },
+]

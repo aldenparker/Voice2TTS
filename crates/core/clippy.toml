@@ -1,0 +1,66 @@
+# `core`'s configuration. A superset of the workspace one, because clippy uses
+# the nearest clippy.toml and does NOT merge -- everything in the root file is
+# repeated here, and the purity rules are added on top.
+#
+# See PRINCIPLES.md, principles 5 and 6.
+
+# --- Repeated from the workspace file (clippy does not merge) ---------------
+max-fn-params-bools = 1
+max-struct-bools = 1
+too-many-arguments-threshold = 6
+disallowed-names = ["foo", "bar", "baz", "tmp", "data", "val", "res", "obj"]
+
+disallowed-macros = [
+    { path = "std::println", reason = "use tracing::info! -- a windowed build has no console" },
+    { path = "std::print", reason = "use tracing::info! -- a windowed build has no console" },
+    { path = "std::eprintln", reason = "use tracing::warn! or error!" },
+    { path = "std::eprint", reason = "use tracing::warn! or error!" },
+    { path = "std::dbg", reason = "left in by accident; use tracing::debug!" },
+]
+
+# --- Principle 6: core is a pure function of its inputs ---------------------
+# The crate graph stops core importing our other crates. It does not stop core
+# opening a file, because std is always in scope. This does.
+#
+# In 0.7 the plan module reached for the translation catalogue to work out a
+# language route, so the tests for "which voice is right for this output"
+# quietly needed a model on disk. Four of them passed locally and failed in CI.
+disallowed-methods = [
+    # Time arrives as an argument. A function that reads the clock cannot be
+    # tested twice and get the same answer.
+    { path = "std::time::Instant::now", reason = "core takes time as an argument; see PRINCIPLES.md 6" },
+    { path = "std::time::SystemTime::now", reason = "core takes time as an argument; see PRINCIPLES.md 6" },
+
+    # The environment is the machine's opinion, not an input.
+    { path = "std::env::var", reason = "core reads no environment; pass it in" },
+    { path = "std::env::var_os", reason = "core reads no environment; pass it in" },
+    { path = "std::env::vars", reason = "core reads no environment; pass it in" },
+    { path = "std::env::current_dir", reason = "core has no notion of where it is running" },
+    { path = "std::env::temp_dir", reason = "core writes nothing" },
+
+    # The filesystem belongs to whoever called us. core is handed contents.
+    { path = "std::fs::read", reason = "core is handed contents, never a path to open" },
+    { path = "std::fs::read_to_string", reason = "core is handed contents, never a path to open" },
+    { path = "std::fs::write", reason = "core writes nothing" },
+    { path = "std::fs::metadata", reason = "whether a file exists is not core's question" },
+    { path = "std::fs::read_dir", reason = "what is installed is not core's question" },
+    { path = "std::path::Path::exists", reason = "whether a file exists is not core's question -- ask a catalogue" },
+    { path = "std::path::Path::is_file", reason = "whether a file exists is not core's question -- ask a catalogue" },
+    { path = "std::path::Path::is_dir", reason = "whether a file exists is not core's question -- ask a catalogue" },
+]
+
+# --- Principle 5: a query changes nothing -----------------------------------
+# `&self` says this already, unless somebody reaches for interior mutability.
+# 0.7's status() mutated the process by importing a module, which locked the
+# files it was reporting on and made the add-on unrepairable.
+#
+# OnceLock and LazyLock are deliberately absent: they initialise once and are
+# immutable after, which is a cache rather than a mutation.
+disallowed-types = [
+    { path = "std::cell::Cell", reason = "a query changes nothing; see PRINCIPLES.md 5" },
+    { path = "std::cell::RefCell", reason = "a query changes nothing; see PRINCIPLES.md 5" },
+    { path = "std::cell::UnsafeCell", reason = "a query changes nothing; see PRINCIPLES.md 5" },
+    { path = "std::sync::Mutex", reason = "core is single-threaded pure logic; sharing is the engine's problem" },
+    { path = "std::sync::RwLock", reason = "core is single-threaded pure logic; sharing is the engine's problem" },
+    { path = "std::fs::File", reason = "core is handed contents, never a handle" },
+]
