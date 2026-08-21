@@ -44,7 +44,15 @@ pub(crate) struct Logging {
 /// cannot write its own diagnostics would be the diagnostics preventing the
 /// thing they exist to diagnose.
 pub(crate) fn start(logs: &Path, verbose: bool) -> Logging {
-    let console_default = if verbose { "debug" } else { "info" };
+    // ONNX Runtime narrates its own graph optimisation at `info` — thirty
+    // lines per model, naming constants it removed. Useful exactly once, when
+    // a model will not load, and noise every other time. `RUST_LOG=ort=info`
+    // brings it back for that once.
+    let console_default = if verbose {
+        "debug,ort=warn"
+    } else {
+        "info,ort=warn"
+    };
     let console = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_ignored| EnvFilter::new(console_default));
 
@@ -69,7 +77,7 @@ pub(crate) fn start(logs: &Path, verbose: bool) -> Logging {
             let layer = fmt::layer()
                 .with_writer(writer)
                 .with_ansi(false)
-                .with_filter(EnvFilter::new("debug"));
+                .with_filter(EnvFilter::new("debug,ort=info"));
             (Some(layer), Some(guard))
         }
         Err(_why) => (None, None),

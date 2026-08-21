@@ -15,6 +15,8 @@ tracing = { workspace = true }
 
 hound = { workspace = true }
 rubato = { workspace = true }
+cpal = { workspace = true }
+rtrb = { workspace = true }
 audioadapter-buffers = "5"
 
 [lints]

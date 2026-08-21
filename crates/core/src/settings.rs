@@ -133,6 +133,8 @@ pub struct Settings {
     /// The language spoken, when nothing is being translated.
     speaking: Heard,
     voice: Option<String>,
+    microphone: Option<String>,
+    speaker: Option<String>,
     model: String,
     device: SttDevice,
     compute: ComputeType,
@@ -185,6 +187,25 @@ impl Settings {
     #[must_use]
     pub fn voice(&self) -> Option<&str> {
         self.voice.as_deref()
+    }
+
+    /// Which microphone to listen to, by the name the system reports.
+    ///
+    /// `None` means the system default. Not an empty string: `""` meaning
+    /// "the default" is the ambiguity that made 0.7's device resolution a
+    /// chain of three fallbacks, each of which could pick something else.
+    #[must_use]
+    pub fn microphone(&self) -> Option<&str> {
+        self.microphone.as_deref()
+    }
+
+    /// Which device to speak into, by the name the system reports.
+    ///
+    /// For most people this is the virtual cable the far end is listening to,
+    /// which is why it is a separate setting from the monitor.
+    #[must_use]
+    pub fn speaker(&self) -> Option<&str> {
+        self.speaker.as_deref()
     }
 
     /// The recognition model's directory name.
@@ -270,6 +291,10 @@ pub struct RawSettings {
     pub target: Option<String>,
     /// A voice key from the voices directory.
     pub voice: Option<String>,
+    /// A microphone name, exactly as the system reports it.
+    pub microphone: Option<String>,
+    /// An output device name, exactly as the system reports it.
+    pub speaker: Option<String>,
     /// A recognition model's directory name, such as `small` or `base.en`.
     pub model: Option<String>,
     /// `auto`, `cuda` or `cpu`.
@@ -389,6 +414,8 @@ impl RawSettings {
             translation,
             speaking: Heard::new(speaking),
             voice: self.voice,
+            microphone: self.microphone,
+            speaker: self.speaker,
             // The bundled model. Small enough to ship, good enough to
             // transcribe English, and named here rather than in four places
             // that would each get to disagree about it.

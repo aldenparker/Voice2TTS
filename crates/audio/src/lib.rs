@@ -37,6 +37,9 @@
     )
 )]
 
+pub mod capture;
+pub mod devices;
+pub mod playback;
 pub mod resample;
 pub mod wav;
 
