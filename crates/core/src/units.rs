@@ -111,6 +111,62 @@ pub struct ReviewTimeout(u16);
 )]
 pub struct Gain(f32);
 
+/// How many computation threads a model may use.
+///
+/// The lower bound is one, not zero, because zero threads is not a slower
+/// setting — it is `CTranslate2`'s spelling of "decide for me", and a number
+/// that means something entirely different from the number next to it is the
+/// shape of ambiguity this project exists to remove. Deciding for the user is
+/// [`Threads::Automatic`], which says so.
+///
+/// The upper bound is generous rather than principled: no machine gains from
+/// more threads than this, and a settings file asking for a thousand is a
+/// typo worth reporting.
+#[nutype(
+    validate(greater_or_equal = 1, less_or_equal = 256),
+    derive(
+        Debug,
+        Clone,
+        Copy,
+        PartialEq,
+        Eq,
+        PartialOrd,
+        Ord,
+        Hash,
+        Display,
+        Serialize,
+        Deserialize,
+        TryFrom
+    )
+)]
+pub struct ThreadCount(u16);
+
+/// How many threads to give the models, or who decides.
+///
+/// # Why this is not a number with a magic zero
+///
+/// `CTranslate2` takes `num_threads_per_replica`, where `0` means "choose a
+/// default" — and the default it chooses is **four**, whatever the machine
+/// has. Measured in M5 on `base.en`, a thirty-second buffer took 8219 ms at
+/// four threads and 4084 ms at sixteen. Nothing was wrong; nothing was
+/// reported; the app was simply using an eighth of the machine.
+///
+/// An enum rather than `Option<ThreadCount>` because both arms mean something
+/// a reader has to know at the call site, and "None" does not say which.
+/// [`Threads::Automatic`] is a decision the app makes and can explain, not an
+/// absence.
+///
+/// Resolving it needs the machine, which `core` may not look at — see
+/// `voice2tts_models::threads`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Threads {
+    /// As many as this machine can usefully run.
+    #[default]
+    Automatic,
+    /// Exactly this many, because somebody asked.
+    Exactly(ThreadCount),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +210,30 @@ mod tests {
         assert!(Gain::try_new(0.0).is_ok(), "muted is a legitimate setting");
         assert!(Gain::try_new(4.0).is_ok(), "four is the documented ceiling");
         assert!(Gain::try_new(4.1).is_err(), "above it, the output clips");
+    }
+
+    /// Zero threads is `CTranslate2`'s spelling of "decide for me", and a
+    /// number that means the opposite of the number beside it is exactly the
+    /// ambiguity this module exists to remove.
+    #[test]
+    fn zero_threads_is_not_a_thread_count() {
+        assert!(
+            ThreadCount::try_new(0).is_err(),
+            "zero means `choose for me` to CTranslate2, which is a different question"
+        );
+        assert!(ThreadCount::try_new(1).is_ok(), "one thread is legal");
+        assert!(
+            ThreadCount::try_new(1000).is_err(),
+            "no machine has a thousand"
+        );
+    }
+
+    /// Automatic is the default because most people never open the setting,
+    /// and four threads on a sixteen-core machine is what happens when nobody
+    /// decides.
+    #[test]
+    fn threads_default_to_letting_the_app_decide() {
+        assert_eq!(Threads::default(), Threads::Automatic);
     }
 
     /// The property that makes rung 3 worth the dependency: there is no way to

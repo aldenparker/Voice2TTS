@@ -40,3 +40,9 @@ anyhow = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The streaming-cost measurement reads a WAV and brings it to 16 kHz. A dev
+# dependency rather than a real one: `models` never touches a file of audio
+# outside this measurement.
+voice2tts-audio = { workspace = true }

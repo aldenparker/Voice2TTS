@@ -41,6 +41,7 @@ use ct2rs::{Config, Device, TranslationOptions, Translator};
 use voice2tts_core::language::Language;
 use voice2tts_core::plan::{Hop, Route};
 use voice2tts_core::sentences;
+use voice2tts_core::units::Threads;
 
 use crate::fetch::{self, FetchFault, Wanted};
 
@@ -208,7 +209,13 @@ impl Chain {
         route: &Route,
         root: &Path,
         device: Device,
+        threads: Threads,
     ) -> Result<Self, TranslateFault> {
+        // The same number the recogniser runs on, and for the same reason: a
+        // hop left on CTranslate2's default of four threads is a hop that takes
+        // several times as long as it needs to, with nothing reporting it. See
+        // `crate::threads`.
+        let running_on = crate::threads::resolve(threads);
         let mut loaded = Vec::with_capacity(route.hops().len());
         for hop in route.hops() {
             let name = hop.to_string();
@@ -219,6 +226,7 @@ impl Chain {
             // A foreign struct literal; `ct2rs::Config` has no constructor.
             let config = Config {
                 device,
+                num_threads_per_replica: running_on.get(),
                 ..Config::default()
             };
             let model = Translator::new(&at, &config).map_err(|why| {
@@ -227,7 +235,12 @@ impl Chain {
                     why: why.to_string(),
                 }
             })?;
-            tracing::info!(pair = %name, ?device, "translation model loaded");
+            tracing::info!(
+                pair = %name,
+                ?device,
+                threads = running_on.get(),
+                "translation model loaded"
+            );
             loaded.push((*hop, model));
         }
         Ok(Self { hops: loaded })

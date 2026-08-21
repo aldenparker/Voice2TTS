@@ -19,7 +19,7 @@ use voice2tts_audio::{resample, wav};
 use voice2tts_core::advice::Advice;
 use voice2tts_core::endpoint::Endpointing;
 use voice2tts_core::language::Language;
-use voice2tts_core::modes::WhisperTask;
+use voice2tts_core::modes::{RecognitionMode, WhisperTask};
 use voice2tts_core::pcm::SampleRate;
 use voice2tts_core::plan::{self, Plan, Speakable, Voice};
 use voice2tts_core::settings::{Settings, Translation};
@@ -458,6 +458,7 @@ pub(crate) fn run(
             route,
             &places.translations(),
             device,
+            settings.threads(),
         )?),
         None => None,
     };
@@ -482,6 +483,7 @@ pub(crate) fn run(
                 .language(settings.heard())
                 .task(task_for(&settings))
                 .beam(settings.beam())
+                .threads(settings.threads())
                 .build(),
         )
         .composing(Composing::new(
@@ -496,6 +498,15 @@ pub(crate) fn run(
             settings.monitor_gain(),
             runtime,
         ))
+        // The recognition mode changes the shape of the graph rather than a
+        // flag inside it. `Settings::parse` has already refused streaming under
+        // push-to-talk, so this is a choice that has been checked.
+        .maybe_overlapping(match settings.recognition() {
+            RecognitionMode::Sentence => None,
+            RecognitionMode::Streaming => {
+                Some(voice2tts_core::streaming::Streaming::default())
+            }
+        })
         .build();
 
     let running = session.start();
@@ -576,7 +587,8 @@ pub(crate) fn transcribe(
     if let Some(one) = gpu_advice {
         announce(std::slice::from_ref(&one));
     }
-    let recogniser = Recogniser::load(&directory, device, settings.compute())?;
+    let recogniser =
+        Recogniser::load(&directory, device, settings.compute(), settings.threads())?;
 
     // Converted here rather than inside the recogniser. The recogniser refuses
     // audio at the wrong rate, which is what makes a stage that lost track of

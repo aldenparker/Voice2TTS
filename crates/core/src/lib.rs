@@ -45,5 +45,6 @@ pub mod pcm;
 pub mod plan;
 pub mod sentences;
 pub mod settings;
+pub mod streaming;
 pub mod substitutions;
 pub mod units;

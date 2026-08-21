@@ -45,6 +45,7 @@ pub mod phonemes;
 pub mod recognise;
 pub mod runtime;
 pub mod synth;
+pub mod threads;
 pub mod translate;
 pub mod vad;
 pub mod voices;
