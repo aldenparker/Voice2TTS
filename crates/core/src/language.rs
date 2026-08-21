@@ -88,74 +88,110 @@ pub struct Heard(Language);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Spoken(Language);
 
+/// Pair every language with its code and its name, once.
+///
+/// The three lists have to agree — a code that parses to a variant whose name
+/// belongs to a different language is exactly the kind of quiet wrongness this
+/// module exists to prevent — so they are written once and the rest is derived.
+macro_rules! languages {
+    ($($variant:ident => $code:literal, $name:literal);+ $(;)?) => {
+        impl Language {
+            /// Every language, in the order a picker should offer them.
+            ///
+            /// Alphabetical by English name, which is what a person scanning a
+            /// list expects — not by code, which would put Chinese at the
+            /// bottom under `zh`.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            /// Every code, for an error message or a combo box.
+            pub const CODES: &'static [&'static str] = &[$($code),+];
+
+            /// The ISO 639-1 code, as it appears in a settings file and in a
+            /// model directory name like `en_de`.
+            #[must_use]
+            pub const fn code(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $code),+
+                }
+            }
+
+            /// The name to show a person.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name),+
+                }
+            }
+
+            /// Read a code from a settings file or a model directory name.
+            ///
+            /// Case- and space-insensitive. A code this build does not know is
+            /// an error, never a silent fall back to English — falling back
+            /// quietly is how a settings file could claim a language the build
+            /// could not speak while the window showed it selected.
+            ///
+            /// # Errors
+            ///
+            /// [`UnknownValue`] when the text is not one of [`Self::CODES`].
+            pub fn parse(text: &str) -> Result<Self, UnknownValue> {
+                let trimmed = text.trim();
+                let wanted = trimmed.to_lowercase();
+                match wanted.as_str() {
+                    $($code => Ok(Self::$variant),)+
+                    _ => Err(UnknownValue::new(trimmed, Self::CODES)),
+                }
+            }
+        }
+    };
+}
+
+languages! {
+    Arabic     => "ar", "Arabic";
+    Czech      => "cs", "Czech";
+    Danish     => "da", "Danish";
+    Dutch      => "nl", "Dutch";
+    English    => "en", "English";
+    Finnish    => "fi", "Finnish";
+    French     => "fr", "French";
+    German     => "de", "German";
+    Hindi      => "hi", "Hindi";
+    Italian    => "it", "Italian";
+    Japanese   => "ja", "Japanese";
+    Korean     => "ko", "Korean";
+    Polish     => "pl", "Polish";
+    Portuguese => "pt", "Portuguese";
+    Russian    => "ru", "Russian";
+    Spanish    => "es", "Spanish";
+    Swedish    => "sv", "Swedish";
+    Turkish    => "tr", "Turkish";
+    Ukrainian  => "uk", "Ukrainian";
+    Chinese    => "zh", "Chinese";
+}
+
 impl Language {
-    /// Every language, in the order a picker should offer them.
-    ///
-    /// Alphabetical by English name, which is what a person scanning a list
-    /// expects — not by code, which would put Chinese under `zh` at the bottom.
-    pub const ALL: &'static [Self] = &[
-        Self::Arabic,
-        Self::Czech,
-        Self::Danish,
-        Self::Dutch,
-        Self::English,
-        Self::Finnish,
-        Self::French,
-        Self::German,
-        Self::Hindi,
-        Self::Italian,
-        Self::Japanese,
-        Self::Korean,
-        Self::Polish,
-        Self::Portuguese,
-        Self::Russian,
-        Self::Spanish,
-        Self::Swedish,
-        Self::Turkish,
-        Self::Ukrainian,
-        Self::Chinese,
-    ];
-
-    /// The ISO 639-1 code, as it appears in a settings file and a model name.
-    #[must_use]
-    pub fn code(self) -> &'static str {
-        todo!("the two-letter code; see the tests")
-    }
-
-    /// The name to show a person.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        todo!("the English name; see the tests")
-    }
-
-    /// Read a code from a settings file or a model directory name.
-    ///
-    /// Case- and space-insensitive. A code this build does not know is an
-    /// error, never a silent fall back to English — falling back quietly is how
-    /// a config could claim a language the build could not speak while the
-    /// settings window showed it selected.
-    ///
-    /// # Errors
-    ///
-    /// [`UnknownValue`] when the text is not one of [`Self::ALL`].
-    pub fn parse(_text: &str) -> Result<Self, UnknownValue> {
-        todo!("case-insensitive lookup over ALL; see the tests")
-    }
-
     /// Whether this language needs a phonemizer other than espeak-ng.
     ///
     /// Japanese is the one that does, and `jpreprocess` provides it — compiled
-    /// in, so unlike 0.7 the answer is never "yes, and it is not installed".
+    /// into the binary, so unlike 0.7 the answer is never "yes, and it is not
+    /// installed, and you will find out one utterance at a time".
     #[must_use]
-    pub fn needs_open_jtalk(self) -> bool {
-        todo!("Japanese, and nothing else")
+    pub const fn needs_open_jtalk(self) -> bool {
+        matches!(self, Self::Japanese)
+    }
+}
+
+impl Default for Language {
+    /// English. Not a claim about the user, just the language the bundled
+    /// recognition model understands.
+    fn default() -> Self {
+        Self::English
     }
 }
 
 impl fmt::Display for Language {
     /// The name, not the code. This is what reaches a sentence a user reads.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("the name; see the test")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 

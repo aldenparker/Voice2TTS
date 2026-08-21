@@ -40,5 +40,7 @@
 pub mod advice;
 pub mod language;
 pub mod modes;
+pub mod plan;
 pub mod settings;
+pub mod substitutions;
 pub mod units;
