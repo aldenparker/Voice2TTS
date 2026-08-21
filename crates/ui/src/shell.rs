@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use slint::ComponentHandle as _;
+use slint::{ComponentHandle as _, Model as _};
 use voice2tts_core::advice::Advice;
 use voice2tts_core::language::Heard;
 use voice2tts_core::plan::Plan;
@@ -687,6 +687,11 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         set_rule(shell.editing.source_rules.as_mut(), at, &row);
+        // Written back into the model as well as into the settings. Each field
+        // of a row builds its new value from the other three, and it reads
+        // those from the model -- so a row that is not updated here means
+        // typing in the second box wipes out what was typed in the first.
+        window.get_source_rules().set_row_data(row_at(at), row);
         shell.render(&window);
     });
 
@@ -726,6 +731,7 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         set_rule(shell.editing.target_rules.as_mut(), at, &row);
+        window.get_target_rules().set_row_data(row_at(at), row);
         shell.render(&window);
     });
 
@@ -819,6 +825,16 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         // from the tray and a quit from anywhere else shut down the same way.
         let _quitting = slint::quit_event_loop();
     });
+}
+
+/// A row index as the model wants it.
+///
+/// Out of range is turned into a row that cannot exist, so `set_row_data`
+/// ignores it. An index the window sent for a row that has since gone is a
+/// window and a list that have come apart — a bug, but never one worth writing
+/// a rule into the wrong slot for.
+fn row_at(at: i32) -> usize {
+    usize::try_from(at).unwrap_or(usize::MAX)
 }
 
 /// Replace one rule in a list, or ignore an index that is not there.

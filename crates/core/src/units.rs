@@ -114,10 +114,11 @@ pub struct Gain(f32);
 /// How many computation threads a model may use.
 ///
 /// The lower bound is one, not zero, because zero threads is not a slower
-/// setting — it is `CTranslate2`'s spelling of "decide for me", and a number
-/// that means something entirely different from the number next to it is the
-/// shape of ambiguity this project exists to remove. Deciding for the user is
-/// [`Threads::Automatic`], which says so.
+/// setting — it is the spelling of "decide for me", and a number that means
+/// something entirely different from the number next to it is the shape of
+/// ambiguity this project exists to remove. A zero in a settings file becomes
+/// [`Threads::Automatic`] before it ever reaches this type, which is the point:
+/// there is no `ThreadCount` that means "no threads".
 ///
 /// The upper bound is generous rather than principled: no machine gains from
 /// more threads than this, and a settings file asking for a thousand is a

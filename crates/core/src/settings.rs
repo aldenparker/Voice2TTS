@@ -558,17 +558,25 @@ fn settle_beam(asked: Option<u8>, advice: &mut Vec<Advice>) -> BeamSize {
     BeamSize::try_new(held).unwrap_or_default()
 }
 
-/// Read a thread count, or let the app decide, out loud either way.
+/// Read a thread count, or let the app decide.
 ///
-/// Zero is **not** clamped to one. A file saying `threads = 0` is a file whose
-/// author meant `CTranslate2`'s "decide for me", and honouring that intent is
-/// more useful than silently running everything on a single thread — but it is
-/// said out loud, because a setting that does not mean what it says is worth a
-/// line in the window.
+/// # Zero means automatic, and says so
+///
+/// `CTranslate2` spells "decide for me" as zero and then decides *four*,
+/// whatever the machine has. This app spells it the same way and means it: the
+/// settings window writes `threads = 0` and its own label says so, so zero is
+/// the ordinary state of the field rather than a mistake worth a line in the
+/// window.
+///
+/// A number outside anything a machine could run *is* worth saying, because it
+/// is a typo rather than an intention.
 fn settle_threads(asked: Option<u16>, advice: &mut Vec<Advice>) -> Threads {
     let Some(asked) = asked else {
         return Threads::Automatic;
     };
+    if asked == 0 {
+        return Threads::Automatic;
+    }
     ThreadCount::try_new(asked).map_or_else(
         |_refused| {
             advice.push(Advice::note(
@@ -754,12 +762,20 @@ mod tests {
         assert!(advice.is_empty(), "{advice:?}");
     }
 
-    /// `threads = 0` is `CTranslate2`'s spelling of "decide for me", and it is
-    /// honoured as that rather than clamped to one — but said out loud, because
-    /// a setting that means the opposite of what it reads is worth a line.
+    /// Zero is this app's spelling of "let the app decide" — the settings
+    /// window writes it and its own label says so. Repairing it out loud every
+    /// time the window saves would be the app complaining about its own file.
     #[test]
-    fn zero_threads_becomes_automatic_and_says_so() {
+    fn zero_threads_is_automatic_and_is_not_a_repair() {
         let (settings, advice) = parse("threads = 0");
+        assert_eq!(settings.threads(), Threads::Automatic);
+        assert!(advice.is_empty(), "{advice:?}");
+    }
+
+    /// A number no machine could run is a typo, and that IS worth saying.
+    #[test]
+    fn an_impossible_thread_count_is_reported() {
+        let (settings, advice) = parse("threads = 9000");
         assert_eq!(settings.threads(), Threads::Automatic);
         assert_eq!(advice.len(), 1, "{advice:?}");
     }
