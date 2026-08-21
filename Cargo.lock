@@ -710,6 +710,7 @@ dependencies = [
  "cxx-build",
  "mel_spec",
  "ndarray 0.16.1",
+ "onednn-src",
  "sentencepiece",
  "serde",
  "serde_json",
@@ -2509,6 +2510,15 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "onednn-src"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68d616e01d4828e8df5477eca46c6dd6c20cffa9f43b673ed34fe880d0205c4c"
+dependencies = [
+ "cmake",
+]
 
 [[package]]
 name = "onig"
@@ -4482,6 +4492,7 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "ureq",
+ "voice2tts-audio",
  "voice2tts-core",
  "zip",
 ]

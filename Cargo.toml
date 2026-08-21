@@ -62,7 +62,30 @@ regex = "1"
 # packaging decision: cuBLAS and cuDNN are opened when the process starts
 # rather than linked in, so ONE binary uses the GPU where the runtime is
 # present and falls back to CPU where it is not.
-ct2rs = { version = "0.10", features = ["whisper"] }
+#
+# `dnnl` and `openmp-runtime-comp` are not tuning knobs. `ct2rs` builds
+# CTranslate2 with `WITH_MKL=OFF` and `OPENMP_RUNTIME=NONE`, which leaves it
+# doing its matrix arithmetic through Ruy -- a kernel written for ARM -- with
+# no OpenMP, on four threads. Measured in M5 on `base.en`, int8, beam 1, one
+# pass over thirty seconds of buffer:
+#
+#     as shipped by ct2rs           8219 ms
+#     + OpenMP and sixteen threads  4084 ms
+#     + oneDNN                       857 ms
+#
+# Nearly ten times, for two feature flags. The first number makes streaming
+# recognition arithmetically impossible -- a pass has to finish inside a 500 ms
+# interval -- and makes even sentence mode slower than the Python it replaces.
+# The table and the method are in `crates/models/src/threads.rs` and
+# `crates/models/tests/streaming_cost.rs`.
+#
+# oneDNN is MIT, builds from source in about two minutes, and covers x86 and
+# ARM; Intel's oneMKL would be the alternative and is neither. The OpenMP cost
+# is one shared library: MSVC has no static OpenMP runtime, so `/openmp` links
+# `vcomp140.dll`, which is redistributable and goes beside the binary exactly
+# as `onnxruntime.dll` already does. On Linux it is `gomp`, which every
+# distribution already has.
+ct2rs = { version = "0.10", features = ["whisper", "dnnl", "openmp-runtime-comp"] }
 
 # Piper synthesis and Silero endpointing. `load-dynamic` is not a preference:
 # `ort_sys` and `sentencepiece_sys` each embed protobuf and disagree about the

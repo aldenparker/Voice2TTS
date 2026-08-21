@@ -1,0 +1,716 @@
+//! Recognising while somebody is still speaking.
+//!
+//! Sentence mode waits for a pause and recognises the whole utterance. That is
+//! right when getting the words correct matters most, and it is what the app
+//! does by default. This is the other choice: re-read a growing buffer every
+//! half second, and release whatever two consecutive passes agree on.
+//!
+//! Agreement is the signal that the recogniser has stopped changing its mind
+//! about the early part of the buffer. **You cannot un-speak a word**, so
+//! nothing is released until two passes have said the same thing. That rule is
+//! LocalAgreement-2, and [`agreed`] is all of it.
+//!
+//! # What 0.7 measured, and why it is re-measured
+//!
+//! 0.7's spike, on 28.5 s of varied speech:
+//!
+//! | | |
+//! |---|---|
+//! | GPU against CPU | 0.51× realtime against 0.49× — **the GPU does not help** |
+//! | cost per second of buffer | ~35 ms on CUDA, ~17 ms + 269 ms fixed on CPU |
+//! | a pass exceeds a 1 s interval at | ~29 s (GPU) or ~43 s (CPU) of unbroken speech |
+//! | mean commit lag | 2.2 s |
+//!
+//! Those were measured against Python's overhead and are not inherited. What
+//! *is* inherited is the shape of the finding, and it is the one that matters:
+//! **cost grows with buffer length and runs away**. Past the crossover the
+//! buffer grows faster than it can be read and the lag comes back worse than it
+//! started. Trimming is therefore mandatory rather than an optimisation.
+//!
+//! Decoding is a sequence of small dependent steps, so it is latency-bound and
+//! there is nothing for a GPU to bite on. Streaming is not a GPU feature.
+//!
+//! # What 0.8 measures
+//!
+//! One pass over a buffer of the stated length. Windows, 32 hardware threads,
+//! sixteen given to the model, int8, beam 1, oneDNN — the shipped
+//! configuration. Re-runnable: `crates/models/tests/streaming_cost.rs`.
+//!
+//! | buffer | `base.en` | `small` |
+//! |---|---|---|
+//! | 2 s | 420 ms | 1226 ms |
+//! | 5 s | 462 ms | 1396 ms |
+//! | 10 s | 570 ms | 1665 ms |
+//! | 15 s | 693 ms | 1993 ms |
+//! | 20 s | 799 ms | 2249 ms |
+//! | 30 s | 959 ms | 2794 ms |
+//!
+//! Read as a line, that is **a fixed cost plus a marginal one**:
+//!
+//! | | fixed | per second of buffer |
+//! |---|---|---|
+//! | `base.en` | ~400 ms | ~19 ms |
+//! | `small` | ~1200 ms | ~56 ms |
+//!
+//! The fixed part is not overhead to be optimised away. Whisper's encoder is
+//! trained on exactly thirty seconds, so every buffer — two seconds or thirty —
+//! is padded to thirty and encoded in full. **A pass over a two-second buffer
+//! costs almost as much as a pass over a twenty-second one.** That single fact
+//! decides the shape of this module: re-reading often is nearly free once the
+//! buffer is short, and keeping the buffer short is worth almost anything.
+//!
+//! The marginal figure lands within a few milliseconds of 0.7's, on a machine
+//! whose fixed cost is worse. Nothing was inherited and the answer came out the
+//! same, which is the outcome that makes a re-measurement worth the day.
+//!
+//! ## What that means for the interval, and what it costs to get wrong
+//!
+//! A pass has to finish inside the interval or the buffer wins. `base.en`
+//! cannot finish inside 500 ms at any useful buffer length — the floor on the
+//! buffer is seven seconds, and seven seconds costs about 510 ms — so a 500 ms
+//! interval would have every machine declaring itself
+//! [behind](Progressive::is_behind) and falling back to sentence mode. The
+//! interval is therefore **one second**, where `base.en` runs at about half its
+//! budget and has room for a machine that is busy.
+//!
+//! `small` does not stream on this machine and is not made to pretend: its
+//! floor-length pass costs about 1.5 s against a 1 s budget, so
+//! [`Progressive::is_behind`] reports it after three passes and the interface's
+//! job is to offer sentence recognition. That is the mode degrading out loud,
+//! which is the whole design — an app chosen for its latency that silently has
+//! none is worse than one that says it cannot manage.
+//!
+//! ## The finding that was not about this module at all
+//!
+//! The first numbers were four to ten times worse, and nothing here was wrong.
+//! `ct2rs` builds `CTranslate2` with no OpenMP and no oneDNN, and `CTranslate2`
+//! defaults to four threads when nobody says otherwise. Two feature flags and
+//! one `Config` field, all documented where they are set, moved `base.en` over
+//! thirty seconds from 8219 ms to 959 ms.
+//!
+//! It is written here because M5 is where it was found and because it is the
+//! reason the numbers above are worth anything. The moral is the ordinary one:
+//! **a default is a decision somebody else made about your app.**
+//!
+//! # Why this is in `core`
+//!
+//! Everything here is a function of words and durations. The recogniser is the
+//! caller's problem, so "does a word get spoken twice" is testable on a machine
+//! that has downloaded nothing — and that is the question with the bugs in it.
+
+use std::time::Duration;
+
+/// Characters that end a sentence, for a natural place to stop.
+const ENDINGS: [char; 6] = ['.', '!', '?', '。', '！', '？'];
+
+/// Characters that end a clause, for when a sentence runs long.
+const PAUSES: [char; 6] = [',', ';', ':', '、', '；', '：'];
+
+/// Characters that may follow either and still belong to the word.
+const TRAILING: [char; 8] = ['"', '\'', ')', ']', '»', '”', '’', '」'];
+
+/// The words two consecutive passes both start with.
+///
+/// LocalAgreement-2, entire. Pure, and a function rather than a few lines
+/// inside a loop because it is the one rule that decides whether a word can be
+/// spoken — everything else in this module is bookkeeping.
+#[must_use]
+pub fn agreed<'a>(previous: &[&'a str], current: &[&'a str]) -> Vec<&'a str> {
+    previous
+        .iter()
+        .zip(current)
+        .take_while(|(before, now)| before == now)
+        .map(|(_, now)| *now)
+        .collect()
+}
+
+/// How many words can be spoken now, ending on a sentence break.
+///
+/// Zero when there is no break yet, so the caller holds the words. A sentence
+/// read out in fragments loses its intonation and sounds like a machine reading
+/// a list; waiting for a break costs a little latency and buys back the prosody.
+#[must_use]
+pub fn sentence_break(words: &[&str]) -> usize {
+    break_at(words, &ENDINGS)
+}
+
+/// How many words can be spoken now, ending on a clause break.
+///
+/// Used when a sentence runs long. Somebody who talks for twenty seconds
+/// without a full stop should still hear something come out.
+#[must_use]
+pub fn clause_break(words: &[&str]) -> usize {
+    break_at(words, &PAUSES)
+}
+
+/// The last word ending in one of these, as a count.
+fn break_at(words: &[&str], on: &[char]) -> usize {
+    words
+        .iter()
+        .rposition(|word| {
+            word.trim_end_matches(|c| TRAILING.contains(&c))
+                .chars()
+                .next_back()
+                .is_some_and(|last| on.contains(&last))
+        })
+        .map_or(0, |at| at.saturating_add(1))
+}
+
+/// When to read the buffer again, and how much of it to keep.
+///
+/// Built by [`Streaming::builder`]: every field has a measured default and only
+/// one or two are ever changed.
+#[derive(Debug, Clone, Copy, PartialEq, bon::Builder)]
+#[non_exhaustive]
+pub struct Streaming {
+    /// How often to re-read the buffer.
+    ///
+    /// A word needs two agreeing passes before it can be spoken, so this is
+    /// paid **twice** on every phrase — it is the single biggest lever on how
+    /// far behind the speaker the app runs. 0.7 measured the text ready 0.9 s
+    /// after the sentence ended at a 1 s interval, and 0.5 s after at half
+    /// that, for 27% of one core rather than 13%.
+    ///
+    /// So half a second would be better, and it is not what this is set to.
+    /// The module documentation has the measurement: a pass over the shortest
+    /// buffer worth keeping costs about 510 ms with the *fastest* model, and an
+    /// interval a pass cannot fit inside is an interval that makes every
+    /// machine declare itself behind. One second is what the numbers allow, and
+    /// a promise the app can keep is worth more than a better one it cannot.
+    #[builder(default = Duration::from_secs(1))]
+    interval: Duration,
+    /// The longest buffer ever kept, whatever the measured cost says.
+    ///
+    /// A hard ceiling over the adaptive target, so a machine that measures one
+    /// wildly optimistic pass cannot decide to keep a minute of audio.
+    #[builder(default = Duration::from_secs(15))]
+    longest: Duration,
+    /// Audio never trimmed away, at the end of the buffer.
+    ///
+    /// The tail is where the unstable text lives. Cutting into it throws away
+    /// the context the recogniser needs to settle the words just before it.
+    #[builder(default = Duration::from_secs(5))]
+    keep_tail: Duration,
+    /// What fraction of the interval one pass should take.
+    ///
+    /// The slack absorbs the variation between passes: decode time depends on
+    /// how much was *said*, not only on how long the buffer is, and identical
+    /// buffers differ by about a third.
+    #[builder(default = 0.6)]
+    target: f32,
+    /// How many words must pile up before a clause break counts.
+    ///
+    /// Below this, waiting for a full stop is worth the delay.
+    #[builder(default = 12)]
+    clause_after: usize,
+}
+
+impl Default for Streaming {
+    fn default() -> Self {
+        Self::builder().build()
+    }
+}
+
+impl Streaming {
+    /// How often to re-read the buffer.
+    #[must_use]
+    pub const fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// The hard ceiling on buffer length.
+    #[must_use]
+    pub const fn longest(&self) -> Duration {
+        self.longest
+    }
+
+    /// Audio never trimmed away.
+    #[must_use]
+    pub const fn keep_tail(&self) -> Duration {
+        self.keep_tail
+    }
+}
+
+/// What one pass produced.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct Passed {
+    /// Stable text that ends on a break and is ready to say.
+    ///
+    /// Empty when nothing new has settled, which is most passes.
+    speakable: String,
+    /// Text that two passes agree on but which has not reached a break.
+    settled: String,
+    /// Text still moving. Shown to a person, never spoken.
+    unstable: String,
+}
+
+impl Passed {
+    /// Stable text ending on a break, ready to say.
+    #[must_use]
+    pub fn speakable(&self) -> &str {
+        &self.speakable
+    }
+
+    /// Everything two passes agree on, whether or not it reached a break.
+    #[must_use]
+    pub fn settled(&self) -> &str {
+        &self.settled
+    }
+
+    /// Text still moving. Shown, never spoken.
+    #[must_use]
+    pub fn unstable(&self) -> &str {
+        &self.unstable
+    }
+
+    /// Whether this pass produced anything to say.
+    #[must_use]
+    pub const fn has_speech(&self) -> bool {
+        !self.speakable.is_empty()
+    }
+}
+
+/// The state a streaming session carries between passes.
+///
+/// Fed the transcript of each pass; returns what may be spoken. It never
+/// returns the same word twice, which is the property the whole mode rests on:
+/// a word that is spoken and then contradicted cannot be taken back.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Progressive {
+    rules: Streaming,
+    /// The previous pass's words, for the agreement test.
+    previous: Vec<String>,
+    /// Every word two passes have agreed on, in order.
+    settled: Vec<String>,
+    /// How many of `settled` have been handed to the voice.
+    spoken: usize,
+    /// Measured seconds of work per second of buffer.
+    ///
+    /// Measured rather than assumed, because it varies more than any constant
+    /// could cover: 0.7 found `base.en` at ~35 ms per second and `small.en` at
+    /// ~100 ms. A fixed trim point that suits one starves the other.
+    cost_per_second: f32,
+    /// How many passes in a row have taken longer than the interval.
+    slow_in_a_row: u32,
+}
+
+/// How many consecutive over-budget passes mean this machine cannot stream.
+///
+/// Three. One slow pass is a machine that was busy; three in a row is a machine
+/// that is going to keep being busy, and carrying on means falling further
+/// behind on every phrase until the mode is worse than the one it replaced.
+const TOO_SLOW: u32 = 3;
+
+impl Progressive {
+    /// A session following these rules.
+    #[must_use]
+    pub const fn new(rules: Streaming) -> Self {
+        Self {
+            rules,
+            previous: Vec::new(),
+            settled: Vec::new(),
+            spoken: 0,
+            // Seeded pessimistically, so the first few passes are cautious.
+            cost_per_second: 0.10,
+            slow_in_a_row: 0,
+        }
+    }
+
+    /// Everything agreed so far, spoken or not.
+    #[must_use]
+    pub fn settled(&self) -> &[String] {
+        &self.settled
+    }
+
+    /// The measured cost, in seconds of work per second of buffer.
+    #[must_use]
+    pub const fn cost_per_second(&self) -> f32 {
+        self.cost_per_second
+    }
+
+    /// Take one pass's transcript and say what may be spoken.
+    ///
+    /// `took` is how long the pass ran, and `buffered` how much audio it read;
+    /// together they update the measured cost that decides trimming.
+    pub fn push(&mut self, transcript: &str, took: Duration, buffered: Duration) -> Passed {
+        self.measure(took, buffered);
+
+        let words: Vec<&str> = transcript.split_whitespace().collect();
+        let stable_count = {
+            let before: Vec<&str> = self.previous.iter().map(String::as_str).collect();
+            agreed(&before, &words).len()
+        };
+        let stable = words.get(..stable_count).unwrap_or(&[]);
+
+        // Agreement is measured from the start of the buffer every time, so
+        // what is *new* is whatever is past what has already settled.
+        for word in stable.iter().skip(self.settled.len()) {
+            self.settled.push((*word).to_owned());
+        }
+        self.previous = words.iter().map(|word| (*word).to_owned()).collect();
+
+        let waiting: Vec<&str> = self
+            .settled
+            .iter()
+            .skip(self.spoken)
+            .map(String::as_str)
+            .collect();
+
+        // A sentence break is worth waiting for; a clause break will do once
+        // enough words have piled up that waiting longer is worse.
+        let mut take = sentence_break(&waiting);
+        if take == 0 && waiting.len() >= self.rules.clause_after {
+            take = clause_break(&waiting);
+        }
+
+        let speakable = waiting.get(..take).unwrap_or(&[]).join(" ");
+        self.spoken = self.spoken.saturating_add(take);
+
+        Passed {
+            speakable,
+            settled: waiting.join(" "),
+            unstable: words.get(stable_count..).unwrap_or(&[]).join(" "),
+        }
+    }
+
+    /// Release everything that has settled, whether or not it reached a break.
+    ///
+    /// Called when the speaker stops. Holding words back waiting for a full
+    /// stop that is never coming is how the last few words of every utterance
+    /// go missing.
+    pub fn finish(&mut self) -> String {
+        let waiting: Vec<&str> = self
+            .settled
+            .iter()
+            .skip(self.spoken)
+            .map(String::as_str)
+            .collect();
+        let last = waiting.join(" ");
+        self.spoken = self.settled.len();
+        last
+    }
+
+    /// Forget everything. The measured cost survives, because it is a property
+    /// of the model and the machine rather than of this utterance.
+    pub fn reset(&mut self) {
+        self.previous.clear();
+        self.settled.clear();
+        self.spoken = 0;
+    }
+
+    /// How much audio can be re-read inside the interval, as measured.
+    ///
+    /// This is what keeps the mode working across a fourfold difference in
+    /// model cost. Clamped below so there is always enough context to settle
+    /// the recent words, and above by [`Streaming::longest`].
+    #[must_use]
+    pub fn target_buffer(&self) -> Duration {
+        let affordable = self.rules.interval.as_secs_f32() * self.rules.target
+            / self.cost_per_second.max(0.001);
+        let floor = self.rules.keep_tail.as_secs_f32() + 2.0;
+        let ceiling = self.rules.longest.as_secs_f32();
+        Duration::from_secs_f32(affordable.clamp(floor.min(ceiling), ceiling))
+    }
+
+    /// Whether the buffer has grown past what can be re-read in time.
+    ///
+    /// The runaway this module exists to prevent: past the crossover the buffer
+    /// grows faster than it can be read, and the lag comes back worse than it
+    /// started.
+    #[must_use]
+    pub fn should_trim(&self, buffered: Duration) -> bool {
+        buffered > self.target_buffer()
+    }
+
+    /// Fold one pass's timing into the measured cost.
+    ///
+    /// A running average rather than the latest reading: identical buffers
+    /// differ by about a third depending on how much was said in them, and
+    /// trimming on the basis of one unusually fast pass is how a buffer grows
+    /// until it cannot be read at all.
+    fn measure(&mut self, took: Duration, buffered: Duration) {
+        let seconds = buffered.as_secs_f32();
+        if seconds < 0.5 {
+            return;
+        }
+        let observed = took.as_secs_f32() / seconds;
+        self.cost_per_second = self.cost_per_second.mul_add(0.7, observed * 0.3);
+
+        if took > self.rules.interval {
+            self.slow_in_a_row = self.slow_in_a_row.saturating_add(1);
+        } else {
+            self.slow_in_a_row = 0;
+        }
+    }
+
+    /// Whether this machine cannot keep up with streaming.
+    ///
+    /// [`TOO_SLOW`] over-budget passes in a row. One is a machine that was
+    /// busy; three is a machine that is going to keep being busy, and carrying
+    /// on means falling further behind on every phrase until the mode is worse
+    /// than the one it replaced.
+    ///
+    /// The caller's job is to fall back to sentence mode **and say so**.
+    /// Degrading quietly would leave somebody wondering why the app they chose
+    /// for its low latency does not have any.
+    #[must_use]
+    pub const fn is_behind(&self) -> bool {
+        self.slow_in_a_row >= TOO_SLOW
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(text: &str) -> Vec<&str> {
+        text.split_whitespace().collect()
+    }
+
+    /// LocalAgreement-2, entire. Two passes have to say the same thing before
+    /// a word can be spoken, because a word that is spoken cannot be recalled.
+    #[test]
+    fn only_what_two_passes_agree_on_is_settled() {
+        assert_eq!(
+            agreed(&words("the quick brown fox"), &words("the quick brown dog")),
+            words("the quick brown")
+        );
+        assert_eq!(
+            agreed(&words("hello"), &words("goodbye")),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            agreed(&words("the quick"), &words("the quick brown fox")),
+            words("the quick"),
+            "a longer second pass agrees about the part they share"
+        );
+    }
+
+    #[test]
+    fn a_break_is_the_last_one_not_the_first() {
+        assert_eq!(sentence_break(&words("One. Two. Three")), 2);
+        assert_eq!(sentence_break(&words("no break here")), 0);
+        assert_eq!(clause_break(&words("first, second; third")), 2);
+    }
+
+    /// Closing punctuation after a full stop still ends the sentence.
+    #[test]
+    fn a_quote_after_a_full_stop_still_counts() {
+        assert_eq!(
+            sentence_break(&words("She said \"stop.\" Then")),
+            3,
+            "three words: She, said, and the quoted sentence it closes"
+        );
+    }
+
+    /// The property the whole mode rests on. A word that is handed to the voice
+    /// must never be handed to it again.
+    #[test]
+    fn no_word_is_ever_spoken_twice() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let mut everything = String::new();
+        for pass in [
+            "The quick",
+            "The quick brown fox.",
+            "The quick brown fox. It jumped",
+            "The quick brown fox. It jumped over.",
+            "The quick brown fox. It jumped over.",
+        ] {
+            let out = session.push(pass, cost, buffered);
+            if out.has_speech() {
+                if !everything.is_empty() {
+                    everything.push(' ');
+                }
+                everything.push_str(out.speakable());
+            }
+        }
+        everything.push_str(&session.finish());
+
+        let said = words(&everything);
+        let mut seen = std::collections::HashMap::new();
+        for word in &said {
+            *seen.entry(*word).or_insert(0_u32) += 1;
+        }
+        assert_eq!(
+            seen.get("brown").copied().unwrap_or(0),
+            1,
+            "a word was spoken twice: {everything:?}"
+        );
+        assert!(everything.contains("quick brown fox"), "{everything:?}");
+    }
+
+    /// A word the second pass changed its mind about must not have been spoken.
+    #[test]
+    fn a_word_that_changed_is_never_spoken() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let first = session.push("I can reproduce it.", cost, buffered);
+        assert!(!first.has_speech(), "one pass is not agreement");
+
+        // The recogniser changed its mind about the last two words.
+        let second = session.push("I can reduce it.", cost, buffered);
+        assert!(
+            !second.speakable().contains("reproduce"),
+            "it spoke a word that was retracted: {:?}",
+            second.speakable()
+        );
+        assert!(
+            second.settled().starts_with("I can"),
+            "{:?}",
+            second.settled()
+        );
+    }
+
+    /// Fragments sound like a machine reading a list. A sentence is held until
+    /// it can be said whole.
+    #[test]
+    fn text_is_held_until_it_reaches_a_break() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _first = session.push("hello there", cost, buffered);
+        let second = session.push("hello there", cost, buffered);
+        assert!(
+            !second.has_speech(),
+            "two words with no full stop were spoken as a fragment"
+        );
+        assert_eq!(second.settled(), "hello there", "but they have settled");
+    }
+
+    /// ...unless it runs long, in which case a clause break will do. Somebody
+    /// who talks for twenty seconds should still hear something come out.
+    #[test]
+    fn a_long_sentence_breaks_at_a_clause() {
+        let rules = Streaming::builder().clause_after(4).build();
+        let mut session = Progressive::new(rules);
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let text = "so I was thinking, maybe we could";
+        let _first = session.push(text, cost, buffered);
+        let second = session.push(text, cost, buffered);
+        assert!(second.has_speech(), "nothing came out: {second:?}");
+        assert!(second.speakable().ends_with("thinking,"), "{second:?}");
+    }
+
+    /// The last words of an utterance are the ones most likely to be held back
+    /// waiting for a full stop that never comes.
+    #[test]
+    fn finishing_releases_what_was_being_held() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _first = session.push("just checking", cost, buffered);
+        let _second = session.push("just checking", cost, buffered);
+        assert_eq!(session.finish(), "just checking");
+        assert_eq!(session.finish(), "", "and not a second time");
+    }
+
+    /// The finding this module exists for: cost grows with buffer length and
+    /// runs away. A slow model has to keep less audio than a fast one.
+    #[test]
+    fn a_slower_model_keeps_a_shorter_buffer() {
+        let rules = Streaming::default();
+        let mut quick = Progressive::new(rules);
+        let mut slow = Progressive::new(rules);
+
+        for _pass in 0..20_u8 {
+            // 35 ms per second of buffer against 200 ms: roughly what 0.7
+            // measured between base.en and something much larger.
+            let _ignored =
+                quick.push("words", Duration::from_millis(350), Duration::from_secs(10));
+            let _also = slow.push("words", Duration::from_secs(2), Duration::from_secs(10));
+        }
+
+        assert!(
+            quick.target_buffer() > slow.target_buffer(),
+            "the slow model kept {:?} and the quick one {:?}",
+            slow.target_buffer(),
+            quick.target_buffer()
+        );
+        assert!(
+            slow.target_buffer() >= rules.keep_tail(),
+            "it trimmed into the tail, which is the context it needs"
+        );
+    }
+
+    /// And the ceiling holds however fast the model looks, so one unusually
+    /// quick pass cannot decide to keep a minute of audio.
+    #[test]
+    fn the_buffer_ceiling_is_never_exceeded() {
+        let rules = Streaming::default();
+        let mut session = Progressive::new(rules);
+        for _pass in 0..50_u8 {
+            let _ignored =
+                session.push("x", Duration::from_micros(1), Duration::from_secs(10));
+        }
+        assert!(
+            session.target_buffer() <= rules.longest(),
+            "{:?}",
+            session.target_buffer()
+        );
+    }
+
+    #[test]
+    fn a_long_buffer_is_trimmed_and_a_short_one_is_not() {
+        let session = Progressive::new(Streaming::default());
+        assert!(!session.should_trim(Duration::from_secs(2)));
+        assert!(session.should_trim(Duration::from_mins(2)));
+    }
+
+    /// Degrading has to be visible. An app chosen for its low latency that
+    /// quietly has none is worse than one that says it cannot manage.
+    #[test]
+    fn a_machine_that_cannot_keep_up_says_so() {
+        let rules = Streaming::builder()
+            .interval(Duration::from_millis(500))
+            .build();
+        let mut session = Progressive::new(rules);
+        assert!(!session.is_behind());
+
+        for _pass in 0..TOO_SLOW {
+            let _ignored =
+                session.push("x", Duration::from_secs(2), Duration::from_secs(10));
+        }
+        assert!(session.is_behind(), "three slow passes went unnoticed");
+    }
+
+    /// And one slow pass is a busy machine, not a verdict about it.
+    #[test]
+    fn one_slow_pass_is_not_a_verdict() {
+        let rules = Streaming::builder()
+            .interval(Duration::from_millis(500))
+            .build();
+        let mut session = Progressive::new(rules);
+        let _slow = session.push("x", Duration::from_secs(2), Duration::from_secs(10));
+        let _quick = session.push("x", Duration::from_millis(50), Duration::from_secs(10));
+        assert!(!session.is_behind(), "it gave up after one bad moment");
+    }
+
+    /// Resetting forgets the words and keeps the measurement: the cost is a
+    /// property of the model and the machine, not of one utterance.
+    #[test]
+    fn resetting_keeps_what_was_measured() {
+        let mut session = Progressive::new(Streaming::default());
+        for _pass in 0..10_u8 {
+            let _ignored =
+                session.push("a b c", Duration::from_secs(1), Duration::from_secs(10));
+        }
+        let measured = session.cost_per_second();
+        session.reset();
+        assert!(session.settled().is_empty());
+        assert!(
+            (session.cost_per_second() - measured).abs() < f32::EPSILON,
+            "the measurement was thrown away"
+        );
+    }
+}

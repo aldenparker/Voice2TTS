@@ -32,7 +32,7 @@ use crate::advice::{Advice, Where};
 use crate::language::{Heard, Language};
 use crate::modes::{ComputeType, RecognitionMode, SttDevice, TriggerMode, UnknownValue};
 use crate::substitutions::Rule;
-use crate::units::{BeamSize, Gain, ReviewTimeout};
+use crate::units::{BeamSize, Gain, ReviewTimeout, ThreadCount, Threads};
 
 /// How speech gets from one language to another, if at all.
 ///
@@ -139,6 +139,7 @@ pub struct Settings {
     device: SttDevice,
     compute: ComputeType,
     beam: BeamSize,
+    threads: Threads,
     review: Option<ReviewTimeout>,
     monitor_gain: Gain,
     source_rules: Vec<Rule>,
@@ -237,6 +238,16 @@ impl Settings {
         self.beam
     }
 
+    /// How many threads the models may use.
+    ///
+    /// The setting exists because the answer is a trade rather than a maximum:
+    /// every thread given to the recogniser is one not available to the voice,
+    /// the interface, or whatever the person is actually doing while they talk.
+    #[must_use]
+    pub const fn threads(&self) -> Threads {
+        self.threads
+    }
+
     /// How long to wait for approval, or `None` when review is off.
     ///
     /// An `Option` rather than a bool plus a duration: "review is on but there
@@ -303,6 +314,8 @@ pub struct RawSettings {
     pub compute: Option<String>,
     /// 1 to 10.
     pub beam: Option<u8>,
+    /// How many threads the models may use. Absent means the app decides.
+    pub threads: Option<u16>,
     /// Seconds. Absent or `0` means review is off.
     pub review_seconds: Option<u16>,
     /// 0.0 to 4.0.
@@ -405,6 +418,7 @@ impl RawSettings {
         let translation = plan_translation(method, speaking, target, &mut advice);
         let recognition = settle_recognition(asked, trigger, &mut advice);
         let beam = settle_beam(self.beam, &mut advice);
+        let threads = settle_threads(self.threads, &mut advice);
         let review = settle_review(self.review_seconds, &mut advice);
         let monitor_gain = settle_gain(self.monitor_gain, &mut advice);
 
@@ -423,6 +437,7 @@ impl RawSettings {
             device,
             compute,
             beam,
+            threads,
             review,
             monitor_gain,
             source_rules: self.source_rules.unwrap_or_default(),
@@ -541,6 +556,32 @@ fn settle_beam(asked: Option<u8>, advice: &mut Vec<Advice>) -> BeamSize {
         ));
     }
     BeamSize::try_new(held).unwrap_or_default()
+}
+
+/// Read a thread count, or let the app decide, out loud either way.
+///
+/// Zero is **not** clamped to one. A file saying `threads = 0` is a file whose
+/// author meant `CTranslate2`'s "decide for me", and honouring that intent is
+/// more useful than silently running everything on a single thread — but it is
+/// said out loud, because a setting that does not mean what it says is worth a
+/// line in the window.
+fn settle_threads(asked: Option<u16>, advice: &mut Vec<Advice>) -> Threads {
+    let Some(asked) = asked else {
+        return Threads::Automatic;
+    };
+    ThreadCount::try_new(asked).map_or_else(
+        |_refused| {
+            advice.push(Advice::note(
+                format!(
+                    "threads = {asked} is not a number of threads any machine \
+                     could use; letting the app decide."
+                ),
+                Where::Advanced,
+            ));
+            Threads::Automatic
+        },
+        Threads::Exactly,
+    )
 }
 
 /// Decide whether there is a review window at all, and how long it waits.
@@ -689,6 +730,38 @@ mod tests {
             BeamSize::try_new(10).expect("ten is legal")
         );
         assert!(!advice.is_empty(), "a silent clamp is the bug");
+    }
+
+    /// The M5 finding, as a test. A file that says nothing about threads must
+    /// reach the app as "you decide" rather than as a number — because the
+    /// number `CTranslate2` picks when nobody decides is four, on every machine
+    /// it has ever run on, and on this one that halved the speed of recognition
+    /// with nothing anywhere reporting it.
+    #[test]
+    fn saying_nothing_about_threads_lets_the_app_decide() {
+        let (settings, advice) = parse("");
+        assert_eq!(settings.threads(), Threads::Automatic);
+        assert!(advice.is_empty(), "{advice:?}");
+    }
+
+    #[test]
+    fn a_thread_count_that_was_asked_for_is_kept() {
+        let (settings, advice) = parse("threads = 8");
+        assert_eq!(
+            settings.threads(),
+            Threads::Exactly(ThreadCount::try_new(8).expect("eight is legal"))
+        );
+        assert!(advice.is_empty(), "{advice:?}");
+    }
+
+    /// `threads = 0` is `CTranslate2`'s spelling of "decide for me", and it is
+    /// honoured as that rather than clamped to one — but said out loud, because
+    /// a setting that means the opposite of what it reads is worth a line.
+    #[test]
+    fn zero_threads_becomes_automatic_and_says_so() {
+        let (settings, advice) = parse("threads = 0");
+        assert_eq!(settings.threads(), Threads::Automatic);
+        assert_eq!(advice.len(), 1, "{advice:?}");
     }
 
     #[test]

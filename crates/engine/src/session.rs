@@ -46,10 +46,21 @@ pub struct Session {
     listening: Listening,
     /// The recognition model and what it is asked for.
     recognising: Recognising,
-    /// The substitution rules.
+    /// The substitution rules and the translation chain.
     composing: Composing,
     /// The voice and the output device.
     speaking: Speaking,
+    /// How to recognise: waiting for a pause, or while somebody is talking.
+    ///
+    /// `None` is sentence mode. `Some` is streaming, and it changes the *shape*
+    /// of the graph rather than a flag inside it: listening and recognising
+    /// become one stage, because streaming is a tight loop between a growing
+    /// buffer and the model reading it.
+    ///
+    /// 0.6.1 tried to have both at once by cutting continuous speech into
+    /// segments. It cut mid-thought, the app talked over itself, and it was
+    /// reverted. Two shapes, chosen once, is the lesson from that.
+    overlapping: Option<voice2tts_core::streaming::Streaming>,
 }
 
 /// A running graph.
@@ -98,32 +109,64 @@ impl Session {
 
         let mut threads = Vec::with_capacity(4);
 
-        let listening = self.listening;
-        let listen_shared = shared.clone();
-        let listen_tell = tell.clone();
-        let listen_out = utterances.clone();
-        threads.push((
-            "listen",
-            spawn("voice2tts-listen", move || {
-                stages::listen(&listening, &listen_shared, &listen_tell, &listen_out);
-            }),
-        ));
+        // Two shapes, chosen here. Sentence mode has a listening stage handing
+        // finished utterances to a recognising one; streaming has a single
+        // stage that does both, because the buffer and the model reading it
+        // are in a tight loop. See `Session::overlapping`.
+        match self.overlapping {
+            None => {
+                let listening = self.listening;
+                let listen_shared = shared.clone();
+                let listen_tell = tell.clone();
+                let listen_out = utterances.clone();
+                threads.push((
+                    "listen",
+                    spawn("voice2tts-listen", move || {
+                        stages::listen(
+                            &listening,
+                            &listen_shared,
+                            &listen_tell,
+                            &listen_out,
+                        );
+                    }),
+                ));
 
-        let recognising = self.recognising;
-        let recognise_shared = shared.clone();
-        let recognise_tell = tell.clone();
-        threads.push((
-            "recognise",
-            spawn("voice2tts-recognise", move || {
-                stages::recognise(
-                    &recognising,
-                    &recognise_shared,
-                    &recognise_tell,
-                    &heard_audio,
-                    &said,
-                );
-            }),
-        ));
+                let recognising = self.recognising;
+                let recognise_shared = shared.clone();
+                let recognise_tell = tell.clone();
+                threads.push((
+                    "recognise",
+                    spawn("voice2tts-recognise", move || {
+                        stages::recognise(
+                            &recognising,
+                            &recognise_shared,
+                            &recognise_tell,
+                            &heard_audio,
+                            &said,
+                        );
+                    }),
+                ));
+            }
+            Some(pacing) => {
+                let overlapping = stages::Overlapping::builder()
+                    .listening(self.listening)
+                    .recognising(self.recognising)
+                    .pacing(pacing)
+                    .build();
+                let stream_shared = shared.clone();
+                let stream_tell = tell.clone();
+                // The utterance link is unused in this shape. Dropping the
+                // receiver here rather than leaving it open is what makes
+                // "nobody is listening" true rather than merely unlikely.
+                drop(heard_audio);
+                threads.push((
+                    "stream",
+                    spawn("voice2tts-stream", move || {
+                        stages::stream(&overlapping, &stream_shared, &stream_tell, &said);
+                    }),
+                ));
+            }
+        }
 
         let composing = self.composing;
         let compose_shared = shared.clone();

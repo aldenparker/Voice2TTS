@@ -42,7 +42,7 @@ use ndarray::{Array2, s};
 use voice2tts_core::language::Heard;
 use voice2tts_core::modes::{ComputeType, WhisperTask};
 use voice2tts_core::pcm::SampleRate;
-use voice2tts_core::units::BeamSize;
+use voice2tts_core::units::{BeamSize, Threads};
 
 use crate::recognise::RecogniseFault;
 
@@ -94,6 +94,7 @@ impl Driver {
         directory: &Path,
         device: Device,
         compute: ComputeType,
+        threads: Threads,
     ) -> Result<Self, RecogniseFault> {
         let refused = |why: &dyn std::fmt::Display| RecogniseFault::WillNotLoad {
             path: directory.display().to_string(),
@@ -104,9 +105,15 @@ impl Driver {
         // `ct2rs::sys::Config` has public fields and no constructor; the update
         // syntax at least means a field added upstream does not silently become
         // whatever we happened to write here.
+        // `num_threads_per_replica` is set rather than left at zero. Zero is
+        // CTranslate2's "choose a default", and the default is four whatever
+        // the machine has -- which on the machine this was measured on was
+        // half the speed of recognition, silently. See `crate::threads`.
+        let running_on = crate::threads::resolve(threads);
         let config = Config {
             device,
-            compute_type: crate::recognise::to_ct2(compute),
+            compute_type: crate::recognise::to_ct2(compute, device),
+            num_threads_per_replica: running_on.get(),
             ..Config::default()
         };
 
@@ -129,7 +136,13 @@ impl Driver {
             || directory.display().to_string(),
             |found| found.to_string_lossy().into_owned(),
         );
-        tracing::info!(model = %name, ?device, multilingual = model.is_multilingual(), "recognition model loaded");
+        tracing::info!(
+            model = %name,
+            ?device,
+            threads = running_on.get(),
+            multilingual = model.is_multilingual(),
+            "recognition model loaded"
+        );
         Ok(Self {
             model,
             tokenizer,

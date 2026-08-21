@@ -26,7 +26,7 @@ use ct2rs::{ComputeType as Ct2ComputeType, Device};
 use voice2tts_core::language::Heard;
 use voice2tts_core::modes::{ComputeType, WhisperTask};
 use voice2tts_core::pcm::{Pcm, SampleRate};
-use voice2tts_core::units::BeamSize;
+use voice2tts_core::units::{BeamSize, Threads};
 
 use crate::whisper::Driver;
 
@@ -160,9 +160,10 @@ impl Recogniser {
         directory: &Path,
         device: Device,
         compute: ComputeType,
+        threads: Threads,
     ) -> Result<Self, RecogniseFault> {
         Ok(Self {
-            driver: Driver::load(directory, device, compute)?,
+            driver: Driver::load(directory, device, compute, threads)?,
         })
     }
 
@@ -235,12 +236,44 @@ impl Recogniser {
 
 /// Our quantisation choice, in `CTranslate2`'s spelling.
 ///
-/// `Auto` is theirs too: float16 on CUDA, int8 on CPU. Naming it rather than
-/// choosing for them means a future `CTranslate2` that picks better does so.
-pub(crate) const fn to_ct2(compute: ComputeType) -> Ct2ComputeType {
+/// # `Auto` is a choice, not a shrug
+///
+/// `CTranslate2`'s `DEFAULT` means "whatever the model was saved as", and the
+/// Systran Whisper conversions are saved as float16. On a processor that is
+/// silently converted to **float32** — and it says so in a log line nobody
+/// reads:
+///
+/// ```text
+/// the compute type inferred from the saved model is float16, but the target
+/// device or backend do not support efficient float16 computation
+/// ```
+///
+/// So `Auto` says what it has always claimed to mean: **int8 on a processor,
+/// float16 on a GPU.** The device has to be known to answer that, which is why
+/// this takes one.
+///
+/// # What int8 is actually worth
+///
+/// Less than the folklore says, and it is worth writing down rather than
+/// repeating. Measured in M5 on this machine — `base.en`, oneDNN, sixteen
+/// threads, one pass over a thirty-second buffer — int8 came in around 900 ms
+/// and float32 around 950 ms. Under a tenth, well inside the run-to-run
+/// variation.
+///
+/// The reason to prefer int8 is therefore **memory**, not speed: half the
+/// weights resident, which is what decides whether `small` fits alongside a
+/// browser on an eight-gigabyte laptop. On a machine without oneDNN's kernels
+/// the gap is real, which is the other reason not to make float32 the default
+/// on the strength of one processor's numbers.
+pub(crate) const fn to_ct2(compute: ComputeType, device: Device) -> Ct2ComputeType {
     match compute {
-        ComputeType::Auto => Ct2ComputeType::DEFAULT,
-        ComputeType::Int8 => Ct2ComputeType::INT8,
+        // `matches!` rather than a `match` on the device: `ct2rs::Device` is a
+        // `cxx` shim over a C++ enum, so it is an `i32` with named constants
+        // and no exhaustive form. Naming the GPU and treating everything else
+        // as a processor is also the right way round — a device this build has
+        // never heard of should get the conservative answer.
+        ComputeType::Auto if matches!(device, Device::CUDA) => Ct2ComputeType::FLOAT16,
+        ComputeType::Auto | ComputeType::Int8 => Ct2ComputeType::INT8,
         ComputeType::Int8Float16 => Ct2ComputeType::INT8_FLOAT16,
         ComputeType::Float16 => Ct2ComputeType::FLOAT16,
         ComputeType::Float32 => Ct2ComputeType::FLOAT32,
