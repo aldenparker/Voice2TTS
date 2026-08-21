@@ -98,6 +98,18 @@ struct Shell {
     review: Option<(Ticket, Instant)>,
     /// A stage that stopped, or something that was not said.
     trouble: String,
+    /// Every virtual cable this machine offers, best first.
+    ///
+    /// Worked out by `core` from names alone, so the window has no opinion
+    /// about what a cable is — see [`voice2tts_core::cable`].
+    cables: Vec<voice2tts_core::cable::Cable>,
+    /// What the last loopback test found, as a sentence.
+    proof: String,
+    /// A loopback test running on a worker thread.
+    ///
+    /// On a thread because it opens two devices and plays for a second, and a
+    /// window that freezes while it does is a window nobody presses twice.
+    checking: Option<std::sync::mpsc::Receiver<voice2tts_audio::loopback::Proof>>,
     /// The three global keys, held so they stay registered.
     ///
     /// `None` on a desktop that would not give us any — a state the window
@@ -112,6 +124,7 @@ impl Shell {
         let (settings, advice) = saved.clone().parse();
         let runtime = Onnx::load(Some(places.root()))?;
         let found = look(&places, runtime, &saved);
+        let cables = cables_among(&found);
         let plan = assemble::plan_for(&places, &settings, runtime, None);
 
         Ok(Self {
@@ -128,6 +141,9 @@ impl Shell {
             heard: None,
             review: None,
             trouble: String::new(),
+            cables,
+            proof: String::new(),
+            checking: None,
             keys: None,
         })
     }
@@ -230,6 +246,15 @@ impl Shell {
         window.set_history(slint::ModelRc::new(slint::VecModel::from(
             self.history.clone(),
         )));
+
+        let cable = self
+            .cables
+            .first()
+            .map(voice2tts_core::cable::Cable::describe)
+            .unwrap_or_default();
+        window.set_cable(cable.as_str().into());
+        window.set_cable_proof(self.proof.as_str().into());
+        window.set_checking(self.checking.is_some());
         window.set_unsaved(self.unsaved(window));
     }
 
@@ -481,6 +506,68 @@ impl Shell {
         }
     }
 
+    /// Start a loopback test of the best cable this machine has.
+    ///
+    /// Nothing happens twice: a test already running is left to finish. It
+    /// takes about a second and a half, and starting a second one would open
+    /// the same two devices again and measure the first one's tone.
+    fn check_cable(&mut self) {
+        if self.checking.is_some() {
+            return;
+        }
+        let Some(cable) = self.cables.first() else {
+            return;
+        };
+        let Some(heard_on) = cable.heard_on() else {
+            // A render-only device. `describe` already says so, and there is
+            // nothing to listen on.
+            self.proof = cable.describe();
+            return;
+        };
+        let speak_into = cable.speak_into().to_owned();
+        let listen_on = heard_on.to_owned();
+        let (finished, waiting) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("voice2tts-loopback".to_owned())
+            .spawn(move || {
+                let found = voice2tts_audio::loopback::prove_named(&speak_into, &listen_on);
+                // Nobody left to tell is not a failure: the window closed.
+                let _told = finished.send(found);
+            });
+        match started {
+            Ok(_thread) => {
+                self.proof = String::new();
+                self.checking = Some(waiting);
+            }
+            Err(why) => self.proof = format!("The test could not be started: {why}"),
+        }
+    }
+
+    /// Take the loopback result, if it has arrived.
+    ///
+    /// Returns whether anything changed, so a window with no test running
+    /// costs one `try_recv` per tick.
+    fn check_finished(&mut self) -> bool {
+        let Some(waiting) = self.checking.as_ref() else {
+            return false;
+        };
+        match waiting.try_recv() {
+            Ok(found) => {
+                self.proof = found.describe();
+                self.checking = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            // The thread died without answering. Said out loud rather than
+            // leaving the button disabled for ever.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.proof = "The test stopped without an answer.".to_owned();
+                self.checking = None;
+                true
+            }
+        }
+    }
+
     /// How long the person has left to answer, as a sentence.
     fn countdown(&self) -> String {
         let Some(patience) = self.settings.review() else {
@@ -552,6 +639,25 @@ fn look(places: &Places, runtime: Onnx, chosen: &RawSettings) -> Found {
         form::including(voices, chosen.voice.as_deref()),
         form::including(models, chosen.model.as_deref()),
     )
+}
+
+/// Every virtual cable these devices offer.
+///
+/// `core` decides what a cable is; this only hands it the names. That is what
+/// keeps the rule testable on a machine with no sound card — 0.7's equivalent
+/// needed the hardware to run at all.
+fn cables_among(found: &Found) -> Vec<voice2tts_core::cable::Cable> {
+    let outputs: Vec<String> = found
+        .speakers
+        .iter()
+        .map(|one| one.name().to_owned())
+        .collect();
+    let inputs: Vec<String> = found
+        .microphones
+        .iter()
+        .map(|one| one.name().to_owned())
+        .collect();
+    voice2tts_core::cable::cables(&outputs, &inputs)
 }
 
 /// The settings file as text, for comparing two of them.
@@ -816,7 +922,19 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         shell.found = look(&shell.places, shell.runtime, &shell.editing);
+        shell.cables = cables_among(&shell.found);
         form::show(&window, &shell.editing, &shell.found);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_check_cable(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.check_cable();
         shell.render(&window);
     });
 
@@ -960,7 +1078,8 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         };
         let mut shell = held.borrow_mut();
         shell.keys_since();
-        let moved = shell.catch_up(&window);
+        let answered = shell.check_finished();
+        let moved = shell.catch_up(&window) || answered;
         window.set_review_countdown(shell.countdown().as_str().into());
         tray.set_doing(window.get_doing());
         tray.set_running(shell.running.is_some());
