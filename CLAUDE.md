@@ -119,7 +119,7 @@ the code, and the reason 0.7's modules are still readable.
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo check --workspace --target x86_64-unknown-linux-gnu   # from Windows
+cargo check -p voice2tts-core -p voice2tts-audio --target x86_64-unknown-linux-gnu
 ```
 
 Cargo is at `~/.cargo/bin` and may not be on PATH. `target/` must live outside

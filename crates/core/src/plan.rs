@@ -547,6 +547,26 @@ pub fn build(
     library: &[Voice],
     route: Option<Route>,
 ) -> Plan {
+    with_voice(settings, recogniser, library, route, None)
+}
+
+/// Work out what would happen if a *different* voice were chosen.
+///
+/// `instead` overrides the settings' voice without writing it there, which is
+/// what lets the settings window answer "what would happen if I picked this?"
+/// before anybody commits to it — and what makes `--voice` on the command line
+/// mean the same thing to the plan as it does to the synthesiser.
+///
+/// Without this the two disagree, quietly and in the worst direction: 0.7's
+/// interface previewed a voice it was not going to use.
+#[must_use]
+pub fn with_voice(
+    settings: &Settings,
+    recogniser: &Recogniser,
+    library: &[Voice],
+    route: Option<Route>,
+    instead: Option<&str>,
+) -> Plan {
     let mut advice = Vec::new();
     let heard = settings.heard();
 
@@ -570,7 +590,12 @@ pub fn build(
         settle_output(settings, recogniser, route, &mut advice);
 
     // -- can the voice say it ------------------------------------------------
-    let voice = settle_voice(settings, library, spoken, &mut advice);
+    let voice = settle_voice(
+        instead.or_else(|| settings.voice()),
+        library,
+        spoken,
+        &mut advice,
+    );
 
     advice.sort_by_key(|one| core::cmp::Reverse(one.severity()));
 
@@ -681,12 +706,12 @@ fn settle_output(
 /// the second problem. One problem masking another is the same shape as
 /// everything else this module exists to prevent.
 fn settle_voice(
-    settings: &Settings,
+    chosen: Option<&str>,
     library: &[Voice],
     spoken: Spoken,
     advice: &mut Vec<Advice>,
 ) -> Option<String> {
-    let Some(key) = settings.voice() else {
+    let Some(key) = chosen else {
         advice.push(Advice::serious(
             "No voice is chosen, so there is nothing to speak with. The voice library can fetch \
              one."
@@ -885,6 +910,32 @@ mod tests {
                 .any(|a| a.text().contains("de_thorsten")),
             "the fix has to name a voice that exists: {:?}",
             plan.advice()
+        );
+    }
+
+    /// The plan and the synthesiser have to agree about which voice is
+    /// speaking. Without an override the plan reads the settings, and a
+    /// `--voice` on the command line would preview a voice that was not going
+    /// to be used — 0.7's settings window did exactly that.
+    #[test]
+    fn an_overridden_voice_is_the_one_the_plan_talks_about() {
+        let library = vec![
+            voice("en_amy", Language::English),
+            voice("de_thorsten", Language::German),
+        ];
+        let settings = settings(r#"voice = "en_amy""#);
+        let recogniser = Recogniser::from_name("small");
+
+        let as_configured = build(&settings, &recogniser, &library, None);
+        assert_eq!(as_configured.voice(), Some("en_amy"));
+        assert!(as_configured.is_clean(), "{:?}", as_configured.advice());
+
+        let previewed =
+            with_voice(&settings, &recogniser, &library, None, Some("de_thorsten"));
+        assert_eq!(previewed.voice(), Some("de_thorsten"));
+        assert!(
+            previewed.is_serious(),
+            "a German voice reading English is the thing to warn about"
         );
     }
 

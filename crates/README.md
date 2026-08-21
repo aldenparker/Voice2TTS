@@ -43,12 +43,20 @@ cargo fmt --all                                    # before every commit
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps --open             # the docs are half the point
-cargo check --workspace --target x86_64-unknown-linux-gnu   # from Windows
+cargo check -p voice2tts-core -p voice2tts-audio --target x86_64-unknown-linux-gnu
 ```
 
 Both targets are installed by `rust-toolchain.toml`, so the Linux check runs
-here without a VM. It does not link, but it catches the cross-platform mistakes
-that are cheap to fix on the day and expensive in month four.
+here without a VM -- **but only for the two crates that are pure Rust.**
+`models` pulls in CTranslate2, ONNX Runtime and espeak-ng, all of which compile
+C++ from source, and cross-compiling those from Windows needs a Linux toolchain
+this machine does not have. So `models` and `app` are Linux-checked in CI and
+nowhere else.
+
+That is not a gap to close on this machine. It is the reason `core` and `audio`
+hold everything that could plausibly be written in a platform-specific way: the
+half of the tree that can be checked here is the half where a cross-platform
+mistake is cheap on the day and expensive in month four.
 
 ## The skeleton convention
 

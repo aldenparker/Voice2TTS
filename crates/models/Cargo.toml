@@ -8,10 +8,32 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+
+# The GPU. Off by default because CTranslate2's CUDA device code takes ten
+# minutes to compile from clean and nothing in the logic depends on it; the
+# release build turns it on. `cuda-dynamic-loading` is what makes that one
+# binary rather than two -- see ROADMAP.md, M0.
+cuda = ["ct2rs/cuda", "ct2rs/cuda-dynamic-loading"]
+
 [dependencies]
 voice2tts-core = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+ct2rs = { workspace = true }
+ureq = { workspace = true }
+sha2 = { workspace = true }
+zip = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+ort = { workspace = true }
+espeak-rs = { workspace = true }
+jpreprocess = { workspace = true }
+unicode-normalization = { workspace = true }
 
 [lints]
 workspace = true

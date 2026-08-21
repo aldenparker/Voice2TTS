@@ -38,3 +38,10 @@
                   inside test code and nowhere else."
     )
 )]
+
+pub mod fetch;
+pub mod phonemes;
+pub mod recognise;
+pub mod runtime;
+pub mod synth;
+pub mod voices;

@@ -1,0 +1,449 @@
+//! Downloading things, once, verifiably.
+//!
+//! Four kinds of thing arrive over the network in the life of an install:
+//! Piper voices, the ONNX Runtime shared library, converted translation pairs
+//! and — on Windows — the CUDA runtime. In 0.7 each had its own downloader, and
+//! they disagreed about almost everything: two verified a checksum and two did
+//! not, three wrote directly to the destination, and `updater.py:331` ran an
+//! installer whose `.sha256` was simply absent.
+//!
+//! # The three rules
+//!
+//! **A checksum is not optional.** [`Wanted`] cannot be built without one, so
+//! "the file did not publish a hash so we skipped verification" is not a
+//! sentence this codebase can say.
+//!
+//! **Nothing is written where it will be read until it is whole.** Downloads go
+//! to `<name>.part` and are renamed only after the hash matches, so an
+//! interrupted fetch leaves nothing that looks installed. 0.7's voice download
+//! wrote in place and a cancelled one left a truncated `.onnx` that passed its
+//! is-it-there check for ever after.
+//!
+//! **Already correct is not a download.** A file whose hash already matches is
+//! left alone and reported as such, which is what makes running setup twice
+//! free.
+
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
+
+/// How much is read from the network at a time.
+///
+/// Large enough that the syscall overhead disappears, small enough that a
+/// progress line moves on a slow connection.
+const CHUNK: usize = 64 * 1024;
+
+/// One file to fetch: where from, where to, and what it must hash to.
+///
+/// Built by [`Wanted::new`], which takes all three. There is no constructor
+/// that omits the checksum, which is the whole point of the type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Wanted {
+    url: String,
+    to: PathBuf,
+    sha256: String,
+}
+
+impl Wanted {
+    /// Describe a file to fetch.
+    ///
+    /// `sha256` is the lowercase hex digest. Case and surrounding space are
+    /// forgiven, because it is usually pasted from a release page.
+    #[must_use]
+    pub fn new<U: Into<String>>(url: U, to: PathBuf, sha256: &str) -> Self {
+        Self {
+            url: url.into(),
+            to,
+            sha256: sha256.trim().to_lowercase(),
+        }
+    }
+
+    /// Where it comes from.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Where it goes.
+    #[must_use]
+    pub fn to(&self) -> &Path {
+        &self.to
+    }
+
+    /// What it must hash to.
+    #[must_use]
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
+
+/// What happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetched {
+    /// It was already there and already correct.
+    AlreadyHad,
+    /// It was downloaded and verified.
+    Downloaded,
+}
+
+/// Why a download did not produce a usable file.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FetchFault {
+    /// The request failed, or the server said no.
+    #[error("cannot download {url}: {why}")]
+    Network {
+        /// What was asked for.
+        url: String,
+        /// What the client said.
+        why: String,
+    },
+    /// Something on this machine would not let the file be written.
+    #[error("{path} cannot be written: {why}")]
+    Storage {
+        /// Which file.
+        path: String,
+        /// What the filesystem said.
+        why: String,
+    },
+    /// The bytes arrived and are not the bytes that were asked for.
+    ///
+    /// A truncated download, a proxy serving an error page as the file, or a
+    /// mirror serving a different version. All three are indistinguishable
+    /// without this check and all three produce a file that fails much later
+    /// in a way nobody can trace back here.
+    #[error(
+        "{url} does not match its published checksum. Expected {wanted}, got {got}. \
+         Nothing has been installed."
+    )]
+    WrongFile {
+        /// What was asked for.
+        url: String,
+        /// The published digest.
+        wanted: String,
+        /// What actually arrived.
+        got: String,
+    },
+    /// The archive arrived and does not contain what it was supposed to.
+    #[error("{archive} does not contain {wanted}")]
+    NotInArchive {
+        /// Which archive.
+        archive: String,
+        /// What was being looked for.
+        wanted: String,
+    },
+}
+
+/// Fetch one file, verify it, and put it where it belongs.
+///
+/// # Errors
+///
+/// [`FetchFault`] naming the URL or the path. A file that fails verification
+/// is deleted rather than left as a `.part`, because a half-download somebody
+/// finds later is a bug report about the wrong thing.
+pub fn one(wanted: &Wanted) -> Result<Fetched, FetchFault> {
+    if let Ok(existing) = digest_of(wanted.to())
+        && existing == wanted.sha256
+    {
+        tracing::debug!(file = %wanted.to().display(), "already have it");
+        return Ok(Fetched::AlreadyHad);
+    }
+
+    if let Some(parent) = wanted.to().parent() {
+        fs::create_dir_all(parent).map_err(|why| FetchFault::Storage {
+            path: parent.display().to_string(),
+            why: why.to_string(),
+        })?;
+    }
+
+    // A partial file must never be mistaken for an installed one, so it does
+    // not have the installed one's name until it is whole and correct.
+    let partial = wanted.to().with_extension("part");
+    tracing::info!(url = wanted.url(), to = %wanted.to().display(), "downloading");
+
+    let got = stream_to(wanted.url(), &partial)?;
+    if got != wanted.sha256 {
+        let _ignored = fs::remove_file(&partial);
+        return Err(FetchFault::WrongFile {
+            url: wanted.url().to_owned(),
+            wanted: wanted.sha256().to_owned(),
+            got,
+        });
+    }
+
+    fs::rename(&partial, wanted.to()).map_err(|why| FetchFault::Storage {
+        path: wanted.to().display().to_string(),
+        why: why.to_string(),
+    })?;
+    tracing::info!(file = %wanted.to().display(), "installed");
+    Ok(Fetched::Downloaded)
+}
+
+/// Pull one named member out of a zip archive.
+///
+/// Used for the ONNX Runtime, which Microsoft publishes as a zip containing a
+/// directory tree of which we want exactly one file. The member is matched by
+/// its *file name*, not its full path, because the containing directory
+/// carries the version and changes every release.
+///
+/// # Errors
+///
+/// [`FetchFault`] when the archive cannot be read or does not hold the file.
+pub fn from_zip(archive: &Path, name: &str, to: &Path) -> Result<(), FetchFault> {
+    let file = fs::File::open(archive).map_err(|why| FetchFault::Storage {
+        path: archive.display().to_string(),
+        why: why.to_string(),
+    })?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|why| FetchFault::Storage {
+        path: archive.display().to_string(),
+        why: why.to_string(),
+    })?;
+
+    let found = (0..zip.len()).find(|at| {
+        zip.by_index(*at)
+            .ok()
+            .and_then(|member| {
+                member
+                    .enclosed_name()
+                    .and_then(|path| path.file_name().map(|n| n == name))
+            })
+            .unwrap_or(false)
+    });
+    let Some(at) = found else {
+        return Err(FetchFault::NotInArchive {
+            archive: archive.display().to_string(),
+            wanted: name.to_owned(),
+        });
+    };
+
+    let mut member = zip.by_index(at).map_err(|why| FetchFault::Storage {
+        path: archive.display().to_string(),
+        why: why.to_string(),
+    })?;
+
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|why| FetchFault::Storage {
+            path: parent.display().to_string(),
+            why: why.to_string(),
+        })?;
+    }
+    // Same rule as a download: whole, then named.
+    let partial = to.with_extension("part");
+    let mut out = fs::File::create(&partial).map_err(|why| FetchFault::Storage {
+        path: partial.display().to_string(),
+        why: why.to_string(),
+    })?;
+    std::io::copy(&mut member, &mut out).map_err(|why| FetchFault::Storage {
+        path: partial.display().to_string(),
+        why: why.to_string(),
+    })?;
+    drop(out);
+
+    fs::rename(&partial, to).map_err(|why| FetchFault::Storage {
+        path: to.display().to_string(),
+        why: why.to_string(),
+    })?;
+    tracing::info!(file = %to.display(), from = %archive.display(), "extracted");
+    Ok(())
+}
+
+/// Pull one named member out of a gzipped tar archive.
+///
+/// The Linux counterpart of [`from_zip`]. Matched by file name for the same
+/// reason: the containing directory carries the version.
+///
+/// # Errors
+///
+/// [`FetchFault`] when the archive cannot be read or does not hold the file.
+pub fn from_tgz(archive: &Path, name: &str, to: &Path) -> Result<(), FetchFault> {
+    let unreadable = |why: std::io::Error| FetchFault::Storage {
+        path: archive.display().to_string(),
+        why: why.to_string(),
+    };
+
+    let file = fs::File::open(archive).map_err(unreadable)?;
+    let mut tape = tar::Archive::new(flate2::read::GzDecoder::new(file));
+
+    for member in tape.entries().map_err(unreadable)? {
+        let mut member = member.map_err(unreadable)?;
+        let matches = member
+            .path()
+            .ok()
+            .and_then(|path| path.file_name().map(|found| found == name))
+            .unwrap_or(false);
+        if !matches {
+            continue;
+        }
+
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|why| FetchFault::Storage {
+                path: parent.display().to_string(),
+                why: why.to_string(),
+            })?;
+        }
+        let partial = to.with_extension("part");
+        let mut out = fs::File::create(&partial).map_err(|why| FetchFault::Storage {
+            path: partial.display().to_string(),
+            why: why.to_string(),
+        })?;
+        std::io::copy(&mut member, &mut out).map_err(|why| FetchFault::Storage {
+            path: partial.display().to_string(),
+            why: why.to_string(),
+        })?;
+        drop(out);
+        fs::rename(&partial, to).map_err(|why| FetchFault::Storage {
+            path: to.display().to_string(),
+            why: why.to_string(),
+        })?;
+        tracing::info!(file = %to.display(), from = %archive.display(), "extracted");
+        return Ok(());
+    }
+
+    Err(FetchFault::NotInArchive {
+        archive: archive.display().to_string(),
+        wanted: name.to_owned(),
+    })
+}
+
+/// Download to a path, returning what it hashed to.
+///
+/// Hashed as it is written rather than read back afterwards: the point is to
+/// know what arrived, and reading the file back would measure what the disk
+/// gave us instead.
+fn stream_to(url: &str, to: &Path) -> Result<String, FetchFault> {
+    let failed = |why: String| FetchFault::Network {
+        url: url.to_owned(),
+        why,
+    };
+
+    let response = ureq::get(url)
+        .call()
+        .map_err(|why| failed(why.to_string()))?;
+    let mut body = response.into_body().into_reader();
+
+    let mut out = fs::File::create(to).map_err(|why| FetchFault::Storage {
+        path: to.display().to_string(),
+        why: why.to_string(),
+    })?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0_u8; CHUNK];
+    let mut total = 0_u64;
+
+    loop {
+        let read = body
+            .read(&mut buffer)
+            .map_err(|why| failed(why.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        let chunk = buffer.get(..read).unwrap_or(&[]);
+        hash.update(chunk);
+        out.write_all(chunk).map_err(|why| FetchFault::Storage {
+            path: to.display().to_string(),
+            why: why.to_string(),
+        })?;
+        total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+    }
+    out.flush().map_err(|why| FetchFault::Storage {
+        path: to.display().to_string(),
+        why: why.to_string(),
+    })?;
+
+    tracing::debug!(bytes = total, url, "downloaded");
+    Ok(hex(&hash.finalize()))
+}
+
+/// The SHA-256 of a file that is already there, if it is.
+fn digest_of(path: &Path) -> Result<String, std::io::Error> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0_u8; CHUNK];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(buffer.get(..read).unwrap_or(&[]));
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+/// Lowercase hex, which is how every release page writes a digest.
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        // `write!` to a String cannot fail; the result is discarded rather
+        // than unwrapped so no panic path exists at all.
+        let _ignored = std::fmt::Write::write_fmt(&mut out, format_args!("{byte:02x}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("voice2tts-tests").join("fetch");
+        fs::create_dir_all(&dir).expect("a temporary directory");
+        let path = dir.join(name);
+        let _ignored = fs::remove_file(&path);
+        path
+    }
+
+    /// The digest of an empty file, which is a constant everybody recognises.
+    const EMPTY: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    #[test]
+    fn a_file_that_is_already_right_is_not_downloaded_again() {
+        let path = scratch("already-had");
+        fs::write(&path, b"").expect("writable");
+
+        let wanted = Wanted::new("https://example.invalid/never-called", path, EMPTY);
+        // The URL is unreachable on purpose: if this tried to download, the
+        // test would fail rather than pass slowly.
+        assert_eq!(
+            one(&wanted).expect("no download needed"),
+            Fetched::AlreadyHad
+        );
+    }
+
+    /// A checksum is not optional, and it is not a `String` the caller may
+    /// forget. This is the type-level version of `updater.py:331`, which ran an
+    /// installer whose `.sha256` was absent.
+    #[test]
+    fn a_wanted_file_always_carries_its_checksum() {
+        let wanted = Wanted::new("https://example.invalid/x", scratch("x"), "  ABCDEF  ");
+        assert_eq!(wanted.sha256(), "abcdef", "trimmed and lowercased");
+    }
+
+    /// The message has to say that nothing was installed. A checksum failure
+    /// that leaves somebody wondering whether the file is half-written is a
+    /// checksum failure that will be ignored.
+    #[test]
+    fn a_wrong_file_says_nothing_was_installed() {
+        let fault = FetchFault::WrongFile {
+            url: "https://example.invalid/voice.onnx".to_owned(),
+            wanted: EMPTY.to_owned(),
+            got: "0000".to_owned(),
+        };
+        let said = fault.to_string();
+        assert!(said.contains("Nothing has been installed"), "{said}");
+        assert!(said.contains("voice.onnx"), "{said}");
+    }
+
+    #[test]
+    fn hex_is_lowercase_and_padded() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
+    }
+
+    #[test]
+    fn the_digest_of_an_empty_file_is_the_one_everybody_knows() {
+        let path = scratch("empty");
+        fs::write(&path, b"").expect("writable");
+        assert_eq!(digest_of(&path).expect("readable"), EMPTY);
+    }
+}

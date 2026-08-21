@@ -12,11 +12,26 @@ authors.workspace = true
 name = "voice2tts"
 path = "src/main.rs"
 
+[features]
+default = []
+
+# Passed straight through. The binary is one build either way; this only
+# decides whether CTranslate2's CUDA device code is compiled into it.
+cuda = ["voice2tts-models/cuda"]
+
 [dependencies]
 voice2tts-core = { workspace = true }
 voice2tts-audio = { workspace = true }
 voice2tts-models = { workspace = true }
+
+thiserror = { workspace = true }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+clap = { workspace = true }
+directories = { workspace = true }
+toml = { workspace = true }
+serde = { workspace = true }
 
 [lints]
 workspace = true
