@@ -93,6 +93,16 @@ enum Command {
         /// Stop after this many seconds, instead of running until Ctrl+C.
         seconds: Option<u64>,
     },
+    /// List or fetch recognition models.
+    Models {
+        /// A key to fetch, instead of listing.
+        wanted: Option<String>,
+    },
+    /// List or install translation pairs.
+    Pairs {
+        /// A source and target to install, instead of listing.
+        wanted: Option<(String, String)>,
+    },
     /// List the microphones and output devices that are here.
     Devices,
     /// Fetch the pieces the binary cannot carry itself.
@@ -153,6 +163,21 @@ fn interface() -> clap::Command {
         .subcommand(transcribing())
         .subcommand(saying())
         .subcommand(running())
+        .subcommand(
+            clap::Command::new("pairs")
+                .about("List the translation pairs that are here, or install one")
+                .arg(Arg::new("source").value_name("SOURCE").requires("target"))
+                .arg(Arg::new("target").value_name("TARGET")),
+        )
+        .subcommand(
+            clap::Command::new("models")
+                .about("List the recognition models that are here, or fetch one")
+                .arg(
+                    Arg::new("key")
+                        .value_name("KEY")
+                        .help("A model to fetch, such as `small`"),
+                ),
+        )
         .subcommand(
             clap::Command::new("devices")
                 .about("List the microphones and output devices that are here"),
@@ -281,6 +306,17 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
             seconds: args.get_one::<u64>("for").copied(),
             say_first: args.get_one::<String>("say").cloned(),
         }),
+        Some(("models", args)) => Ok(Command::Models {
+            wanted: args.get_one::<String>("key").cloned(),
+        }),
+        Some(("pairs", args)) => Ok(Command::Pairs {
+            // `clap` enforces that a source without a target is refused, so
+            // the pair is either both or neither.
+            wanted: args
+                .get_one::<String>("source")
+                .cloned()
+                .zip(args.get_one::<String>("target").cloned()),
+        }),
         Some(("devices", _args)) => Ok(Command::Devices),
         Some(("setup", _args)) => Ok(Command::Setup),
         Some(("voices", _args)) => Ok(Command::Voices),
@@ -344,6 +380,8 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
             rate,
         } => commands::say(places, &text, &out, voice, rate),
         Command::Run { seconds, say_first } => commands::run(places, seconds, say_first),
+        Command::Models { wanted } => commands::models(places, wanted),
+        Command::Pairs { wanted } => commands::pairs(places, wanted),
         Command::Devices => commands::devices(places),
         Command::Setup => commands::setup(places),
         Command::Voices => commands::voices(places),

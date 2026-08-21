@@ -124,6 +124,12 @@ tar = "0.4"
 # Tiny, pure, and the alternative is losing a vowel.
 unicode-normalization = "0.1"
 
+# Whisper's mel spectrogram, which `ct2rs` computes privately. Pinned to the
+# versions `ct2rs` itself uses, or `ndarray` becomes two different types.
+mel_spec = "0.3"
+ndarray = "0.16"
+anyhow = "1"
+
 # ---------------------------------------------------------------------------
 # The binary's own.
 # ---------------------------------------------------------------------------

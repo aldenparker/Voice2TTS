@@ -22,7 +22,7 @@ use voice2tts_core::language::Language;
 use voice2tts_core::modes::WhisperTask;
 use voice2tts_core::pcm::SampleRate;
 use voice2tts_core::plan::{self, Plan, Speakable, Voice};
-use voice2tts_core::settings::Settings;
+use voice2tts_core::settings::{Settings, Translation};
 use voice2tts_core::substitutions::Substituter;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::runtime::{self, Onnx};
@@ -59,6 +59,9 @@ pub(crate) enum Fault {
     /// Audio could not be converted to the rate something needed.
     #[error(transparent)]
     Resample(#[from] voice2tts_audio::resample::ResampleFault),
+    /// A translation model would not load, or failed.
+    #[error(transparent)]
+    Translate(#[from] voice2tts_models::translate::TranslateFault),
     /// Voice detection would not load.
     #[error(transparent)]
     Vad(#[from] voice2tts_models::vad::VadFault),
@@ -138,6 +141,180 @@ pub(crate) fn voices(places: &Places) -> Result<(), Fault> {
             language,
             installed.config().rate()
         ));
+    }
+    Ok(())
+}
+
+/// `voice2tts models` — what recognition models are here, and what can be had.
+///
+/// With a key, fetches that one. Every file is checksummed against the copy
+/// that was downloaded and run, so a truncated download is refused rather than
+/// left to fail much later — see [`voice2tts_models::catalogue`].
+///
+/// # Errors
+///
+/// [`Fault`] when a download fails or arrives with the wrong checksum, or when
+/// the key is not one we offer.
+pub(crate) fn models(places: &Places, wanted: Option<String>) -> Result<(), Fault> {
+    use voice2tts_models::catalogue;
+
+    let settings = settings_of(places)?;
+
+    if let Some(key) = wanted {
+        let Some(offered) = catalogue::offered(&key) else {
+            let names: Vec<&str> = catalogue::OFFERED
+                .iter()
+                .map(catalogue::Offered::key)
+                .collect();
+            return Err(Fault::NoVoice {
+                what: format!(
+                    "{key:?} is not a model this build offers. Offered: {}",
+                    names.join(", ")
+                ),
+            });
+        };
+        report::line(&format!(
+            "Fetching {} — about {} MB...",
+            offered.key(),
+            offered.megabytes()
+        ));
+        let into = offered.fetch(&places.models())?;
+        report::line(&format!("{}", into.display()));
+        report::line(&format!(
+            "Put `model = \"{}\"` in {} to use it.",
+            offered.key(),
+            places.settings().display()
+        ));
+        return Ok(());
+    }
+
+    report::line("Installed:");
+    match std::fs::read_dir(places.models()) {
+        Ok(found) => {
+            let mut any = false;
+            for entry in found.filter_map(Result::ok) {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                // Proved by asking the plan what it makes of the name, which is
+                // the same answer the settings window gives. A directory that
+                // is not a model still shows, because a user who put it there
+                // needs to see that it is being seen.
+                let described = plan::Recogniser::from_name(&name);
+                let mark = if settings.model() == name { "*" } else { " " };
+                report::line(&format!(
+                    "{mark} {:<16} {:?}, {:?}",
+                    name,
+                    described.grade(),
+                    described.understands()
+                ));
+                any = true;
+            }
+            if !any {
+                report::line("  (none)");
+            }
+        }
+        Err(why) => report::line(&format!(
+            "  {} cannot be read: {why}",
+            places.models().display()
+        )),
+    }
+
+    report::line("");
+    report::line("Available:");
+    for offered in catalogue::OFFERED {
+        report::line(&format!(
+            "  {:<16} {:>5} MB   {:?}",
+            offered.key(),
+            offered.megabytes(),
+            offered.grade()
+        ));
+    }
+    report::line("");
+    report::line("`voice2tts models <key>` fetches one.");
+    Ok(())
+}
+
+/// `voice2tts pairs` — what translation models are here, and what can be had.
+///
+/// With `<source> <target>`, installs that pair. The published manifest carries
+/// a checksum for every archive, so a truncated download is refused rather than
+/// left half-extracted — which 0.7's `is_usable` would have called installed.
+///
+/// # Errors
+///
+/// [`Fault`] when the manifest cannot be fetched, or the download fails, or the
+/// pair is not one that is published.
+pub(crate) fn pairs(
+    places: &Places,
+    wanted: Option<(String, String)>,
+) -> Result<(), Fault> {
+    use voice2tts_models::translate;
+
+    if let Some((source, target)) = wanted {
+        let published = translate::published()?;
+        let Some(found) = published
+            .iter()
+            .find(|one| one.source == source && one.target == target)
+        else {
+            let names: Vec<String> = published
+                .iter()
+                .map(|one| format!("{}_{}", one.source, one.target))
+                .collect();
+            return Err(Fault::NoVoice {
+                what: format!(
+                    "{source}_{target} is not published. Available: {}",
+                    names.join(", ")
+                ),
+            });
+        };
+        report::line(&format!(
+            "Fetching {source}_{target} — about {} MB, from {} under {}...",
+            found.bytes / 1_000_000,
+            found.origin,
+            found.licence
+        ));
+        let into = translate::install(found, &places.translations())?;
+        report::line(&format!("{}", into.display()));
+        return Ok(());
+    }
+
+    report::line("Installed:");
+    let here = translate::installed(&places.translations());
+    if here.is_empty() {
+        report::line("  (none)");
+    }
+    for one in &here {
+        report::line(&format!(
+            "  {} — {} to {}",
+            one.hop(),
+            one.hop().source(),
+            one.hop().target()
+        ));
+    }
+
+    report::line("");
+    match translate::published() {
+        Ok(published) => {
+            report::line("Available:");
+            for one in &published {
+                let already = here.iter().any(|got| {
+                    got.hop().to_string() == format!("{}_{}", one.source, one.target)
+                });
+                report::line(&format!(
+                    "{} {}_{:<3} {:>4} MB   {}",
+                    if already { "*" } else { " " },
+                    one.source,
+                    one.target,
+                    one.bytes / 1_000_000,
+                    one.licence
+                ));
+            }
+            report::line("");
+            report::line("`voice2tts pairs <source> <target>` installs one.");
+        }
+        // Not being able to reach the manifest is not a failure of the
+        // command: what is installed is still worth showing, and somebody
+        // offline needs to see it rather than an error about a network.
+        Err(why) => report::line(&format!("Available: cannot be listed ({why})")),
     }
     Ok(())
 }
@@ -239,7 +416,6 @@ pub(crate) fn run(
     seconds: Option<u64>,
     say_first: Option<String>,
 ) -> Result<(), Fault> {
-    use voice2tts_core::language::Spoken;
     use voice2tts_engine::events::Source;
     use voice2tts_engine::link::Waited;
     use voice2tts_engine::session::Session;
@@ -274,6 +450,18 @@ pub(crate) fn run(
         announce(std::slice::from_ref(&one));
     }
 
+    // Loaded from the route the plan chose, so the chain and the plan cannot
+    // disagree about what is going to happen. `None` when nothing is being
+    // translated, or when the recogniser is doing it.
+    let chain = match plan.route() {
+        Some(route) => Some(voice2tts_models::translate::Chain::load(
+            route,
+            &places.translations(),
+            device,
+        )?),
+        None => None,
+    };
+
     let (source_rules, source_advice) = Substituter::compile(settings.source_rules());
     let (target_rules, target_advice) = Substituter::compile(settings.target_rules());
     announce(&source_advice);
@@ -296,7 +484,12 @@ pub(crate) fn run(
                 .beam(settings.beam())
                 .build(),
         )
-        .composing(Composing::new(source_rules, target_rules))
+        .composing(Composing::new(
+            source_rules,
+            target_rules,
+            chain,
+            plan.spoken(),
+        ))
         .speaking(Speaking::new(
             voice.clone(),
             Chosen::from_setting(settings.speaker()),
@@ -311,11 +504,7 @@ pub(crate) fn run(
     // Typed text joins the graph where recognised speech does, so this proves
     // composing, synthesis and playback without somebody having to talk.
     if let Some(words) = say_first
-        && let Err(back) = running.say(
-            &words,
-            Spoken::new(settings.heard().language()),
-            Source::Typed,
-        )
+        && let Err(back) = running.say(&words, settings.heard(), Source::Typed)
     {
         report::problem(&format!("the engine was busy; {back:?} was not said"));
     }
@@ -501,10 +690,21 @@ fn build_plan(
         ));
     }
 
-    // No route yet: translation chains arrive in M4. `None` is the honest
-    // answer, and it makes the plan say "no model is installed for this pair"
-    // rather than quietly claiming a translation that will not happen.
-    plan::with_voice(settings, &recogniser, &library, None, override_voice)
+    // The route is worked out from what is actually installed, by `core`, from
+    // a list `models` supplied. That is the layering rule: 0.7's `route`
+    // imported the translation catalogue, which is why its tests needed models
+    // on disk.
+    let route = match settings.translation() {
+        Translation::Models { source, target } => plan::route(
+            &voice2tts_models::translate::hops(&places.translations()),
+            source,
+            target,
+            Language::English,
+        ),
+        Translation::Off | Translation::Recogniser { .. } => None,
+    };
+
+    plan::with_voice(settings, &recogniser, &library, route, override_voice)
 }
 
 /// The language the voice will have to pronounce, before the plan is built.

@@ -4466,10 +4466,13 @@ dependencies = [
 name = "voice2tts-models"
 version = "0.8.0"
 dependencies = [
+ "anyhow",
  "ct2rs",
  "espeak-rs",
  "flate2",
  "jpreprocess",
+ "mel_spec",
+ "ndarray 0.16.1",
  "ort",
  "serde",
  "serde_json",

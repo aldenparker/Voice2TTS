@@ -26,7 +26,7 @@
 use std::thread::JoinHandle;
 
 use voice2tts_core::endpoint::Utterance;
-use voice2tts_core::language::Spoken;
+use voice2tts_core::language::Heard;
 
 use crate::events::{Event, Source};
 use crate::link::{self, Inbox, Sender, Waited};
@@ -61,7 +61,12 @@ pub struct Session {
 pub struct Running {
     shared: Shared,
     /// The way in for text that was typed or pasted rather than spoken.
-    typed: Sender<ToSpeak>,
+    ///
+    /// It joins at the **composer**, not at the voice. That is the difference
+    /// between typed text being translated, corrected and spoken exactly like
+    /// speech, and it being a second path that quietly does none of those —
+    /// which is what 0.7's type-to-speak was, and why it drifted.
+    typed: Sender<Said>,
     /// What the stages have to say.
     events: Inbox<Event>,
     threads: Vec<(&'static str, JoinHandle<()>)>,
@@ -86,10 +91,10 @@ impl Session {
         let (utterances, heard_audio) = link::link::<Utterance>();
         let (said, heard_words) = link::link::<Said>();
         let (to_speak, ready) = link::link::<ToSpeak>();
-        // The typed-to-speak path joins the graph at the same place recognised
-        // speech does, so it goes through the same voice, the same rules and
-        // the same device rather than a second path that can drift.
-        let typed = to_speak.clone();
+        // The typed path joins where recognised speech does: at the composer,
+        // so it goes through the same rules, the same translation, the same
+        // voice and the same device.
+        let typed = said.clone();
 
         let mut threads = Vec::with_capacity(4);
 
@@ -159,6 +164,12 @@ impl Session {
 impl Running {
     /// Say something that was typed or pasted rather than spoken.
     ///
+    /// The language is [`Heard`] rather than [`voice2tts_core::language::Spoken`]
+    /// because this is text going IN: the composer will translate it if that is
+    /// how the app is set up, exactly as it would speech. Taking `Spoken` here
+    /// would be claiming the words are already in the output language, which is
+    /// the assumption that made typed text bypass translation entirely.
+    ///
     /// Never blocks. An interface that freezes while a sentence is being
     /// synthesised is an interface somebody force-quits.
     ///
@@ -167,8 +178,8 @@ impl Running {
     /// The text back, when the graph is busy. Handing it back rather than
     /// dropping it is what lets the interface say "busy" with the words still
     /// in the box.
-    pub fn say(&self, text: &str, language: Spoken, source: Source) -> Result<(), String> {
-        let wanted = stages::type_to_speak(text, language, source);
+    pub fn say(&self, text: &str, language: Heard, source: Source) -> Result<(), String> {
+        let wanted = Said::new(text.to_owned(), language, source);
         self.typed
             .offer(wanted)
             .map_err(|back| back.text().to_owned())

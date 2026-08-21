@@ -28,6 +28,40 @@ use voice2tts_core::pcm::{Pcm, SampleRate};
 use crate::devices::Present;
 use crate::samples;
 
+/// Whether a `cpal` error means the stream has stopped.
+///
+/// A glitch is not a dead device.
+///
+/// `cpal` reports a buffer over- or underrun through the same channel it
+/// reports a disconnection. They are not the same thing: a glitch means the
+/// operating system dropped a moment of audio while the machine was busy — a
+/// 484 MB model loading on another thread will do it — and the stream keeps
+/// running afterwards. A disconnection means the microphone is gone.
+///
+/// Treating the first as the second tears down and rebuilds a working stream
+/// every time the machine is under load, which is when it can least afford it.
+/// So a glitch is counted, and only the kinds that mean the device is actually
+/// gone stop the stream.
+///
+/// The **recoverable** kinds are the ones listed, not the fatal ones, and that
+/// is deliberate twice over. `cpal::ErrorKind` is `#[non_exhaustive]`, so a
+/// `match` would need a `_` arm and this workspace forbids one — and a kind
+/// added upstream that nobody here has thought about should stop the stream
+/// and be reported, rather than be silently ignored.
+pub(crate) const fn is_fatal(kind: cpal::ErrorKind) -> bool {
+    !matches!(
+        kind,
+        // The operating system dropped a moment of audio. The stream lives.
+        cpal::ErrorKind::Xrun
+            // Another application has it for a moment.
+            | cpal::ErrorKind::DeviceBusy
+            // The default device changed and the stream followed it.
+            | cpal::ErrorKind::DeviceChanged
+            // Real-time scheduling was refused. Audio still plays.
+            | cpal::ErrorKind::RealtimeDenied
+    )
+}
+
 /// How much audio the ring holds.
 ///
 /// Two seconds. Long enough that a garbage collection pause or a slow disk in
@@ -88,6 +122,7 @@ pub struct Capture {
     rate: SampleRate,
     from_device: rtrb::Consumer<f32>,
     dropped: Arc<AtomicU64>,
+    glitches: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
     fault: Arc<std::sync::Mutex<Option<String>>>,
     /// Held to keep the stream alive; `cpal` stops on drop.
@@ -137,11 +172,13 @@ impl Capture {
         let (mut into_ring, from_device) = rtrb::RingBuffer::<f32>::new(capacity);
 
         let dropped = Arc::new(AtomicU64::new(0));
+        let glitches = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let fault: Arc<std::sync::Mutex<Option<String>>> =
             Arc::new(std::sync::Mutex::new(None));
 
         let counting = Arc::clone(&dropped);
+        let noticed = Arc::clone(&glitches);
         let broke = Arc::clone(&failed);
         let why_it_broke = Arc::clone(&fault);
         let told = name.clone();
@@ -174,6 +211,10 @@ impl Capture {
                 move |why: cpal::Error| {
                     // Not the real-time path: `cpal` calls this from its own
                     // error thread. Still no logging, because it may not be.
+                    if !is_fatal(why.kind()) {
+                        noticed.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
                     if let Ok(mut held) = why_it_broke.lock() {
                         *held = Some(format!("{told}: {why}"));
                     }
@@ -202,6 +243,7 @@ impl Capture {
             rate,
             from_device,
             dropped,
+            glitches,
             failed,
             fault,
             _stream: stream,
@@ -218,6 +260,17 @@ impl Capture {
     #[must_use]
     pub const fn rate(&self) -> SampleRate {
         self.rate
+    }
+
+    /// How many times the operating system reported a glitch.
+    ///
+    /// Not a dead device: a moment of audio the system dropped while the
+    /// machine was busy. Worth showing, because a count that climbs is a
+    /// machine that cannot keep up — and worth NOT treating as a
+    /// disconnection, which would rebuild a working stream under load.
+    #[must_use]
+    pub fn glitches(&self) -> u64 {
+        self.glitches.load(Ordering::Relaxed)
     }
 
     /// How many samples have been lost to a slow reader, in total.

@@ -19,15 +19,16 @@
 //! when the directory is read-only rather than failing with a message about a
 //! file the user has never heard of.
 
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use ct2rs::{ComputeType as Ct2ComputeType, Config, Device, Whisper, WhisperOptions};
+use ct2rs::{ComputeType as Ct2ComputeType, Device};
 use voice2tts_core::language::Heard;
 use voice2tts_core::modes::{ComputeType, WhisperTask};
 use voice2tts_core::pcm::{Pcm, SampleRate};
 use voice2tts_core::units::BeamSize;
+
+use crate::whisper::Driver;
 
 /// Anything shorter than this cannot hold a word.
 ///
@@ -35,23 +36,6 @@ use voice2tts_core::units::BeamSize;
 /// tell from silence. The number is not the improvement; saying which one it
 /// was is.
 const TOO_SHORT: Duration = Duration::from_millis(100);
-
-/// What `faster-whisper` computes for itself and `CTranslate2` insists on
-/// reading. These are Whisper's own constants, not a tuning choice.
-const PREPROCESSOR_CONFIG: &str = r#"{
-  "chunk_length": 30,
-  "feature_extractor_type": "WhisperFeatureExtractor",
-  "feature_size": 80,
-  "hop_length": 160,
-  "n_fft": 400,
-  "n_samples": 480000,
-  "nb_max_frames": 3000,
-  "padding_side": "right",
-  "padding_value": 0.0,
-  "processor_class": "WhisperProcessor",
-  "return_attention_mask": false,
-  "sampling_rate": 16000
-}"#;
 
 /// What came back from the recogniser.
 ///
@@ -137,34 +121,32 @@ pub enum RecogniseFault {
     /// The model ran and failed.
     #[error("recognition failed: {0}")]
     Failed(String),
-    /// Whisper's own translate task, which this build cannot ask for yet.
+    /// An English-only model was asked to translate.
     ///
-    /// `ct2rs::Whisper::generate` builds its decoder prompt as
-    /// `[<|startoftranscript|>, <|xx|>, <|transcribe|>]` with the task token
-    /// **hard-coded**, so there is no argument that reaches it. Driving
-    /// `ct2rs::sys::Whisper` with our own prompt is the fix, and it means
-    /// owning the mel spectrogram as well — the same conclusion M0 reached
-    /// about Piper, for the same reason.
-    ///
-    /// This variant exists so that asking for it fails with a sentence rather
-    /// than quietly transcribing and reporting a translation, which is exactly
-    /// the class of failure this rewrite is for.
+    /// Not a shrug. The `.en` models have no task token in their vocabulary at
+    /// all, so transcribing instead would report a translation that did not
+    /// happen — which is the shape of failure this rewrite exists to remove.
     #[error(
-        "translating with the recogniser is not available in this build. \
-         Use the downloaded translation models instead."
+        "{model} only understands English, so it cannot translate. \n         Choose a multilingual model, or translate with the downloaded models."
     )]
-    CannotTranslateYet,
+    CannotTranslate {
+        /// Which model.
+        model: String,
+    },
 }
 
 /// A loaded Whisper model.
 ///
 /// Holding one means the weights parsed and the tokenizer loaded — not that a
 /// directory exists, which is what 0.7 checked.
+///
+/// A thin layer over [`crate::whisper::Driver`], which is where the prompt is
+/// built. The split is deliberate: this decides *whether* there were words,
+/// and the driver decides *what* to ask the model.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Recogniser {
-    whisper: Whisper,
-    name: String,
+    driver: Driver,
 }
 
 impl Recogniser {
@@ -172,60 +154,35 @@ impl Recogniser {
     ///
     /// # Errors
     ///
-    /// [`RecogniseFault::CannotPrepare`] when the directory needs the
-    /// preprocessor file and will not take one, or
-    /// [`RecogniseFault::WillNotLoad`] when `CTranslate2` refuses it.
+    /// [`RecogniseFault::WillNotLoad`] when `CTranslate2` refuses the
+    /// directory.
     pub fn load(
         directory: &Path,
         device: Device,
         compute: ComputeType,
     ) -> Result<Self, RecogniseFault> {
-        ensure_preprocessor(directory)?;
-
-        // A foreign struct literal, which our own tenet forbids for our types.
-        // `ct2rs::Config` has public fields and no constructor; the update
-        // syntax at least means a field added upstream does not silently
-        // become whatever we happened to write here.
-        let config = Config {
-            device,
-            compute_type: to_ct2(compute),
-            ..Config::default()
-        };
-
-        let whisper =
-            Whisper::new(directory, config).map_err(|why| RecogniseFault::WillNotLoad {
-                path: directory.display().to_string(),
-                why: why.to_string(),
-            })?;
-
-        let name = directory.file_name().map_or_else(
-            || directory.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        tracing::info!(model = %name, ?device, "recognition model loaded");
-        Ok(Self { whisper, name })
+        Ok(Self {
+            driver: Driver::load(directory, device, compute)?,
+        })
     }
 
     /// The directory name, which is what [`voice2tts_core::plan::Recogniser`]
     /// reads to work out what this model can be asked to do.
     #[must_use]
     pub fn name(&self) -> &str {
-        &self.name
+        self.driver.name()
     }
 
     /// Whether this model can hear anything but English.
     #[must_use]
     pub fn is_multilingual(&self) -> bool {
-        self.whisper.is_multilingual()
+        self.driver.is_multilingual()
     }
 
     /// The rate this model needs, which is 16 kHz for every Whisper there is.
     #[must_use]
     pub fn rate(&self) -> SampleRate {
-        u32::try_from(self.whisper.sampling_rate())
-            .ok()
-            .and_then(|hz| SampleRate::try_new(hz).ok())
-            .unwrap_or_else(SampleRate::recognition)
+        SampleRate::recognition()
     }
 
     /// Recognise one utterance.
@@ -257,28 +214,17 @@ impl Recogniser {
             return Ok(Transcript::TooShort(held));
         }
 
-        match task {
-            WhisperTask::Transcribe => {}
-            WhisperTask::Translate => return Err(RecogniseFault::CannotTranslateYet),
+        // Asking an English-only model to translate is a request it cannot
+        // honour: it has no task token at all. Refused here rather than
+        // silently transcribing, which would report a translation that did not
+        // happen -- the exact failure this rewrite exists to remove.
+        if matches!(task, WhisperTask::Translate) && !self.driver.is_multilingual() {
+            return Err(RecogniseFault::CannotTranslate {
+                model: self.driver.name().to_owned(),
+            });
         }
 
-        let options = WhisperOptions {
-            beam_size: usize::from(beam.into_inner()),
-            suppress_blank: true,
-            ..WhisperOptions::default()
-        };
-
-        // The language given to Whisper is the SOURCE — what is being spoken,
-        // not what should come out. `Heard` rather than a `&str` is the type
-        // saying so, and the reason a `Spoken` cannot be passed here by
-        // accident.
-        let source = language.language().code();
-        let segments = self
-            .whisper
-            .generate(audio.samples(), Some(source), false, &options)
-            .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
-
-        let text = segments.join(" ").trim().to_owned();
+        let text = self.driver.run(audio.samples(), language, task, beam)?;
         if text.is_empty() {
             tracing::debug!(seconds = held.as_secs_f32(), "real audio, no words");
             return Ok(Transcript::Silence);
@@ -287,33 +233,11 @@ impl Recogniser {
     }
 }
 
-/// Make sure `preprocessor_config.json` is there, writing it if it is not.
-///
-/// A load, not a query, so writing is legitimate — but it writes only the file
-/// `CTranslate2` demands and only when it is absent, and a read-only directory
-/// produces an error naming the fix rather than a message about a file the user
-/// has never heard of.
-fn ensure_preprocessor(directory: &Path) -> Result<(), RecogniseFault> {
-    let file = directory.join("preprocessor_config.json");
-    if file.is_file() {
-        return Ok(());
-    }
-    fs::write(&file, PREPROCESSOR_CONFIG).map_err(|why| RecogniseFault::CannotPrepare {
-        path: directory.display().to_string(),
-        why: why.to_string(),
-    })?;
-    tracing::info!(
-        model = %directory.display(),
-        "wrote the preprocessor config CTranslate2 needs and this model does not ship"
-    );
-    Ok(())
-}
-
 /// Our quantisation choice, in `CTranslate2`'s spelling.
 ///
 /// `Auto` is theirs too: float16 on CUDA, int8 on CPU. Naming it rather than
 /// choosing for them means a future `CTranslate2` that picks better does so.
-const fn to_ct2(compute: ComputeType) -> Ct2ComputeType {
+pub(crate) const fn to_ct2(compute: ComputeType) -> Ct2ComputeType {
     match compute {
         ComputeType::Auto => Ct2ComputeType::DEFAULT,
         ComputeType::Int8 => Ct2ComputeType::INT8,
@@ -368,15 +292,16 @@ mod tests {
         assert!(said.contains("16000") && said.contains("48000"), "{said}");
     }
 
-    /// The message has to name what to do. "`preprocessor_config.json` missing"
-    /// on its own means nothing to somebody who downloaded a model.
+    /// An English-only model has no translate token in its vocabulary at all.
+    /// Asking anyway and transcribing instead would report a translation that
+    /// did not happen, which is the shape of failure this rewrite removes.
     #[test]
-    fn a_read_only_model_directory_says_what_to_do_about_it() {
-        let fault = RecogniseFault::CannotPrepare {
-            path: "C:/Program Files/Voice2TTS/models/small".to_owned(),
-            why: "access is denied".to_owned(),
+    fn an_english_only_model_refuses_to_translate_rather_than_pretending() {
+        let fault = RecogniseFault::CannotTranslate {
+            model: "base.en".to_owned(),
         };
         let said = fault.to_string();
-        assert!(said.contains("Re-download"), "{said}");
+        assert!(said.contains("base.en"), "{said}");
+        assert!(said.contains("multilingual"), "{said}");
     }
 }

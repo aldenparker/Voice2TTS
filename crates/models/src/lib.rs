@@ -39,10 +39,13 @@
     )
 )]
 
+pub mod catalogue;
 pub mod fetch;
 pub mod phonemes;
 pub mod recognise;
 pub mod runtime;
 pub mod synth;
+pub mod translate;
 pub mod vad;
 pub mod voices;
+pub mod whisper;

@@ -193,6 +193,12 @@ impl Sink {
                     }
                 },
                 move |why: cpal::Error| {
+                    // A glitch is not a dead device. See
+                    // `crate::capture::is_fatal` for why the two must not be
+                    // treated alike.
+                    if !crate::capture::is_fatal(why.kind()) {
+                        return;
+                    }
                     if let Ok(mut held) = why_it_broke.lock() {
                         *held = Some(format!("{told}: {why}"));
                     }

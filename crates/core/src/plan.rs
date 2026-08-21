@@ -372,6 +372,49 @@ impl fmt::Display for Route {
     }
 }
 
+/// Work out how to get from one language to another with what is installed.
+///
+/// `installed` is every pair that is present — which `core` cannot look up, so
+/// it arrives as an argument. That is the layering rule again: 0.7's `route`
+/// imported the translation catalogue, which is why the tests that used it
+/// needed models on disk.
+///
+/// A direct model always wins. Pivoting costs a second forward pass and
+/// compounds the first one's errors, so it is a fallback rather than a design.
+///
+/// Returns `None` when it cannot be done at all — which is a real answer the
+/// plan turns into "your own words will be spoken untranslated", rather than a
+/// silence somebody has to notice for themselves.
+#[must_use]
+pub fn route(
+    installed: &[Hop],
+    source: Language,
+    target: Language,
+    pivot: Language,
+) -> Option<Route> {
+    if source == target {
+        return None;
+    }
+    let has = |from: Language, to: Language| {
+        installed
+            .iter()
+            .any(|hop| hop.source() == from && hop.target() == to)
+    };
+
+    if has(source, target) {
+        return Some(Route::direct(source, target));
+    }
+    // A pivot through one of the two ends is not a pivot, it is the direct
+    // model that was already checked for and is not there.
+    if pivot == source || pivot == target {
+        return None;
+    }
+    if has(source, pivot) && has(pivot, target) {
+        return Route::new(vec![Hop::new(source, pivot), Hop::new(pivot, target)]).ok();
+    }
+    None
+}
+
 /// The whole picture: what goes in, what comes out, and everything wrong.
 ///
 /// The settings window, the line written to the log at startup and the bug
@@ -1087,6 +1130,93 @@ mod tests {
         assert!(plan.is_serious());
     }
 
+    /// A direct model always wins. A pivot costs a second forward pass and
+    /// compounds the first one's errors, so it is a fallback rather than a
+    /// design.
+    #[test]
+    fn a_direct_model_beats_a_pivot() {
+        let installed = [
+            Hop::new(Language::German, Language::English),
+            Hop::new(Language::English, Language::French),
+            Hop::new(Language::German, Language::French),
+        ];
+        let found = route(
+            &installed,
+            Language::German,
+            Language::French,
+            Language::English,
+        )
+        .expect("a direct model is installed");
+        assert!(found.is_direct(), "it pivoted past a direct model: {found}");
+    }
+
+    #[test]
+    fn a_pivot_is_used_when_there_is_no_direct_model() {
+        let installed = [
+            Hop::new(Language::Japanese, Language::English),
+            Hop::new(Language::English, Language::German),
+        ];
+        let found = route(
+            &installed,
+            Language::Japanese,
+            Language::German,
+            Language::English,
+        )
+        .expect("two hops are installed");
+        assert!(!found.is_direct());
+        assert_eq!(found.source(), Language::Japanese);
+        assert_eq!(found.target(), Language::German);
+        assert_eq!(found.hops().len(), 2);
+    }
+
+    /// Nothing installed is a real answer, not a silence. The plan turns it
+    /// into "your own words will be spoken untranslated".
+    #[test]
+    fn no_route_is_none_rather_than_a_guess() {
+        let installed = [Hop::new(Language::English, Language::German)];
+        assert!(
+            route(
+                &installed,
+                Language::Japanese,
+                Language::Korean,
+                Language::English
+            )
+            .is_none()
+        );
+    }
+
+    /// Translating a language into itself is nothing to do, and a "route" of
+    /// zero hops is not a route.
+    #[test]
+    fn a_language_into_itself_needs_no_route() {
+        let installed = [Hop::new(Language::English, Language::English)];
+        assert!(
+            route(
+                &installed,
+                Language::English,
+                Language::English,
+                Language::English
+            )
+            .is_none()
+        );
+    }
+
+    /// Pivoting through one of the two ends is not a pivot — it is the direct
+    /// model that was already looked for and is not there.
+    #[test]
+    fn the_pivot_cannot_be_one_of_the_ends() {
+        let installed = [Hop::new(Language::German, Language::English)];
+        assert!(
+            route(
+                &installed,
+                Language::German,
+                Language::French,
+                Language::French
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn a_route_has_to_join_up() {
         let broken = Route::new(vec![
@@ -1161,19 +1291,34 @@ mod tests {
                                         target.code(),
                                     ));
                                     let library = vec![voice("the_voice", speaks)];
-                                    // Half the matrix runs with the pair
-                                    // installed and half without, which is the
-                                    // axis that flips the voice verdict.
-                                    let route = (source != target)
-                                        .then(|| Route::direct(source, target));
-                                    let plan = build(
-                                        &settings,
-                                        &Recogniser::from_name(model),
-                                        &library,
-                                        route,
-                                    );
-                                    assert_coherent(&plan, speaks);
-                                    checked = checked.saturating_add(1);
+                                    // Three ways the translation models can
+                                    // stand: a direct pair, a pivot through
+                                    // English, and nothing at all. The last is
+                                    // the one that flips the voice verdict, and
+                                    // it is the case 0.7 got backwards.
+                                    for installed in [
+                                        Vec::new(),
+                                        vec![Hop::new(source, target)],
+                                        vec![
+                                            Hop::new(source, Language::English),
+                                            Hop::new(Language::English, target),
+                                        ],
+                                    ] {
+                                        let found = route(
+                                            &installed,
+                                            source,
+                                            target,
+                                            Language::English,
+                                        );
+                                        let plan = build(
+                                            &settings,
+                                            &Recogniser::from_name(model),
+                                            &library,
+                                            found,
+                                        );
+                                        assert_coherent(&plan, speaks);
+                                        checked = checked.saturating_add(1);
+                                    }
                                 }
                             }
                         }
@@ -1181,7 +1326,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 2_430, "the matrix has to actually run");
+        assert_eq!(checked, 7_290, "the matrix has to actually run");
     }
 
     /// What "coherent" means, in one place.
