@@ -108,7 +108,10 @@ enum Command {
     /// Show what the app would do with the current settings.
     Plan,
     /// Open the window. What a double click does.
-    Window,
+    Window {
+        /// Go straight to the notification area, listening.
+        hidden: voice2tts_ui::Hidden,
+    },
 }
 
 /// Why the command line could not be turned into a [`Command`].
@@ -146,6 +149,16 @@ fn interface() -> clap::Command {
              a directory beside the binary.",
         );
 
+    let hidden = Arg::new("hidden")
+        .long("hidden")
+        .global(true)
+        .action(ArgAction::SetTrue)
+        .help("Start listening in the notification area, with no window")
+        .long_help(
+            "What the autostart entry passes. The tray icon is there either \
+             way, so there is always a way back to the window.",
+        );
+
     let verbose = Arg::new("verbose")
         .long("verbose")
         .short('v')
@@ -162,6 +175,7 @@ fn interface() -> clap::Command {
         .arg_required_else_help(false)
         .subcommand_required(false)
         .arg(where_to_live)
+        .arg(hidden)
         .arg(verbose)
         .subcommand(transcribing())
         .subcommand(saying())
@@ -328,7 +342,9 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
         Some(("setup", _args)) => Ok(Command::Setup),
         Some(("voices", _args)) => Ok(Command::Voices),
         Some(("plan", _args)) => Ok(Command::Plan),
-        Some(("window", _args)) => Ok(Command::Window),
+        Some(("window", args)) => Ok(Command::Window {
+            hidden: hiding(args.get_flag("hidden")),
+        }),
         // `subcommand_required` means `clap` has already refused everything
         // else, so this arm is what a new subcommand added above and not wired
         // in here would reach.
@@ -336,7 +352,21 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
             what: Box::leak(format!("a handler for `{other}`").into_boxed_str()),
         }),
         // Nothing asked for is the window. See `interface`.
-        None => Ok(Command::Window),
+        None => Ok(Command::Window {
+            hidden: hiding(matches.get_flag("hidden")),
+        }),
+    }
+}
+
+/// The flag, as the thing it means.
+///
+/// One place, so `true` never travels far enough to be read the wrong way
+/// round. See [`voice2tts_ui::Hidden`].
+const fn hiding(asked: bool) -> voice2tts_ui::Hidden {
+    if asked {
+        voice2tts_ui::Hidden::Yes
+    } else {
+        voice2tts_ui::Hidden::No
     }
 }
 
@@ -393,7 +423,7 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
         Command::Setup => commands::setup(places),
         Command::Voices => commands::voices(places),
         Command::Plan => commands::show_plan(places),
-        Command::Window => commands::window(places),
+        Command::Window { hidden } => commands::window(places, hidden),
     }
 }
 
@@ -459,7 +489,7 @@ mod tests {
         let matches = interface()
             .try_get_matches_from(["voice2tts"])
             .expect("no subcommand is allowed");
-        assert!(matches!(understand(&matches), Ok(Command::Window)));
+        assert!(matches!(understand(&matches), Ok(Command::Window { .. })));
     }
 
     /// And it can still be asked for by name, so a shortcut or a desktop entry
@@ -469,7 +499,33 @@ mod tests {
         let matches = interface()
             .try_get_matches_from(["voice2tts", "window"])
             .expect("window is a subcommand");
-        assert!(matches!(understand(&matches), Ok(Command::Window)));
+        assert!(matches!(understand(&matches), Ok(Command::Window { .. })));
+    }
+
+    /// `--hidden` is what the autostart entry passes, and reading it the wrong
+    /// way round would mean the app opened a window every time somebody logged
+    /// in.
+    #[test]
+    fn hidden_means_hidden() {
+        let matches = interface()
+            .try_get_matches_from(["voice2tts", "--hidden"])
+            .expect("a global flag");
+        assert!(matches!(
+            understand(&matches),
+            Ok(Command::Window {
+                hidden: voice2tts_ui::Hidden::Yes
+            })
+        ));
+
+        let shown = interface()
+            .try_get_matches_from(["voice2tts"])
+            .expect("no flag");
+        assert!(matches!(
+            understand(&shown),
+            Ok(Command::Window {
+                hidden: voice2tts_ui::Hidden::No
+            })
+        ));
     }
 
     use std::path::Path;

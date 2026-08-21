@@ -44,6 +44,19 @@ use crate::form::{self, Found};
 use crate::keys::{Keys, Pressed};
 use crate::{Fact, Line, MainWindow, Spoken, Tray};
 
+/// Whether the window is shown at startup.
+///
+/// An enum rather than a bool, because `run(places, true)` at a call site says
+/// nothing at all about which way round it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hidden {
+    /// Show the window. What a person double-clicking expects.
+    No,
+    /// Straight to the notification area, listening. What `--hidden` and the
+    /// autostart entry ask for.
+    Yes,
+}
+
 /// How often the window catches up with the engine.
 ///
 /// Ten times a second. Fast enough that the status light tracks speech, slow
@@ -71,6 +84,26 @@ pub enum UiFault {
     /// Slint could not create a window or run its loop.
     #[error("the window could not be opened: {0}")]
     Window(String),
+    /// Another copy is already running.
+    ///
+    /// Its own case rather than a message, because it is not a failure: it is
+    /// something people do by accident all day, and the caller wants to say
+    /// where the first copy is rather than print an error.
+    #[error("{}", crate::startup::already_running())]
+    AlreadyRunning,
+}
+
+impl UiFault {
+    /// Whether this is the ordinary "you started it twice" case.
+    ///
+    /// A method rather than a `matches!` at the call site: `UiFault` is
+    /// `#[non_exhaustive]`, so a caller outside this crate cannot match on it
+    /// exhaustively, and this workspace forbids the wildcard arm that would
+    /// otherwise be needed.
+    #[must_use]
+    pub const fn is_already_running(&self) -> bool {
+        matches!(*self, Self::AlreadyRunning)
+    }
 }
 
 /// Everything the interface holds.
@@ -377,6 +410,15 @@ impl Shell {
             return;
         }
 
+        // Autostart is not in the settings file: it lives in the registry or in
+        // `~/.config/autostart`, and the file would only be a second copy of an
+        // answer the system already has. Applied here, on Save, like the rest.
+        let wanted = window.get_start_with_desktop();
+        if wanted != crate::startup::starts_with_desktop() {
+            self.advice
+                .extend(crate::startup::start_with_desktop(wanted));
+        }
+
         self.saved = self.editing.clone();
         self.trouble.clear();
         self.replan();
@@ -671,10 +713,21 @@ fn written(settings: &RawSettings) -> String {
 ///
 /// [`UiFault`] when the settings cannot be read, the runtime will not load, or
 /// the platform will not give us a window.
-pub fn run(places: Places) -> Result<(), UiFault> {
+pub fn run(places: Places, hidden: Hidden) -> Result<(), UiFault> {
+    // Claimed before anything is opened. Two copies would fight over the
+    // global keys, the microphone and the cable, and none of that fails
+    // loudly. See `crate::startup`.
+    let Some(_only) = crate::startup::OnlyOne::claim() else {
+        return Err(UiFault::AlreadyRunning);
+    };
+
     let shell = Rc::new(RefCell::new(Shell::open(places)?));
     let window = MainWindow::new().map_err(|why| UiFault::Window(why.to_string()))?;
     let tray = Tray::new().map_err(|why| UiFault::Window(why.to_string()))?;
+
+    // Asked of the system rather than of the settings file, so a user who
+    // removed the entry by hand sees it unticked. See `crate::startup`.
+    window.set_start_with_desktop(crate::startup::starts_with_desktop());
 
     {
         let mut held = shell.borrow_mut();
@@ -688,9 +741,19 @@ pub fn run(places: Places) -> Result<(), UiFault> {
     // dropped early stops; one leaked outlives what it updates.
     let _ticking = ticking(&shell, &window, &tray);
 
-    window
-        .show()
-        .map_err(|why| UiFault::Window(why.to_string()))?;
+    // Started at login means started listening, not a window in front of
+    // whatever somebody opened their machine to do. The tray icon exists
+    // either way, so there is always a way back to it.
+    match hidden {
+        Hidden::No => window
+            .show()
+            .map_err(|why| UiFault::Window(why.to_string()))?,
+        Hidden::Yes => {
+            let mut held = shell.borrow_mut();
+            held.start();
+            held.render(&window);
+        }
+    }
     slint::run_event_loop_until_quit().map_err(|why| UiFault::Window(why.to_string()))?;
     shell.borrow_mut().stop();
     Ok(())
