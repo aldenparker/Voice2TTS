@@ -38,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 pub mod advice;
+pub mod endpoint;
 pub mod language;
 pub mod modes;
 pub mod pcm;

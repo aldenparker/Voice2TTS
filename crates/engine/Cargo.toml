@@ -1,0 +1,26 @@
+[package]
+name = "voice2tts-engine"
+description = "The stage graph: what runs on which thread, and what flows between them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+cuda = ["voice2tts-models/cuda"]
+
+[dependencies]
+voice2tts-core = { workspace = true }
+voice2tts-audio = { workspace = true }
+voice2tts-models = { workspace = true }
+bon = { workspace = true }
+ct2rs = { workspace = true }
+
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

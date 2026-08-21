@@ -76,25 +76,13 @@ pub fn to(audio: &Pcm, wanted: SampleRate) -> Result<Pcm, ResampleFault> {
     }
 
     let ratio = f64::from(wanted.into_inner()) / f64::from(from.into_inner());
-    let quality = SincInterpolationParameters {
-        // 256 taps and a Blackman-Harris window: the settings rubato's own
-        // documentation gives for "high quality", and speech at these ratios
-        // is nowhere near demanding enough to need more.
-        sinc_len: 256,
-        f_cutoff: Some(0.95),
-        interpolation: SincInterpolationType::Linear,
-        oversampling_factor: 256,
-        window: WindowFunction::BlackmanHarris2,
-    };
-
     let mut resampler =
-        Async::<f32>::new_sinc(ratio, 1.0, &quality, CHUNK, 1, FixedAsync::Input).map_err(
-            |why| ResampleFault::Impossible {
+        Async::<f32>::new_sinc(ratio, 1.0, &quality(), CHUNK, 1, FixedAsync::Input)
+            .map_err(|why| ResampleFault::Impossible {
                 from: from.into_inner(),
                 to: wanted.into_inner(),
                 why: why.to_string(),
-            },
-        )?;
+            })?;
 
     let frames = audio.samples().len();
     let input =
@@ -122,6 +110,137 @@ pub fn to(audio: &Pcm, wanted: SampleRate) -> Result<Pcm, ResampleFault> {
         "resampled"
     );
     Ok(converted)
+}
+
+/// A resampler that keeps its state between blocks.
+///
+/// # Why [`to`] is not enough
+///
+/// [`to`] builds a resampler, converts a whole clip, and throws it away. For a
+/// file that is right. For a *stream* it is wrong twice over, and the second
+/// way is the one that hurts:
+///
+/// - **It is slow.** A 256-tap sinc resampler with 256× oversampling computes a
+///   sixty-five-thousand-entry table when it is constructed. Doing that on
+///   every 16 ms block of captured audio is enough work to stall the capture
+///   thread — which it did, and the microphone reported "a buffer underrun or
+///   overrun occurred", which is a message about the symptom.
+/// - **It is discontinuous.** The filter's memory of the samples before this
+///   block is what makes the block boundary inaudible. Discarded, every
+///   boundary is a small click, sixty times a second.
+///
+/// So a stream builds one resampler and feeds it. Audio it cannot yet convert —
+/// the resampler works in fixed chunks — is held until there is enough.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Stream {
+    from: SampleRate,
+    to: SampleRate,
+    /// `None` when the rates match and there is nothing to do.
+    resampler: Option<Async<f32>>,
+    /// Input that has arrived and does not yet fill a chunk.
+    waiting: Vec<f32>,
+}
+
+impl Stream {
+    /// A resampler for this pair of rates, built once.
+    ///
+    /// # Errors
+    ///
+    /// [`ResampleFault::Impossible`] when the ratio is one `rubato` will not
+    /// take.
+    pub fn new(from: SampleRate, to: SampleRate) -> Result<Self, ResampleFault> {
+        if from == to {
+            return Ok(Self {
+                from,
+                to,
+                resampler: None,
+                waiting: Vec::new(),
+            });
+        }
+        let ratio = f64::from(to.into_inner()) / f64::from(from.into_inner());
+        let resampler =
+            Async::<f32>::new_sinc(ratio, 1.0, &quality(), CHUNK, 1, FixedAsync::Input)
+                .map_err(|why| ResampleFault::Impossible {
+                    from: from.into_inner(),
+                    to: to.into_inner(),
+                    why: why.to_string(),
+                })?;
+        Ok(Self {
+            from,
+            to,
+            resampler: Some(resampler),
+            waiting: Vec::with_capacity(CHUNK * 2),
+        })
+    }
+
+    /// What goes in.
+    #[must_use]
+    pub const fn from(&self) -> SampleRate {
+        self.from
+    }
+
+    /// What comes out.
+    #[must_use]
+    pub const fn to(&self) -> SampleRate {
+        self.to
+    }
+
+    /// Convert what has arrived, holding back anything that does not yet fill a
+    /// chunk.
+    ///
+    /// The output is whatever was ready. An empty result is the ordinary case
+    /// when less than a chunk has arrived, and not a problem.
+    ///
+    /// # Errors
+    ///
+    /// [`ResampleFault::Failed`] when the conversion itself fails.
+    pub fn feed(&mut self, arrived: &[f32]) -> Result<Vec<f32>, ResampleFault> {
+        let Some(resampler) = self.resampler.as_mut() else {
+            return Ok(arrived.to_vec());
+        };
+        self.waiting.extend_from_slice(arrived);
+
+        let failed = |why: rubato::ResampleError| ResampleFault::Failed {
+            from: self.from.into_inner(),
+            to: self.to.into_inner(),
+            why: why.to_string(),
+        };
+
+        let mut converted = Vec::new();
+        loop {
+            let wanted = resampler.input_frames_next();
+            if self.waiting.len() < wanted {
+                break;
+            }
+            let chunk: Vec<f32> = self.waiting.drain(..wanted).collect();
+            let input =
+                audioadapter_buffers::direct::InterleavedSlice::new(&chunk, 1, wanted)
+                    .map_err(|why| ResampleFault::Failed {
+                        from: self.from.into_inner(),
+                        to: self.to.into_inner(),
+                        why: why.to_string(),
+                    })?;
+            let out = resampler.process(&input, None).map_err(failed)?;
+            converted.extend_from_slice(&out.take_data());
+        }
+        Ok(converted)
+    }
+}
+
+/// The filter settings both the one-shot and the streaming resampler use.
+///
+/// 256 taps and a Blackman-Harris window: what `rubato`'s own documentation
+/// gives for "high quality". Speech at these ratios is nowhere near demanding
+/// enough to need more.
+const fn quality() -> SincInterpolationParameters {
+    SincInterpolationParameters {
+        sinc_len: 256,
+        f_cutoff: Some(0.95),
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 256,
+        window: WindowFunction::BlackmanHarris2,
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +314,52 @@ mod tests {
         let original = Pcm::new(vec![0.1, -0.2, 0.3], SampleRate::recognition());
         let same = to(&original, SampleRate::recognition()).expect("nothing to do");
         assert_eq!(same.samples(), original.samples());
+    }
+
+    /// A stream fed in small blocks produces the same length as the one-shot
+    /// conversion of the whole thing. If it did not, the difference would be
+    /// audio lost at every block boundary — sixty times a second.
+    #[test]
+    fn a_stream_in_small_blocks_matches_a_whole_clip() {
+        let source = rate(48_000);
+        let whole = tone(440.0, source);
+        let at_once = to(&whole, SampleRate::recognition()).expect("an ordinary ratio");
+
+        let mut stream =
+            Stream::new(source, SampleRate::recognition()).expect("an ordinary ratio");
+        let mut piecemeal = Vec::new();
+        // 768 samples is what a 16 ms capture block looks like at 48 kHz.
+        for block in whole.samples().chunks(768) {
+            piecemeal.extend_from_slice(&stream.feed(block).expect("nothing to fail"));
+        }
+
+        let difference = at_once.samples().len().abs_diff(piecemeal.len());
+        assert!(
+            difference < CHUNK,
+            "a whole clip gave {} samples and blocks gave {}",
+            at_once.samples().len(),
+            piecemeal.len()
+        );
+        assert!(
+            piecemeal.iter().copied().all(f32::is_finite),
+            "streaming produced a NaN"
+        );
+        let peak = piecemeal
+            .iter()
+            .copied()
+            .map(f32::abs)
+            .fold(0.0_f32, f32::max);
+        assert!(peak > 0.2, "the tone was lost: peak {peak}");
+    }
+
+    /// Matching rates are a pass-through with no resampler built at all — the
+    /// case that matters because it is the common one.
+    #[test]
+    fn a_stream_at_the_same_rate_hands_samples_straight_back() {
+        let mut stream = Stream::new(SampleRate::recognition(), SampleRate::recognition())
+            .expect("nothing to do");
+        let out = stream.feed(&[0.1, -0.2, 0.3]).expect("nothing to fail");
+        assert_eq!(out, vec![0.1, -0.2, 0.3]);
     }
 
     #[test]

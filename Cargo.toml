@@ -25,6 +25,7 @@ authors = ["Alden Parker"]
 voice2tts-core = { path = "crates/core" }
 voice2tts-audio = { path = "crates/audio" }
 voice2tts-models = { path = "crates/models" }
+voice2tts-engine = { path = "crates/engine" }
 
 # Shared third-party. Pinned here so two crates cannot disagree about a version
 # and silently get two copies of a type that looks like one type.
@@ -89,6 +90,15 @@ hound = "3"
 # Resampling. Devices open at 44.1 or 48 kHz; Whisper wants 16 kHz and every
 # Piper voice has its own rate.
 rubato = "5"
+
+# Devices, capture and playback. WASAPI on Windows, ALSA or PipeWire on Linux,
+# behind one interface.
+cpal = "0.18"
+
+# The capture callback runs on a thread the operating system will not wait
+# for: no allocation, no locks, no logging. A single-producer ring is the one
+# structure that fits.
+rtrb = "0.4"
 
 # ---------------------------------------------------------------------------
 # Fetching things. Voices, the ONNX Runtime shared library, translation pairs

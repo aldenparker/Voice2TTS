@@ -12,14 +12,18 @@
 //! between this and 0.7 is that here it says so first.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use voice2tts_audio::devices::Chosen;
 use voice2tts_audio::{resample, wav};
 use voice2tts_core::advice::Advice;
+use voice2tts_core::endpoint::Endpointing;
 use voice2tts_core::language::Language;
 use voice2tts_core::modes::WhisperTask;
 use voice2tts_core::pcm::SampleRate;
 use voice2tts_core::plan::{self, Plan, Speakable, Voice};
 use voice2tts_core::settings::Settings;
+use voice2tts_core::substitutions::Substituter;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::runtime::{self, Onnx};
 use voice2tts_models::synth::Synthesiser;
@@ -55,6 +59,9 @@ pub(crate) enum Fault {
     /// Audio could not be converted to the rate something needed.
     #[error(transparent)]
     Resample(#[from] voice2tts_audio::resample::ResampleFault),
+    /// Voice detection would not load.
+    #[error(transparent)]
+    Vad(#[from] voice2tts_models::vad::VadFault),
     /// Something could not be downloaded, or arrived wrong.
     #[error(transparent)]
     Fetch(#[from] voice2tts_models::fetch::FetchFault),
@@ -135,6 +142,48 @@ pub(crate) fn voices(places: &Places) -> Result<(), Fault> {
     Ok(())
 }
 
+/// `voice2tts devices` — what is here to listen to and speak into.
+///
+/// Names are printed exactly as the system reports them, because that is what
+/// the settings file has to contain. Device resolution is deliberately exact —
+/// see [`voice2tts_audio::devices`] for what 0.7's substring fallback cost — so
+/// a name that has been retyped from memory will not do.
+///
+/// # Errors
+///
+/// [`Fault`] when the settings cannot be read. A machine with no devices at all
+/// is reported rather than returned: that is a fact about the machine, not a
+/// failure of the command.
+pub(crate) fn devices(places: &Places) -> Result<(), Fault> {
+    use voice2tts_audio::devices::{Devices, Direction};
+
+    let settings = settings_of(places)?;
+    for (direction, chosen) in [
+        (Direction::Input, settings.microphone()),
+        (Direction::Output, settings.speaker()),
+    ] {
+        report::line(&format!("{direction}:"));
+        match Devices::list(direction) {
+            Ok(present) => {
+                for one in present.present() {
+                    let mark = if chosen == Some(one.name()) {
+                        "*"
+                    } else if chosen.is_none() && one.is_default() {
+                        "~"
+                    } else {
+                        " "
+                    };
+                    report::line(&format!("{mark} {}", one.name()));
+                }
+            }
+            Err(why) => report::line(&format!("  {why}")),
+        }
+    }
+    report::line("");
+    report::line("* is chosen in the settings; ~ is the system default.");
+    Ok(())
+}
+
 /// `voice2tts setup` — fetch the pieces the binary cannot carry itself.
 ///
 /// Only ONNX Runtime today. It is not in the binary because it *cannot* be:
@@ -155,8 +204,12 @@ pub(crate) fn setup(places: &Places) -> Result<(), Fault> {
 
     // Loaded rather than merely downloaded. "The file is there" is the claim
     // 0.7 made four times and it was wrong four times.
-    let _proved = Onnx::load(Some(places.root()))?;
+    let runtime = Onnx::load(Some(places.root()))?;
     report::line("ONNX Runtime loads.");
+
+    let listener = voice2tts_models::vad::fetch(places.root())?;
+    let _proved = voice2tts_models::vad::Silero::load(&listener, runtime)?;
+    report::line(&format!("Voice detection: {}", listener.display()));
     report::line("");
     report::line(&format!(
         "Put Piper voices in {} — a `<key>.onnx` and its `<key>.onnx.json`.",
@@ -166,6 +219,128 @@ pub(crate) fn setup(places: &Places) -> Result<(), Fault> {
         "Put converted Whisper models in {}, one directory each.",
         places.models().display()
     ));
+    Ok(())
+}
+
+/// `voice2tts run` — the whole thing, with no window.
+///
+/// Speak into the microphone; hear it come out of the chosen device. The four
+/// stages report on one channel, and this prints that channel — which is the
+/// same stream the settings window will render in M6, so the two cannot come to
+/// disagree about what happened.
+///
+/// # Errors
+///
+/// [`Fault`] when something needed to start is not there. Once it is running,
+/// a device going away is recovered from and reported rather than returned:
+/// see [`voice2tts_engine::stages`].
+pub(crate) fn run(
+    places: &Places,
+    seconds: Option<u64>,
+    say_first: Option<String>,
+) -> Result<(), Fault> {
+    use voice2tts_core::language::Spoken;
+    use voice2tts_engine::events::Source;
+    use voice2tts_engine::link::Waited;
+    use voice2tts_engine::session::Session;
+    use voice2tts_engine::stages::{Composing, Listening, Recognising, Speaking};
+
+    let settings = settings_of(places)?;
+    let runtime = Onnx::load(Some(places.root()))?;
+
+    // Everything is proved before a thread starts. A graph that comes up and
+    // then reports that it has no voice is a graph somebody has to stop again.
+    let (catalogue, advice) = Catalogue::scan(&places.voices());
+    announce(&advice);
+    let Some(key) = settings.voice() else {
+        return Err(Fault::NoVoice {
+            what: "No voice is chosen".to_owned(),
+        });
+    };
+    let Some(voice) = catalogue.find(key) else {
+        return Err(Fault::NoVoice {
+            what: format!("The voice {key:?} is not installed"),
+        });
+    };
+
+    let plan = build_plan(places, &settings, runtime, None);
+    for line in plan.describe() {
+        report::line(&line);
+    }
+    announce(plan.advice());
+
+    let (device, gpu_advice) = runtime::choose_device(settings.device(), cuda_is_usable());
+    if let Some(one) = gpu_advice {
+        announce(std::slice::from_ref(&one));
+    }
+
+    let (source_rules, source_advice) = Substituter::compile(settings.source_rules());
+    let (target_rules, target_advice) = Substituter::compile(settings.target_rules());
+    announce(&source_advice);
+    announce(&target_advice);
+
+    let session = Session::builder()
+        .listening(Listening::new(
+            Chosen::from_setting(settings.microphone()),
+            Endpointing::default(),
+            places.root().join("silero_vad.onnx"),
+            runtime,
+        ))
+        .recognising(
+            Recognising::builder()
+                .model(places.model(settings.model()))
+                .device(device)
+                .compute(settings.compute())
+                .language(settings.heard())
+                .task(task_for(&settings))
+                .beam(settings.beam())
+                .build(),
+        )
+        .composing(Composing::new(source_rules, target_rules))
+        .speaking(Speaking::new(
+            voice.clone(),
+            Chosen::from_setting(settings.speaker()),
+            settings.monitor_gain(),
+            runtime,
+        ))
+        .build();
+
+    let running = session.start();
+    report::line("Running. Speak into the microphone; press Ctrl+C to stop.");
+
+    // Typed text joins the graph where recognised speech does, so this proves
+    // composing, synthesis and playback without somebody having to talk.
+    if let Some(words) = say_first
+        && let Err(back) = running.say(
+            &words,
+            Spoken::new(settings.heard().language()),
+            Source::Typed,
+        )
+    {
+        report::problem(&format!("the engine was busy; {back:?} was not said"));
+    }
+
+    // A deadline rather than a signal handler, for now. Ctrl+C ends the process
+    // and `Running`'s `Drop` stops the stages either way; `--for` is what makes
+    // this testable without somebody sitting at a keyboard.
+    //
+    // Waited rather than blocking: a session with nothing to report would
+    // otherwise never notice that its time was up.
+    let until = seconds.map(Duration::from_secs);
+    let started = Instant::now();
+    loop {
+        match running.news_within(Duration::from_millis(200)) {
+            Waited::Got(news) => report::line(&news.to_string()),
+            Waited::Closed => break,
+            Waited::Nothing => {}
+        }
+        if let Some(deadline) = until
+            && started.elapsed() >= deadline
+        {
+            break;
+        }
+    }
+    running.stop();
     Ok(())
 }
 

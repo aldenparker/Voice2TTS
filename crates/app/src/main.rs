@@ -86,6 +86,15 @@ enum Command {
     },
     /// List the installed voices, and whether each one loads.
     Voices,
+    /// Run the whole thing with no window.
+    Run {
+        /// Say this once at startup, without waiting for speech.
+        say_first: Option<String>,
+        /// Stop after this many seconds, instead of running until Ctrl+C.
+        seconds: Option<u64>,
+    },
+    /// List the microphones and output devices that are here.
+    Devices,
     /// Fetch the pieces the binary cannot carry itself.
     Setup,
     /// Show what the app would do with the current settings.
@@ -141,55 +150,12 @@ fn interface() -> clap::Command {
         .subcommand_required(true)
         .arg(where_to_live)
         .arg(verbose)
+        .subcommand(transcribing())
+        .subcommand(saying())
+        .subcommand(running())
         .subcommand(
-            clap::Command::new("transcribe")
-                .about("Recognise speech in a WAV file and print the transcript")
-                .arg(
-                    Arg::new("file")
-                        .required(true)
-                        .value_name("FILE")
-                        .value_parser(value_parser!(PathBuf))
-                        .help("Any rate, any bit depth, mono or stereo"),
-                )
-                .arg(
-                    Arg::new("model")
-                        .long("model")
-                        .value_name("DIR")
-                        .value_parser(value_parser!(PathBuf))
-                        .help("A recognition model directory, instead of the one in the settings"),
-                ),
-        )
-        .subcommand(
-            clap::Command::new("say")
-                .about("Synthesise text through a voice and write it to a WAV file")
-                .arg(
-                    Arg::new("text")
-                        .required(true)
-                        .value_name("TEXT")
-                        .help("What to say"),
-                )
-                .arg(
-                    Arg::new("out")
-                        .long("out")
-                        .short('o')
-                        .required(true)
-                        .value_name("FILE")
-                        .value_parser(value_parser!(PathBuf))
-                        .help("Where to write it"),
-                )
-                .arg(
-                    Arg::new("voice")
-                        .long("voice")
-                        .value_name("KEY")
-                        .help("A voice key, instead of the one in the settings"),
-                )
-                .arg(
-                    Arg::new("rate")
-                        .long("rate")
-                        .value_name("HZ")
-                        .value_parser(value_parser!(u32))
-                        .help("Write at this sample rate instead of the voice's own"),
-                ),
+            clap::Command::new("devices")
+                .about("List the microphones and output devices that are here"),
         )
         .subcommand(
             clap::Command::new("setup")
@@ -202,6 +168,79 @@ fn interface() -> clap::Command {
         .subcommand(
             clap::Command::new("plan")
                 .about("Show what the app would do with the current settings"),
+        )
+}
+
+/// `voice2tts transcribe`.
+fn transcribing() -> clap::Command {
+    clap::Command::new("transcribe")
+        .about("Recognise speech in a WAV file and print the transcript")
+        .arg(
+            Arg::new("file")
+                .required(true)
+                .value_name("FILE")
+                .value_parser(value_parser!(PathBuf))
+                .help("Any rate, any bit depth, mono or stereo"),
+        )
+        .arg(
+            Arg::new("model")
+                .long("model")
+                .value_name("DIR")
+                .value_parser(value_parser!(PathBuf))
+                .help("A recognition model directory, instead of the one in the settings"),
+        )
+}
+
+/// `voice2tts say`.
+fn saying() -> clap::Command {
+    clap::Command::new("say")
+        .about("Synthesise text through a voice and write it to a WAV file")
+        .arg(
+            Arg::new("text")
+                .required(true)
+                .value_name("TEXT")
+                .help("What to say"),
+        )
+        .arg(
+            Arg::new("out")
+                .long("out")
+                .short('o')
+                .required(true)
+                .value_name("FILE")
+                .value_parser(value_parser!(PathBuf))
+                .help("Where to write it"),
+        )
+        .arg(
+            Arg::new("voice")
+                .long("voice")
+                .value_name("KEY")
+                .help("A voice key, instead of the one in the settings"),
+        )
+        .arg(
+            Arg::new("rate")
+                .long("rate")
+                .value_name("HZ")
+                .value_parser(value_parser!(u32))
+                .help("Write at this sample rate instead of the voice's own"),
+        )
+}
+
+/// `voice2tts run`.
+fn running() -> clap::Command {
+    clap::Command::new("run")
+        .about("Speak into the microphone and hear it come out, with no window")
+        .arg(
+            Arg::new("for")
+                .long("for")
+                .value_name("SECONDS")
+                .value_parser(value_parser!(u64))
+                .help("Stop after this long, instead of running until Ctrl+C"),
+        )
+        .arg(
+            Arg::new("say")
+                .long("say")
+                .value_name("TEXT")
+                .help("Say this once at startup, without waiting for speech"),
         )
 }
 
@@ -238,6 +277,11 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
                 rate,
             })
         }
+        Some(("run", args)) => Ok(Command::Run {
+            seconds: args.get_one::<u64>("for").copied(),
+            say_first: args.get_one::<String>("say").cloned(),
+        }),
+        Some(("devices", _args)) => Ok(Command::Devices),
         Some(("setup", _args)) => Ok(Command::Setup),
         Some(("voices", _args)) => Ok(Command::Voices),
         Some(("plan", _args)) => Ok(Command::Plan),
@@ -299,6 +343,8 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
             voice,
             rate,
         } => commands::say(places, &text, &out, voice, rate),
+        Command::Run { seconds, say_first } => commands::run(places, seconds, say_first),
+        Command::Devices => commands::devices(places),
         Command::Setup => commands::setup(places),
         Command::Voices => commands::voices(places),
         Command::Plan => commands::show_plan(places),

@@ -1,0 +1,234 @@
+//! What the engine tells whoever is watching.
+//!
+//! # Working state is not lifecycle
+//!
+//! 0.7 had one `State` enum set from eighteen sites across three threads,
+//! covering both "is the app running" and "what is it doing right now",
+//! policed by a transition table checked at runtime. Those are two different
+//! things and they are separated here:
+//!
+//! - **Lifecycle is linear**, so it is typestate. See [`crate::session`]:
+//!   submitting to a stopped session does not compile.
+//! - **Working state genuinely varies** — idle, listening, thinking, speaking —
+//!   so it stays a runtime value, published on this channel.
+//!
+//! # Everything the interface needs, on one channel
+//!
+//! The settings window, the tray icon, the history list and `--headless` all
+//! read the same stream. That is deliberate: a second way to find out what
+//! happened is a second thing that can disagree, which is how 0.7's window came
+//! to say "speaking" while the output device had been unplugged for a minute.
+
+use std::fmt;
+
+use voice2tts_core::advice::Advice;
+use voice2tts_core::language::{Heard, Spoken};
+
+/// What the engine is doing right now.
+///
+/// Reported, never inferred. A caller that works this out from a timer is a
+/// caller that will be wrong the moment something takes longer than expected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Doing {
+    /// Nothing. No microphone open.
+    #[default]
+    Idle,
+    /// Listening, and nobody is talking.
+    Listening,
+    /// Somebody is talking right now.
+    Hearing,
+    /// Working out what was said, or what to say.
+    Thinking,
+    /// Speaking. The microphone is deliberately not being listened to.
+    Speaking,
+}
+
+impl fmt::Display for Doing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            Self::Idle => "idle",
+            Self::Listening => "listening",
+            Self::Hearing => "hearing speech",
+            Self::Thinking => "thinking",
+            Self::Speaking => "speaking",
+        })
+    }
+}
+
+/// Where a piece of text came from.
+///
+/// An enum rather than a string. 0.7's `gui.py:2014` wrote `source="repeat"`,
+/// which was outside the set its own pipeline documented — nothing checked, and
+/// the history list showed a category that did not exist anywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// Somebody spoke it.
+    Microphone,
+    /// Somebody typed it.
+    Typed,
+    /// It came from the clipboard.
+    Clipboard,
+    /// It was said before and is being said again.
+    Repeated,
+}
+
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            Self::Microphone => "microphone",
+            Self::Typed => "typed",
+            Self::Clipboard => "clipboard",
+            Self::Repeated => "repeated",
+        })
+    }
+}
+
+/// Something worth telling the interface about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The working state changed.
+    Now(Doing),
+    /// Words were recognised.
+    Recognised {
+        /// What was heard.
+        text: String,
+        /// The language it was heard in.
+        language: Heard,
+    },
+    /// Words were spoken.
+    Spoke {
+        /// What was said.
+        text: String,
+        /// The language it was said in.
+        language: Spoken,
+        /// Where it came from.
+        source: Source,
+    },
+    /// Nothing was recognised, and this is which kind of nothing.
+    ///
+    /// A separate event rather than an empty [`Event::Recognised`]. 0.7
+    /// returned `""` for three different situations and the caller could act on
+    /// none of them, so the app simply did nothing, three different ways.
+    HeardNothing {
+        /// A sentence saying which kind.
+        why: String,
+    },
+    /// Something is wrong with the settings, not with the app.
+    Advises(Advice),
+    /// A stage failed and is being restarted.
+    ///
+    /// Reported *and* recovered from. Principle 8: recovery is not the same as
+    /// carrying on, and carrying on quietly is the bug.
+    Recovering {
+        /// Which stage.
+        stage: &'static str,
+        /// What went wrong.
+        why: String,
+    },
+    /// A stage failed and could not be restarted.
+    Stopped {
+        /// Which stage.
+        stage: &'static str,
+        /// What went wrong.
+        why: String,
+    },
+}
+
+impl fmt::Display for Event {
+    /// One line each, for `--headless` and for a log. The interface renders
+    /// these its own way; this is what somebody reading a terminal sees.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Now(doing) => write!(f, "[{doing}]"),
+            Self::Recognised { ref text, language } => {
+                write!(f, "heard ({}): {text}", language.language())
+            }
+            Self::Spoke {
+                ref text,
+                language,
+                source,
+            } => {
+                write!(f, "spoke ({}, from {source}): {text}", language.language())
+            }
+            Self::HeardNothing { ref why } => write!(f, "nothing: {why}"),
+            Self::Advises(ref advice) => write!(f, "problem: {advice}"),
+            Self::Recovering { stage, ref why } => {
+                write!(f, "{stage} failed and is restarting: {why}")
+            }
+            Self::Stopped { stage, ref why } => write!(f, "{stage} has stopped: {why}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voice2tts_core::advice::Where;
+    use voice2tts_core::language::Language;
+
+    #[test]
+    fn every_event_reads_as_a_line_somebody_can_understand() {
+        let events = [
+            Event::Now(Doing::Speaking),
+            Event::Recognised {
+                text: "hello there".to_owned(),
+                language: Heard::new(Language::English),
+            },
+            Event::Spoke {
+                text: "hallo".to_owned(),
+                language: Spoken::new(Language::German),
+                source: Source::Microphone,
+            },
+            Event::HeardNothing {
+                why: "the recording was 40 ms long".to_owned(),
+            },
+            Event::Advises(Advice::serious("no voice is chosen", Where::Voice)),
+            Event::Recovering {
+                stage: "listen",
+                why: "the microphone was unplugged".to_owned(),
+            },
+            Event::Stopped {
+                stage: "speak",
+                why: "no output device".to_owned(),
+            },
+        ];
+        for one in &events {
+            let said = one.to_string();
+            assert!(!said.is_empty(), "{one:?}");
+            assert!(!said.contains("Event"), "it is a debug dump: {said}");
+        }
+    }
+
+    /// A recovery and a stop must not read the same. One means "carry on
+    /// talking", the other means "nothing you say will be heard".
+    #[test]
+    fn recovering_does_not_read_like_stopping() {
+        let recovering = Event::Recovering {
+            stage: "listen",
+            why: "unplugged".to_owned(),
+        };
+        let stopped = Event::Stopped {
+            stage: "listen",
+            why: "unplugged".to_owned(),
+        };
+        assert_ne!(recovering.to_string(), stopped.to_string());
+        assert!(
+            recovering.to_string().contains("restarting"),
+            "{recovering}"
+        );
+    }
+
+    /// The 0.7 bug: `source="repeat"` was written into history and was outside
+    /// the set the pipeline documented. Here there is no way to write one.
+    #[test]
+    fn a_source_is_one_of_four_and_nothing_else() {
+        for source in [
+            Source::Microphone,
+            Source::Typed,
+            Source::Clipboard,
+            Source::Repeated,
+        ] {
+            assert!(!source.to_string().is_empty());
+        }
+    }
+}
