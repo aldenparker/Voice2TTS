@@ -51,3 +51,4 @@ pub mod silence;
 pub mod streaming;
 pub mod substitutions;
 pub mod units;
+pub mod version;

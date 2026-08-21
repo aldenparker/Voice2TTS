@@ -40,6 +40,7 @@
 )]
 
 pub mod catalogue;
+pub mod cuda;
 pub mod fetch;
 pub mod library;
 pub mod phonemes;
@@ -48,6 +49,7 @@ pub mod runtime;
 pub mod synth;
 pub mod threads;
 pub mod translate;
+pub mod update;
 pub mod vad;
 pub mod voices;
 pub mod whisper;

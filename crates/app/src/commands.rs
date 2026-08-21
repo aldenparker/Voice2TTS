@@ -545,6 +545,47 @@ fn offer_voices() {
     }
 }
 
+/// `voice2tts update` — see whether there is a newer release, and fetch it.
+///
+/// Fetched, **never run**. This app does not elevate anything on its own: an
+/// unsigned program that downloads an executable and runs it with
+/// administrator rights is indistinguishable from malware if it does so without
+/// being asked. It says where the file is; opening it is the user's move.
+///
+/// # Errors
+///
+/// [`Fault`] when a release was offered and could not be downloaded. Being
+/// offline is not an error — it is [`voice2tts_models::update::Update::Unknown`]
+/// and prints as a line.
+pub(crate) fn update(places: &Places, fetch: bool) -> Result<(), Fault> {
+    use voice2tts_models::update::{self, Update};
+
+    let running = match voice2tts_core::version::Version::running() {
+        Ok(running) => running,
+        Err(why) => {
+            report::problem(&why.to_string());
+            return Ok(());
+        }
+    };
+    report::line(&format!("Running {running}."));
+
+    let found = update::check(running);
+    report::line(&found.describe());
+
+    let Update::Ready(release) = found else {
+        return Ok(());
+    };
+    if !fetch {
+        report::line("Run `voice2tts update --get` to download it.");
+        return Ok(());
+    }
+
+    let to = release.fetch(places.root())?;
+    report::line(&format!("Downloaded and verified: {}", to.display()));
+    report::line("Nothing has been installed. Run it yourself when you are ready.");
+    Ok(())
+}
+
 /// `voice2tts window` — open the settings window, which is also what a double
 /// click does.
 ///

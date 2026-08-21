@@ -144,6 +144,12 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
 
+# Asking the operating system whether a library name resolves. One call, in
+# `models::cuda`, to answer the only honest version of "does this machine have
+# a usable GPU" -- which is the question CTranslate2 itself asks when it puts a
+# model on the device, and it asks it exactly this way.
+libloading = "0.8"
+
 # Folding a phoneme like `ä` back to the `a` a voice table actually has.
 # Tiny, pure, and the alternative is losing a vowel.
 unicode-normalization = "0.1"

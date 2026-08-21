@@ -110,6 +110,11 @@ enum Command {
     Setup,
     /// Show what the app would do with the current settings.
     Plan,
+    /// See whether there is a newer release.
+    Update {
+        /// Download it as well as reporting it.
+        fetch: bool,
+    },
     /// Open the window. What a double click does.
     Window {
         /// Go straight to the notification area, listening.
@@ -218,6 +223,16 @@ fn interface() -> clap::Command {
         .subcommand(
             clap::Command::new("plan")
                 .about("Show what the app would do with the current settings"),
+        )
+        .subcommand(
+            clap::Command::new("update")
+                .about("See whether there is a newer release, and optionally fetch it")
+                .arg(
+                    Arg::new("get")
+                        .long("get")
+                        .action(ArgAction::SetTrue)
+                        .help("Download it too. It is verified and never run."),
+                ),
         )
         .subcommand(
             clap::Command::new("window")
@@ -352,6 +367,9 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
             wanted: args.get_one::<String>("key").cloned(),
         }),
         Some(("plan", _args)) => Ok(Command::Plan),
+        Some(("update", args)) => Ok(Command::Update {
+            fetch: args.get_flag("get"),
+        }),
         Some(("window", args)) => Ok(Command::Window {
             hidden: hiding(args.get_flag("hidden")),
         }),
@@ -433,6 +451,7 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
         Command::Setup => commands::setup(places),
         Command::Voices { wanted } => commands::voices(places, wanted),
         Command::Plan => commands::show_plan(places),
+        Command::Update { fetch } => commands::update(places, fetch),
         Command::Window { hidden } => commands::window(places, hidden),
     }
 }
