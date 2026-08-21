@@ -56,6 +56,19 @@ pub enum Match {
     Regex,
 }
 
+impl Match {
+    /// Every way of matching, in the order a picker should offer them.
+    ///
+    /// Safest first: whole words is what almost everybody wants, and a regular
+    /// expression is what somebody reaches for on purpose.
+    ///
+    /// Hand-written, and the reason that is safe is
+    /// `clippy::wildcard_enum_match_arm`: every `match` over this enum in the
+    /// tree is exhaustive, so adding a variant breaks the build at each of
+    /// them, and the test below counts what is here.
+    pub const ALL: &'static [Self] = &[Self::Words, Self::Anywhere, Self::Regex];
+}
+
 /// Whether capitalisation has to agree.
 ///
 /// An enum rather than a bool because `Rule` already spends its one permitted
@@ -397,6 +410,22 @@ pub fn starter_rules() -> Vec<Rule> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picker that offers two of three ways to match is a picker that hides
+    /// one. There is no way to count an enum's variants at runtime, so this
+    /// counts what `ALL` holds and leaves the number where a reviewer adding a
+    /// variant will walk into it.
+    #[test]
+    fn every_way_of_matching_is_offered() {
+        assert_eq!(Match::ALL.len(), 3, "a variant was added and ALL was not");
+        for one in Match::ALL {
+            assert_eq!(
+                Match::ALL.iter().filter(|other| *other == one).count(),
+                1,
+                "{one:?} appears twice"
+            );
+        }
+    }
 
     fn rewrite(rules: &[Rule], text: &str) -> String {
         let (substituter, advice) = Substituter::compile(rules);

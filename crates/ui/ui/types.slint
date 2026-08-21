@@ -1,0 +1,42 @@
+// The shapes that cross the boundary between Rust and the markup.
+//
+// Every one of these is generated as a Rust struct with public fields, which
+// is the one place in this project where that is true. It is also why nothing
+// here carries a decision: a `Line` knows whether it is serious so it can be
+// drawn in red, not so anything can branch on it. The branching happens in
+// `core`, where it can be tested.
+
+// One thing worth saying, and how loudly.
+//
+// `serious` is `Advice::is_serious`: nothing failed, but the output will be
+// wrong if it is not fixed. A note is worth reading; a serious one is worth
+// stopping for.
+export struct Line {
+    text: string,
+    serious: bool,
+    // Which page fixes it. Empty when it is not a settings problem.
+    fix-on: string,
+}
+
+// One utterance, as it appears in the history list.
+export struct Spoken {
+    heard: string,
+    said: string,
+    // "microphone", "typed", "clipboard" or "repeated".
+    source: string,
+    // The language it came out in, spelled for a person.
+    language: string,
+}
+
+// One substitution rule, in the form it is edited.
+//
+// The strings are exactly what somebody typed. They are turned into a
+// `voice2tts_core::substitutions::Rule` on the way out and refused there if
+// the pattern will not compile — which is a `Line`, not a silent drop.
+export struct RuleRow {
+    pattern: string,
+    becomes: string,
+    // Index into the match-kinds model: words, anywhere, regex.
+    match-kind: int,
+    ignore-case: bool,
+}

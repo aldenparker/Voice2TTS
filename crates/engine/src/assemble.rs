@@ -207,6 +207,10 @@ pub fn session_for(
         // The recognition mode changes the SHAPE of the graph rather than a
         // flag inside it. `Settings::parse` has already refused streaming under
         // push-to-talk, so this is a choice that has been checked.
+        // Nothing is reviewed unless a timeout was asked for, and a timeout
+        // cannot be zero -- so "review is on with no deadline" has nowhere to
+        // live. See `crate::stages::review`.
+        .maybe_reviewing(settings.review())
         .maybe_overlapping(match settings.recognition() {
             RecognitionMode::Sentence => None,
             RecognitionMode::Streaming => {

@@ -1,0 +1,578 @@
+// The window.
+//
+// # One value, rendered once
+//
+// The panel along the bottom is `voice2tts_core::plan::Plan`, rendered. It is
+// the same value the terminal prints and the same value the bug report
+// carries, and it is never recomputed here. That is the whole architectural
+// point: 0.7's settings window worked the route out for itself and told people
+// a Japanese voice "is not an English voice" while translating English *into*
+// Japanese.
+//
+// # Nothing here decides anything
+//
+// Every callback hands its argument to Rust and waits. There is no branch in
+// this file that the plan does not already know about, and no string compared
+// against a mode. If something in here looks like a decision, it is in the
+// wrong place.
+
+import {
+    Button, CheckBox, ComboBox, GroupBox, HorizontalBox, LineEdit, ListView,
+    Palette, ScrollView, Slider, SpinBox, TabWidget, TextEdit, VerticalBox
+} from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Line, RuleRow, Spoken } from "types.slint";
+import { Field, RuleLine, Whatever } from "bits.slint";
+
+export { Line, RuleRow, Spoken }
+
+export component MainWindow inherits Window {
+    title: "Voice2TTS";
+    preferred-width: 940px;
+    preferred-height: 720px;
+    min-width: 720px;
+    min-height: 560px;
+
+    // ----- what the engine is doing -------------------------------------
+    in property <string> doing: "idle";
+    in property <bool> running: false;
+    // A stage that stopped and could not be restarted. Empty when all is well.
+    in property <string> trouble: "";
+
+    // ----- the plan, and everything worth saying about it ----------------
+    in property <[string]> plan-lines;
+    in property <[Line]> advice;
+
+    // ----- what has been said --------------------------------------------
+    in property <[Spoken]> history;
+
+    // ----- the closed sets, in the order Rust will read the index back ---
+    in property <[string]> triggers;
+    in property <[string]> recognitions;
+    in property <[string]> translations;
+    in property <[string]> languages;
+    in property <[string]> voices;
+    in property <[string]> whisper-models;
+    in property <[string]> microphones;
+    in property <[string]> speakers;
+    in property <[string]> compute-devices;
+    in property <[string]> computes;
+    in property <[string]> match-kinds;
+
+    // ----- the form ------------------------------------------------------
+    in-out property <int> trigger;
+    in-out property <int> recognition;
+    in-out property <int> translation;
+    in-out property <int> speaking;
+    in-out property <int> target;
+    in-out property <int> voice;
+    in-out property <int> whisper-model;
+    in-out property <int> microphone;
+    in-out property <int> speaker;
+    in-out property <int> compute-device;
+    in-out property <int> compute;
+    in-out property <int> beam: 1;
+    // Zero means "let the app decide", which is what the field says.
+    in-out property <int> threads: 0;
+    // Zero means review is off. Not "no timeout" -- that was the 0.7 bug.
+    in-out property <int> review-seconds: 0;
+    in-out property <float> monitor-gain: 1.0;
+    in property <bool> unsaved: false;
+
+    in property <[RuleRow]> source-rules;
+    in property <[RuleRow]> target-rules;
+
+    // ----- typing, and the review window ---------------------------------
+    in-out property <string> to-say;
+    in property <bool> reviewing: false;
+    in-out property <string> review-text;
+    in property <string> review-countdown;
+
+    // ----- which page is showing -----------------------------------------
+    in-out property <int> page: 0;
+
+    // ----- what the window asks of the engine -----------------------------
+    callback start();
+    callback stop();
+    callback apply();
+    callback revert();
+    callback say(string);
+    callback speak-clipboard();
+    callback repeat(int);
+    callback refresh-devices();
+    callback open-data-folder();
+    callback write-report();
+    callback fix(string);
+    callback approve(string);
+    callback discard();
+
+    callback add-source-rule();
+    callback set-source-rule(int, RuleRow);
+    callback remove-source-rule(int);
+    callback add-target-rule();
+    callback set-target-rule(int, RuleRow);
+    callback remove-target-rule(int);
+
+    VerticalBox {
+        padding: Theme.pad;
+        spacing: Theme.gap;
+
+        // ---------------------------------------------------------------
+        // Header: what it is doing, and the one button that changes it.
+        // ---------------------------------------------------------------
+        HorizontalBox {
+            padding: 0;
+            spacing: Theme.gap;
+            vertical-stretch: 0;
+
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                y: (parent.height - self.height) / 2;
+                background: root.doing == "speaking" ? Theme.talking
+                    : root.doing == "hearing speech" ? Theme.hearing
+                    : root.doing == "idle" ? Theme.resting
+                    : Theme.hearing;
+            }
+            Text {
+                text: root.doing;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            if root.trouble != "": Text {
+                text: root.trouble;
+                color: Theme.alarm;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: root.running ? "Stop" : "Start";
+                primary: !root.running;
+                clicked => { root.running ? root.stop() : root.start(); }
+            }
+        }
+
+        TabWidget {
+            current-index <=> root.page;
+            vertical-stretch: 1;
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Speak";
+                VerticalBox {
+                    padding: Theme.pad;
+                    spacing: Theme.gap;
+                    Field {
+                        label: "Say something";
+                        because: "Typed words go through the same rules, the same translation and the same voice as spoken ones. There is no second path.";
+                        HorizontalBox {
+                            padding: 0;
+                            spacing: Theme.gap;
+                            LineEdit {
+                                text <=> root.to-say;
+                                placeholder-text: "type here, then press Enter";
+                                horizontal-stretch: 1;
+                                accepted(value) => {
+                                    root.say(value);
+                                    root.to-say = "";
+                                }
+                            }
+                            Button {
+                                text: "Say";
+                                enabled: root.running;
+                                clicked => {
+                                    root.say(root.to-say);
+                                    root.to-say = "";
+                                }
+                            }
+                            Button {
+                                text: "Say clipboard";
+                                enabled: root.running;
+                                clicked => { root.speak-clipboard(); }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "History";
+                        font-weight: 700;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for one[index] in root.history: Rectangle {
+                            height: row.preferred-height;
+                            background: mod(index, 2) == 0 ? transparent : Theme.panel;
+                            row := HorizontalBox {
+                                padding: Theme.gap;
+                                spacing: Theme.gap;
+                                VerticalBox {
+                                    padding: 0;
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: one.said;
+                                        wrap: word-wrap;
+                                    }
+                                    if one.heard != one.said: Text {
+                                        text: "heard: " + one.heard;
+                                        color: Theme.quiet;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                Text {
+                                    text: one.language + " · " + one.source;
+                                    color: Theme.quiet;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                                Button {
+                                    text: "Again";
+                                    enabled: root.running;
+                                    clicked => { root.repeat(index); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Speaking";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+                        Field {
+                            label: "How speech starts";
+                            because: "Push-to-talk records while a key is held. Voice detection starts when you start talking. Both accepts either.";
+                            ComboBox { model: root.triggers; current-index <=> root.trigger; }
+                        }
+                        Field {
+                            label: "When it is recognised";
+                            because: "Sentence recognition waits for a pause and gets the words right. Streaming re-reads while you talk and speaks each phrase as it settles — it needs voice detection, and a machine that can keep up.";
+                            ComboBox { model: root.recognitions; current-index <=> root.recognition; }
+                        }
+                        Field {
+                            label: "The language you speak";
+                            because: "What the recogniser is told to expect. Getting this wrong produces confident nonsense rather than an error.";
+                            ComboBox { model: root.languages; current-index <=> root.speaking; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Translation";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+                        Field {
+                            label: "How it is translated";
+                            because: "Downloaded models translate between any installed pair. The recogniser can translate too, for free, but only ever into English.";
+                            ComboBox { model: root.translations; current-index <=> root.translation; }
+                        }
+                        Field {
+                            label: "What the far end hears";
+                            because: "Only used with downloaded models. With the recogniser translating, the answer is always English and this is ignored.";
+                            ComboBox { model: root.languages; current-index <=> root.target; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Voice";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+                        Field {
+                            label: "The voice";
+                            because: "Only voices that actually load are listed. A voice that is present but broken is not offered, because offering one is how 0.7 spoke silence.";
+                            ComboBox { model: root.voices; current-index <=> root.voice; }
+                        }
+                        Field {
+                            label: "Monitor volume";
+                            because: "How loudly you hear your own synthesised voice. It does not change what the far end hears.";
+                            HorizontalBox {
+                                padding: 0;
+                                spacing: Theme.gap;
+                                Slider {
+                                    minimum: 0;
+                                    maximum: 4;
+                                    value <=> root.monitor-gain;
+                                    horizontal-stretch: 1;
+                                }
+                                Text {
+                                    text: round(root.monitor-gain * 100) / 100;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Recognition";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+                        Field {
+                            label: "Model";
+                            because: "Bigger models hear better and cost more. A name ending in .en understands English only — and cannot translate at all.";
+                            ComboBox { model: root.whisper-models; current-index <=> root.whisper-model; }
+                        }
+                        Field {
+                            label: "Where it runs";
+                            because: "The graphics card helps a lot with whole sentences and not at all with streaming, which is a chain of small steps with nothing to parallelise.";
+                            ComboBox { model: root.compute-devices; current-index <=> root.compute-device; }
+                        }
+                        Field {
+                            label: "Precision";
+                            because: "8-bit halves the memory and costs almost nothing in speed or accuracy. Automatic means 8-bit on a processor and 16-bit on a graphics card.";
+                            ComboBox { model: root.computes; current-index <=> root.compute; }
+                        }
+                        Field {
+                            label: "Candidates carried";
+                            because: "One is a greedy search and is what streaming uses. More candidates cost time; past about five they change nothing.";
+                            SpinBox { minimum: 1; maximum: 10; value <=> root.beam; }
+                        }
+                        Field {
+                            label: "Threads";
+                            because: "Zero lets the app decide, which is what you want. It picks the smaller of the machine's threads and sixteen, because past sixteen the models measured slower rather than faster.";
+                            SpinBox { minimum: 0; maximum: 256; value <=> root.threads; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Devices";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+                        Field {
+                            label: "Microphone";
+                            because: "Matched by its exact name. A device that has been unplugged is reported rather than quietly replaced by whichever one sorts first — which is what 0.7 did.";
+                            ComboBox { model: root.microphones; current-index <=> root.microphone; }
+                        }
+                        Field {
+                            label: "Output";
+                            because: "Choose the virtual microphone here so the far end hears the synthesised voice. Your own monitor comes out of the system default.";
+                            ComboBox { model: root.speakers; current-index <=> root.speaker; }
+                        }
+                        HorizontalBox {
+                            padding: 0;
+                            Button {
+                                text: "Look again";
+                                clicked => { root.refresh-devices(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Rules";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+
+                        GroupBox {
+                            title: "Before translation — fixing what was misheard";
+                            VerticalBox {
+                                spacing: Theme.gap;
+                                Text {
+                                    text: "These run on the words you actually said, so a correction here is carried across into the other language rather than translated as the mistake.";
+                                    color: Theme.quiet;
+                                    wrap: word-wrap;
+                                }
+                                for one[index] in root.source-rules: RuleLine {
+                                    rule: one;
+                                    kinds: root.match-kinds;
+                                    changed(value) => { root.set-source-rule(index, value); }
+                                    removed => { root.remove-source-rule(index); }
+                                }
+                                HorizontalBox {
+                                    padding: 0;
+                                    Button {
+                                        text: "Add a rule";
+                                        clicked => { root.add-source-rule(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            title: "After translation — fixing what the voice says badly";
+                            VerticalBox {
+                                spacing: Theme.gap;
+                                Text {
+                                    text: "Pronunciation belongs to the language coming out, so these run last, on the text that reaches the voice.";
+                                    color: Theme.quiet;
+                                    wrap: word-wrap;
+                                }
+                                for one[index] in root.target-rules: RuleLine {
+                                    rule: one;
+                                    kinds: root.match-kinds;
+                                    changed(value) => { root.set-target-rule(index, value); }
+                                    removed => { root.remove-target-rule(index); }
+                                }
+                                HorizontalBox {
+                                    padding: 0;
+                                    Button {
+                                        text: "Add a rule";
+                                        clicked => { root.add-target-rule(); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Advanced";
+                ScrollView {
+                    VerticalBox {
+                        padding: Theme.pad;
+                        spacing: Theme.pad;
+                        Field {
+                            label: "Check before speaking";
+                            because: "Seconds to wait for you to approve each utterance. Zero turns it off. It cannot be set to wait for ever — that was a real bug, and it held the app open until it was killed.";
+                            SpinBox { minimum: 0; maximum: 600; value <=> root.review-seconds; }
+                        }
+                        HorizontalBox {
+                            padding: 0;
+                            spacing: Theme.gap;
+                            Button {
+                                text: "Open the data folder";
+                                clicked => { root.open-data-folder(); }
+                            }
+                            Button {
+                                text: "Write a bug report";
+                                clicked => { root.write-report(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------
+        // Apply. Settings are not live: the models have to be reloaded, and
+        // a half-applied change is a mode nobody chose.
+        // ---------------------------------------------------------------
+        HorizontalBox {
+            padding: 0;
+            spacing: Theme.gap;
+            vertical-stretch: 0;
+            if root.unsaved: Text {
+                text: "Changes are not saved yet.";
+                color: Theme.quiet;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: "Undo changes";
+                enabled: root.unsaved;
+                clicked => { root.revert(); }
+            }
+            Button {
+                text: root.running ? "Save and restart" : "Save";
+                primary: root.unsaved;
+                clicked => { root.apply(); }
+            }
+        }
+
+        Whatever {
+            lines: root.plan-lines;
+            advice: root.advice;
+            vertical-stretch: 0;
+            fix(where) => { root.fix(where); }
+        }
+    }
+
+    // -------------------------------------------------------------------
+    // Review, over everything.
+    //
+    // A modal layer rather than a second window: a dialog that opens behind a
+    // full-screen game is a dialog nobody answers, and in 0.7 that held the
+    // pipeline open for ever.
+    // -------------------------------------------------------------------
+    if root.reviewing: Rectangle {
+        background: Palette.background.transparentize(0.15);
+        TouchArea { }
+        Rectangle {
+            width: min(root.width - 80px, 560px);
+            height: min(root.height - 80px, 320px);
+            background: Palette.background;
+            border-color: Theme.edge;
+            border-width: 1px;
+            border-radius: Theme.radius;
+            VerticalBox {
+                padding: Theme.pad;
+                spacing: Theme.gap;
+                HorizontalBox {
+                    padding: 0;
+                    Text {
+                        text: "Say this?";
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: root.review-countdown;
+                        color: Theme.quiet;
+                        vertical-alignment: center;
+                    }
+                }
+                TextEdit {
+                    text <=> root.review-text;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+                HorizontalBox {
+                    padding: 0;
+                    spacing: Theme.gap;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Discard";
+                        clicked => { root.discard(); }
+                    }
+                    Button {
+                        text: "Say it";
+                        primary: true;
+                        clicked => { root.approve(root.review-text); }
+                    }
+                }
+            }
+        }
+    }
+}
