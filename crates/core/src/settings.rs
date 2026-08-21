@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::advice::{Advice, Where};
 use crate::language::{Heard, Language};
-use crate::modes::{RecognitionMode, TriggerMode, UnknownValue};
+use crate::modes::{ComputeType, RecognitionMode, SttDevice, TriggerMode, UnknownValue};
 use crate::substitutions::Rule;
 use crate::units::{BeamSize, Gain, ReviewTimeout};
 
@@ -133,6 +133,9 @@ pub struct Settings {
     /// The language spoken, when nothing is being translated.
     speaking: Heard,
     voice: Option<String>,
+    model: String,
+    device: SttDevice,
+    compute: ComputeType,
     beam: BeamSize,
     review: Option<ReviewTimeout>,
     monitor_gain: Gain,
@@ -182,6 +185,29 @@ impl Settings {
     #[must_use]
     pub fn voice(&self) -> Option<&str> {
         self.voice.as_deref()
+    }
+
+    /// The recognition model's directory name.
+    ///
+    /// A name rather than a path: where models live is a platform question and
+    /// `core` cannot see a filesystem. The name is also what
+    /// [`crate::plan::Recogniser::from_name`] reads to work out what this model
+    /// can be asked to do.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Where recognition runs.
+    #[must_use]
+    pub const fn device(&self) -> SttDevice {
+        self.device
+    }
+
+    /// What precision it runs at.
+    #[must_use]
+    pub const fn compute(&self) -> ComputeType {
+        self.compute
     }
 
     /// How many candidates the recogniser carries.
@@ -244,6 +270,12 @@ pub struct RawSettings {
     pub target: Option<String>,
     /// A voice key from the voices directory.
     pub voice: Option<String>,
+    /// A recognition model's directory name, such as `small` or `base.en`.
+    pub model: Option<String>,
+    /// `auto`, `cuda` or `cpu`.
+    pub device: Option<String>,
+    /// `auto`, `int8`, `int8_float16`, `float16` or `float32`.
+    pub compute: Option<String>,
     /// 1 to 10.
     pub beam: Option<u8>,
     /// Seconds. Absent or `0` means review is off.
@@ -332,6 +364,19 @@ impl RawSettings {
                 .ok()
         });
 
+        let device = or_default(
+            self.device.as_ref(),
+            SttDevice::parse,
+            Where::Advanced,
+            &mut advice,
+        );
+        let compute = or_default(
+            self.compute.as_ref(),
+            ComputeType::parse,
+            Where::Advanced,
+            &mut advice,
+        );
+
         let translation = plan_translation(method, speaking, target, &mut advice);
         let recognition = settle_recognition(asked, trigger, &mut advice);
         let beam = settle_beam(self.beam, &mut advice);
@@ -344,6 +389,12 @@ impl RawSettings {
             translation,
             speaking: Heard::new(speaking),
             voice: self.voice,
+            // The bundled model. Small enough to ship, good enough to
+            // transcribe English, and named here rather than in four places
+            // that would each get to disagree about it.
+            model: self.model.unwrap_or_else(|| "base.en".to_owned()),
+            device,
+            compute,
             beam,
             review,
             monitor_gain,
@@ -761,12 +812,14 @@ mod tests {
             recognition = "clairvoyance"
             speaking = "xx"
             translate = "osmosis"
+            device = "quantum"
+            compute = "vibes"
             beam = 99
             review_seconds = 9000
             monitor_gain = 12.0
             "#,
         );
-        assert_eq!(advice.len(), 7, "one per damaged field: {advice:?}");
+        assert_eq!(advice.len(), 9, "one per damaged field: {advice:?}");
         for one in &advice {
             assert!(!one.text().is_empty(), "{one:?}");
             assert!(

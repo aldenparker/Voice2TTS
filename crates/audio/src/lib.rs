@@ -36,3 +36,8 @@
                   inside test code and nowhere else."
     )
 )]
+
+pub mod resample;
+pub mod wav;
+
+pub mod samples;

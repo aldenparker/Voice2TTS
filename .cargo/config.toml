@@ -1,0 +1,25 @@
+# CTranslate2 compiles against the STATIC MSVC runtime (/MT). Rust defaults to
+# the dynamic one (/MD), and linking the two produces a wall of
+#
+#     LNK2038: mismatch detected for 'RuntimeLibrary':
+#     value 'MT_StaticRelease' doesn't match value 'MD_DynamicRelease'
+#
+# one line per object file, which reads like a catastrophe and is a one-flag fix.
+# Found in M0; `ct2rs`'s README mentions it in passing as "might be required",
+# and on this toolchain it is required.
+#
+# A statically linked CRT also means the shipped binary needs no Visual C++
+# redistributable, which removes a whole class of "it will not start on a clean
+# machine" support request.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# `espeak-rs-sys` builds espeak-ng with CMake, and on Windows that defaults to
+# the DYNAMIC runtime (/MD) regardless of what Rust is doing. Linked beside
+# CTranslate2, which is /MT, that is three more LNK2038s -- the same failure as
+# above arriving from the other direction.
+#
+# Its build script reads this variable and nothing else does, so a downstream
+# crate cannot set it: `[env]` here is the only place it can live.
+[env]
+ESPEAK_STATIC_CRT = "1"

@@ -40,6 +40,7 @@
 pub mod advice;
 pub mod language;
 pub mod modes;
+pub mod pcm;
 pub mod plan;
 pub mod settings;
 pub mod substitutions;

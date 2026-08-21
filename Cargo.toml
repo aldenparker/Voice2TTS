@@ -51,6 +51,82 @@ nutype = { version = "0.7", features = ["serde"] }
 # cannot be made to run in exponential time by somebody typing one.
 regex = "1"
 
+# ---------------------------------------------------------------------------
+# The engines. Every one of these was built and run in M0 before it was
+# written down here; see ROADMAP.md for what each cost and what it broke.
+# ---------------------------------------------------------------------------
+
+# Whisper and the OPUS-MT chains, both through CTranslate2. Built from source,
+# so it wants CMake and a C++ toolchain. `cuda-dynamic-loading` is the whole
+# packaging decision: cuBLAS and cuDNN are opened when the process starts
+# rather than linked in, so ONE binary uses the GPU where the runtime is
+# present and falls back to CPU where it is not.
+ct2rs = { version = "0.10", features = ["whisper"] }
+
+# Piper synthesis and Silero endpointing. `load-dynamic` is not a preference:
+# `ort_sys` and `sentencepiece_sys` each embed protobuf and disagree about the
+# CRT, so statically linking ort beside CTranslate2 is a wall of LNK2005.
+# `copy-dylibs` puts `onnxruntime.dll` beside the binary, which is where
+# `models::runtime` looks for it first.
+ort = { version = "2.0.0-rc.12", features = ["download-binaries", "load-dynamic", "copy-dylibs"] }
+
+# Text to IPA, for every Piper voice whose config says `phoneme_type: espeak`.
+# Builds espeak-ng from source, so it wants CMake and libclang too.
+espeak-rs = "0.2"
+
+# Japanese, which needs a different phonemizer entirely and gets one COMPILED
+# IN, dictionary and all. That deletes 0.7's Japanese add-on and with it the
+# class of bug that produced three of the last four reports.
+jpreprocess = { version = "0.15", features = ["naist-jdic"] }
+
+# Piper voice configs are JSON, not TOML. Nothing else in the tree is.
+serde_json = "1"
+
+# WAV in and out: the test fixtures, `--out`, and the recordings a bug report
+# carries. Small, no unsafe, and it does exactly one thing.
+hound = "3"
+
+# Resampling. Devices open at 44.1 or 48 kHz; Whisper wants 16 kHz and every
+# Piper voice has its own rate.
+rubato = "5"
+
+# ---------------------------------------------------------------------------
+# Fetching things. Voices, the ONNX Runtime shared library, translation pairs
+# and (on Windows) the CUDA runtime all arrive the same way, so they go
+# through one module -- `models::fetch` -- rather than four.
+#
+# `ureq` is blocking and rustls-backed: no async runtime for something that
+# happens four times in the life of an install, and no OpenSSL to find on a
+# user's machine.
+# ---------------------------------------------------------------------------
+ureq = "3"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# The Linux ONNX Runtime is a .tgz where the Windows one is a .zip. Two small
+# pure-Rust crates rather than shelling out to whatever the machine happens to
+# have, which is the kind of assumption that works on a developer laptop and
+# not on a fresh install.
+flate2 = "1"
+tar = "0.4"
+
+# Folding a phoneme like `ä` back to the `a` a voice table actually has.
+# Tiny, pure, and the alternative is losing a vowel.
+unicode-normalization = "0.1"
+
+# ---------------------------------------------------------------------------
+# The binary's own.
+# ---------------------------------------------------------------------------
+
+clap = "4"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+
+# Where the app keeps its data, per platform, without us writing the Known
+# Folders and XDG rules twice. The one platform difference we do not have to
+# own.
+directories = "6"
+
 # ===========================================================================
 # THE THREE TENETS, as lints. `crates/README.md` explains them in prose and
 # `CLAUDE.md` binds them for anything working in this tree; this is where they
