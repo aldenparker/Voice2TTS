@@ -24,7 +24,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -32,35 +32,56 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
 
+      # Everything here is a C or C++ library one of our dependencies builds
+      # from source. Named one per line with what wants it, because a build
+      # that fails on a missing header three hundred lines into CMake output is
+      # a morning nobody gets back.
+      - name: Build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake                  `# CTranslate2, espeak-ng and oneDNN all build with it` \
+            ninja-build            `# and are far quicker with this` \
+            libclang-dev           `# bindgen, for the espeak-ng bindings` \
+            libasound2-dev         `# cpal, for ALSA` \
+            libfontconfig1-dev     `# Slint, for text` \
+            libxkbcommon-dev       `# Slint, for the keyboard` \
+            libdbus-1-dev          `# the tray icon, over D-Bus` \
+            libgl1-mesa-dev        `# Slint's renderer` \
+            libssl-dev
+
+      # Static CRT on Windows, so the binary needs no Visual C++ redistributable.
+      # Set in .cargo/config.toml as well; repeated here only because RUSTFLAGS
+      # above replaces the environment's, not the file's.
       - name: Format
         run: cargo fmt --all -- --check
 
       - name: Lint
         run: cargo clippy --workspace --all-targets
 
-      # Tests are expected to FAIL while a milestone is in progress: a `todo!()`
-      # with a red test beside it is the specification for the body that has not
-      # been written yet. `continue-on-error` keeps that visible in the run
-      # summary without turning the whole branch red, and comes off when the
-      # milestone closes.
+      # No `continue-on-error` any more. That was for the milestones where a
+      # `todo!()` with a red test beside it WAS the specification; every one of
+      # them is written now, and a suite that is allowed to fail is a suite
+      # nobody reads.
       - name: Test
-        id: test
-        continue-on-error: true
         run: cargo test --workspace
-
-      - name: Say which tests are still unwritten
-        if: steps.test.outcome == 'failure'
-        run: echo "::warning::Tests failing -- expected while skeletons are unimplemented. See the job log."
 
   # The documentation is half the point of 0.8: the app should be readable end
   # to end. Broken intra-doc links are the first sign that it has stopped being.
   docs:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build libclang-dev libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev
       - name: Build the docs
         run: cargo doc --workspace --no-deps --document-private-items
         env:

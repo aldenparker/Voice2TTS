@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Voice2TTS
+GenericName=Speech to speech
+Comment=Speak, get recognised, get re-spoken through a virtual microphone
+Exec=voice2tts
+Icon=voice2tts
+Terminal=false
+Categories=Audio;AudioVideo;Accessibility;Utility;
+Keywords=speech;voice;tts;translation;accessibility;
+StartupNotify=true
+StartupWMClass=voice2tts
