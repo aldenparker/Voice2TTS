@@ -24,6 +24,39 @@ use std::fmt;
 use voice2tts_core::advice::Advice;
 use voice2tts_core::language::{Heard, Spoken};
 
+/// Which review an answer is about.
+///
+/// # Why an answer needs a name
+///
+/// Because "approve" on its own is ambiguous the moment two utterances are
+/// close together. A click that lands a few milliseconds after its own review
+/// timed out would otherwise approve the *next* thing said — which is a review
+/// feature speaking something nobody looked at, in the one feature whose whole
+/// purpose is that nothing unlooked-at is spoken.
+///
+/// Timing cannot fix that; only a name can. The stage stamps each review and
+/// ignores every answer that is not about the one on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Ticket(u64);
+
+impl Ticket {
+    /// The first review of a session.
+    #[must_use]
+    pub(crate) const fn first() -> Self {
+        Self(0)
+    }
+
+    /// The next one.
+    ///
+    /// Wrapping, because the alternative is a panic after eighteen quintillion
+    /// utterances and the failure it would cause -- two live reviews with the
+    /// same name -- needs the previous one to still be on screen.
+    #[must_use]
+    pub(crate) const fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 /// What the engine is doing right now.
 ///
 /// Reported, never inferred. A caller that works this out from a timer is a
@@ -113,6 +146,31 @@ pub enum Event {
         /// A sentence saying which kind.
         why: String,
     },
+    /// Something is waiting to be approved before it is spoken.
+    ///
+    /// The interface's cue to show it. The *deadline* is not the interface's
+    /// business: [`crate::stages::review`] holds it, so a window that is
+    /// closed, hidden or wedged cannot leave the graph waiting for ever —
+    /// which is precisely what 0.7 did.
+    Reviewing {
+        /// Which review this is. An answer has to name it — see [`Ticket`].
+        ticket: Ticket,
+        /// What is about to be said, ready to be edited.
+        text: String,
+        /// The language it would come out in.
+        language: Spoken,
+    },
+    /// Something was not spoken, and this is why.
+    ///
+    /// A separate event from [`Event::Spoke`] rather than its absence. 0.7 had
+    /// two paths through review with opposite outcomes — a timeout discarded
+    /// the text, a failing hook spoke it unreviewed — and neither said so.
+    NotSaid {
+        /// What was not said.
+        text: String,
+        /// Discarded, or nobody answered in time.
+        why: String,
+    },
     /// Something is wrong with the settings, not with the app.
     Advises(Advice),
     /// A stage failed and is being restarted.
@@ -151,6 +209,12 @@ impl fmt::Display for Event {
                 write!(f, "spoke ({}, from {source}): {text}", language.language())
             }
             Self::HeardNothing { ref why } => write!(f, "nothing: {why}"),
+            Self::Reviewing {
+                ticket: _,
+                ref text,
+                language,
+            } => write!(f, "waiting for approval ({}): {text}", language.language()),
+            Self::NotSaid { ref text, ref why } => write!(f, "not said ({why}): {text}"),
             Self::Advises(ref advice) => write!(f, "problem: {advice}"),
             Self::Recovering { stage, ref why } => {
                 write!(f, "{stage} failed and is restarting: {why}")

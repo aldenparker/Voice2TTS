@@ -1,0 +1,30 @@
+// Colours and spacing, in one place.
+//
+// Not a design system — a dozen values that would otherwise be typed out forty
+// times and drift. Slint's `Palette` already follows the system light/dark
+// setting, so everything here is derived from it rather than hard-coded, and
+// the app changes with the desktop without a theme setting of its own.
+//
+// 0.7 had a `theme` module with three modes, a fourth value that survived
+// validation, and a combobox that could not display it. There is nothing here
+// to get out of step because there is nothing to choose.
+
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <length> gap: 8px;
+    out property <length> pad: 16px;
+    out property <length> radius: 6px;
+
+    // Serious advice. Red enough to stop on, not so red it looks like a crash.
+    out property <color> alarm: #c0392b;
+    // A note. Present, readable, not shouting.
+    out property <color> quiet: Palette.foreground.transparentize(0.35);
+    out property <color> panel: Palette.alternate-background;
+    out property <color> edge: Palette.border;
+
+    // The status pill, by what the app is doing.
+    out property <color> resting: Palette.foreground.transparentize(0.6);
+    out property <color> hearing: #2980b9;
+    out property <color> talking: #27ae60;
+}

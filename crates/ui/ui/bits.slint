@@ -1,0 +1,157 @@
+// Small pieces used on more than one page.
+
+import { Palette, ComboBox, LineEdit, CheckBox, Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Line, RuleRow } from "types.slint";
+
+// A labelled row, so every setting on every page lines up the same way.
+//
+// The label carries the *why* underneath it. That is not decoration: 0.7's
+// settings window was a wall of words with no explanation, and the two
+// settings that could hang or deafen the app looked exactly like the ones that
+// could not.
+export component Field {
+    in property <string> label;
+    in property <string> because;
+    VerticalBox {
+        padding: 0;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            font-weight: 600;
+        }
+        if root.because != "": Text {
+            text: root.because;
+            color: Theme.quiet;
+            wrap: word-wrap;
+            font-size: 11px;
+        }
+        @children
+    }
+}
+
+// A choice among a closed set of things.
+export component Choose inherits ComboBox {
+    // Nothing added. Named so that every closed-set setting in the app looks
+    // the same, and so there is one place to change if it should not.
+}
+
+// The panel that says what the app is going to do.
+//
+// The whole point of the rewrite in one component. It renders
+// `voice2tts_core::plan::Plan` and nothing else — no second opinion, no
+// recomputation, no `.en` check of its own. 0.7's window worked this out for
+// itself in `_render_route`, and disagreed with the pipeline for three
+// releases.
+export component Whatever inherits Rectangle {
+    in property <[string]> lines;
+    in property <[Line]> advice;
+    callback fix(string);
+
+    background: Theme.panel;
+    border-color: Theme.edge;
+    border-width: 1px;
+    border-radius: Theme.radius;
+
+    VerticalBox {
+        padding: Theme.pad;
+        spacing: 4px;
+        Text {
+            text: "What will happen";
+            font-weight: 700;
+        }
+        for line in root.lines: Text {
+            text: line;
+            wrap: word-wrap;
+        }
+        for one in root.advice: HorizontalBox {
+            padding: 0;
+            spacing: Theme.gap;
+            Text {
+                text: one.serious ? "⚠" : "·";
+                color: one.serious ? Theme.alarm : Theme.quiet;
+            }
+            Text {
+                text: one.text;
+                color: one.serious ? Theme.alarm : Theme.quiet;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            if one.fix-on != "": Button {
+                text: "Fix";
+                clicked => { root.fix(one.fix-on); }
+            }
+        }
+    }
+}
+
+// One editable substitution rule.
+//
+// Every field reports its own change rather than the list being read back on
+// Apply. A rule somebody typed and did not tab out of is a rule they meant.
+export component RuleLine {
+    in property <RuleRow> rule;
+    in property <[string]> kinds;
+    callback changed(RuleRow);
+    callback removed();
+
+    HorizontalBox {
+        padding: 0;
+        spacing: Theme.gap;
+        LineEdit {
+            text: root.rule.pattern;
+            placeholder-text: "when this is said";
+            horizontal-stretch: 2;
+            edited(value) => {
+                root.changed({
+                    pattern: value,
+                    becomes: root.rule.becomes,
+                    match-kind: root.rule.match-kind,
+                    ignore-case: root.rule.ignore-case,
+                });
+            }
+        }
+        LineEdit {
+            text: root.rule.becomes;
+            placeholder-text: "say this instead";
+            horizontal-stretch: 2;
+            edited(value) => {
+                root.changed({
+                    pattern: root.rule.pattern,
+                    becomes: value,
+                    match-kind: root.rule.match-kind,
+                    ignore-case: root.rule.ignore-case,
+                });
+            }
+        }
+        ComboBox {
+            model: root.kinds;
+            current-index: root.rule.match-kind;
+            horizontal-stretch: 1;
+            selected => {
+                root.changed({
+                    pattern: root.rule.pattern,
+                    becomes: root.rule.becomes,
+                    match-kind: self.current-index,
+                    ignore-case: root.rule.ignore-case,
+                });
+            }
+        }
+        CheckBox {
+            text: "any case";
+            checked: root.rule.ignore-case;
+            toggled => {
+                root.changed({
+                    pattern: root.rule.pattern,
+                    becomes: root.rule.becomes,
+                    match-kind: root.rule.match-kind,
+                    ignore-case: self.checked,
+                });
+            }
+        }
+        Button {
+            text: "Remove";
+            clicked => { root.removed(); }
+        }
+    }
+}

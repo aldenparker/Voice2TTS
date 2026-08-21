@@ -157,6 +157,26 @@ anyhow = "1"
 # The binary's own.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# The window.
+# ---------------------------------------------------------------------------
+
+# Slint, chosen over Iced despite Iced's better architecture, because IME has
+# to work: an app whose flagship feature is Japanese cannot ship a text box
+# that cannot accept Japanese. `system-tray` is in the default set as of 1.17,
+# which is one platform crate we do not have to own.
+#
+# It lives behind a crate boundary -- `voice2tts-ui` -- because
+# `slint::include_modules!()` pastes a generated module into whatever crate
+# calls it, and no generator is going to satisfy three tenets it has never
+# heard of. See that crate's `[lints]` for the argument.
+slint = "1.17"
+slint-build = "1.17"
+
+# The clipboard, for "speak what I just copied". Small, and the alternative is
+# three platform APIs.
+arboard = "3.6"
+
 clap = "4"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"

@@ -1,0 +1,50 @@
+[package]
+name = "voice2tts-ui"
+description = "The window, the tray and the plan rendered where somebody can read it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+cuda = ["voice2tts-engine/cuda"]
+
+[dependencies]
+voice2tts-core = { workspace = true }
+voice2tts-audio = { workspace = true }
+voice2tts-models = { workspace = true }
+voice2tts-engine = { workspace = true }
+
+slint = { workspace = true }
+arboard = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[build-dependencies]
+slint-build = { workspace = true }
+
+# ===========================================================================
+# The one crate whose lints are relaxed, and the reason it is its own crate.
+#
+# `slint::include_modules!()` pastes a machine-generated module into this
+# crate. It is tens of thousands of lines of indexing, casts, wildcard matches
+# and `pub` items that no human wrote and none of the three tenets can reach:
+# the generator is not going to add `#[expect(reason = "...")]` for us, and
+# `wildcard_enum_match_arm` is `forbid` at the workspace root -- which has no
+# exception mechanism, by design.
+#
+# The choice was to weaken the tenets everywhere or to draw a boundary the
+# compiler enforces. This is the boundary. Everything on the other side of it
+# still compiles under the full set; nothing in here is allowed to hold a
+# decision, only to render one -- see `crate::model`.
+# ===========================================================================
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
