@@ -95,6 +95,22 @@ pub enum PlaybackFault {
     },
 }
 
+/// How much of a sentence came out.
+///
+/// An enum rather than a `bool` or an ignored return: "it was cut short" is
+/// something the interface has to be able to say, and in 0.7 the equivalent
+/// was a log line nobody read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Played {
+    /// All of it.
+    Whole,
+    /// It was stopped, and this many samples were never played.
+    Cut {
+        /// How many samples were dropped.
+        left: usize,
+    },
+}
+
 /// A device that is open and playing.
 ///
 /// Dropping it closes the stream.
@@ -104,6 +120,7 @@ pub struct Sink {
     rate: SampleRate,
     to_device: rtrb::Producer<f32>,
     gain: Gain,
+    hushing: Arc<AtomicBool>,
     played: Arc<AtomicU64>,
     starved: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
@@ -149,12 +166,19 @@ impl Sink {
             .unwrap_or(192_000);
         let (to_device, mut from_us) = rtrb::RingBuffer::<f32>::new(capacity);
 
+        // Read by the real-time callback. Set from `play_while` when the
+        // caller stops early, and cleared by the callback once the ring is
+        // empty -- so "stop talking" empties what the device is already
+        // holding rather than only stopping the supply.
+        let hushing = Arc::new(AtomicBool::new(false));
+
         let played = Arc::new(AtomicU64::new(0));
         let starved = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let fault: Arc<std::sync::Mutex<Option<String>>> =
             Arc::new(std::sync::Mutex::new(None));
 
+        let quiet = Arc::clone(&hushing);
         let counting = Arc::clone(&played);
         let hungry = Arc::clone(&starved);
         let broke = Arc::clone(&failed);
@@ -175,6 +199,14 @@ impl Sink {
                     // THE REAL-TIME PATH. No allocation, no locks, no logging.
                     // The buffer arrives pre-filled with silence, so a frame we
                     // cannot fill is a gap rather than the previous one again.
+                    // Asked to stop mid-sentence. Everything already handed to
+                    // the device is thrown away here, on the real-time thread,
+                    // because that is the only side of the ring that can.
+                    if quiet.load(Ordering::Relaxed) {
+                        while from_us.pop().is_ok() {}
+                        quiet.store(false, Ordering::Relaxed);
+                        return;
+                    }
                     for frame in wanted.chunks_mut(channels) {
                         match from_us.pop() {
                             Ok(sample) => {
@@ -228,6 +260,7 @@ impl Sink {
             rate,
             to_device,
             gain,
+            hushing,
             played,
             starved,
             failed,
@@ -313,15 +346,43 @@ impl Sink {
     /// altogether — a stall rather than a backlog, and the one case where
     /// waiting longer would mean waiting for ever.
     pub fn play(&mut self, audio: &Pcm) -> Result<(), PlaybackFault> {
+        let _finished = self.play_while(audio, || true)?;
+        Ok(())
+    }
+
+    /// Play, and stop early if the caller says to.
+    ///
+    /// # Why stopping needs both halves
+    ///
+    /// Stopping the *supply* is not stopping the sound. The device is already
+    /// holding whatever was handed to it, and on a machine with a generous
+    /// buffer that is most of a second of somebody's voice still to come out.
+    /// So this stops feeding **and** empties what the device has — the second
+    /// part on the real-time thread, because that is the only side of the ring
+    /// that can pop.
+    ///
+    /// `keep_going` is checked between feeds rather than per sample: a
+    /// predicate on the audio thread would be a lock or an allocation in the
+    /// one place neither is allowed.
+    ///
+    /// # Errors
+    ///
+    /// [`PlaybackFault::Overflowed`] when the device stops taking samples
+    /// altogether, which is a device that has gone rather than a slow one.
+    pub fn play_while<K: Fn() -> bool>(
+        &mut self,
+        audio: &Pcm,
+        keep_going: K,
+    ) -> Result<Played, PlaybackFault> {
         if audio.is_empty() {
-            return Ok(());
+            return Ok(Played::Whole);
         }
         let at_rate = resample::to(audio, self.rate)?;
         let loudness = self.gain.into_inner();
 
         // Generous: three times as long as the audio, plus two seconds. A
         // device that has not taken a sample in that long is not slow, it is
-        // gone — and the caller needs told rather than blocked for ever.
+        // gone -- and the caller needs told rather than blocked for ever.
         let deadline = at_rate
             .duration()
             .saturating_mul(3)
@@ -330,6 +391,12 @@ impl Sink {
 
         let mut waiting = at_rate.samples();
         while !waiting.is_empty() {
+            if !keep_going() {
+                let left = waiting.len();
+                self.hush();
+                return Ok(Played::Cut { left });
+            }
+
             let mut fed = 0_usize;
             for sample in waiting {
                 // Clamped after the gain: a gain above one on a loud voice
@@ -355,7 +422,16 @@ impl Sink {
             // to take some rather than spinning on a full buffer.
             std::thread::sleep(BETWEEN_FEEDS);
         }
-        Ok(())
+        Ok(Played::Whole)
+    }
+
+    /// Throw away whatever the device has not played yet.
+    ///
+    /// The flag is read by the callback, which is the only thing that can pop
+    /// from the ring. It clears it once the ring is empty, so this is a
+    /// one-shot rather than a mode.
+    pub fn hush(&self) {
+        self.hushing.store(true, Ordering::Relaxed);
     }
 
     /// How many samples have been played, in total.

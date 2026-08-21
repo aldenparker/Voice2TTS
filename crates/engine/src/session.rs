@@ -276,6 +276,24 @@ impl Running {
         })
     }
 
+    /// Say whether the talk key is down.
+    ///
+    /// A level rather than a message: a stage that missed a "key went down"
+    /// would record nothing and never find out. See
+    /// [`crate::stages::Shared::hold`].
+    pub fn hold(&self, down: bool) {
+        self.shared.hold(down);
+    }
+
+    /// Stop the voice mid-sentence.
+    ///
+    /// The rest of the sentence is thrown away, including what the device is
+    /// already holding, and the interface is told it was not said. It is the
+    /// one feature whose whole value is how fast it is.
+    pub fn hush(&self) {
+        self.shared.hush();
+    }
+
     /// Whether the app is speaking right now.
     #[must_use]
     pub fn is_speaking(&self) -> bool {

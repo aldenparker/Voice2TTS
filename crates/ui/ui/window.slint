@@ -79,6 +79,9 @@ export component MainWindow inherits Window {
     // Zero means review is off. Not "no timeout" -- that was the 0.7 bug.
     in-out property <int> review-seconds: 0;
     in-out property <float> monitor-gain: 1.0;
+    in-out property <string> talk-key;
+    in-out property <string> clipboard-key;
+    in-out property <string> stop-key;
     in property <bool> unsaved: false;
 
     in property <[RuleRow]> source-rules;
@@ -257,6 +260,21 @@ export component MainWindow inherits Window {
                             label: "When it is recognised";
                             because: "Sentence recognition waits for a pause and gets the words right. Streaming re-reads while you talk and speaks each phrase as it settles — it needs voice detection, and a machine that can keep up.";
                             ComboBox { model: root.recognitions; current-index <=> root.recognition; }
+                        }
+                        Field {
+                            label: "Hold this to talk";
+                            because: "Held down under push-to-talk; pressed once under voice detection to start and stop listening. Written as ctrl+alt+v, or just f8.";
+                            LineEdit { text <=> root.talk-key; }
+                        }
+                        Field {
+                            label: "Say the clipboard";
+                            because: "Speaks whatever you last copied, without switching to this window.";
+                            LineEdit { text <=> root.clipboard-key; }
+                        }
+                        Field {
+                            label: "Stop talking";
+                            because: "Cuts the voice off mid-sentence and throws away the rest. The one you will want in a hurry.";
+                            LineEdit { text <=> root.stop-key; }
                         }
                         Field {
                             label: "The language you speak";

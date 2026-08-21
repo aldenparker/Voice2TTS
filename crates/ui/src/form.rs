@@ -262,6 +262,14 @@ pub(crate) fn show(window: &MainWindow, raw: &RawSettings, found: &Found) {
     window.set_review_seconds(i32::from(raw.review_seconds.unwrap_or(0)));
     window.set_monitor_gain(raw.monitor_gain.unwrap_or(1.0));
 
+    // Shown as the settings file spells them, and shown as the *defaults*
+    // when the file says nothing -- so the field says which key actually
+    // works rather than sitting empty next to a key that does.
+    let (settled, _advice) = raw.clone().parse();
+    window.set_talk_key(settled.talk_key().to_string().as_str().into());
+    window.set_clipboard_key(settled.clipboard_key().to_string().as_str().into());
+    window.set_stop_key(settled.stop_key().to_string().as_str().into());
+
     window.set_source_rules(rules_shown(raw.source_rules.as_deref().unwrap_or(&[])));
     window.set_target_rules(rules_shown(raw.target_rules.as_deref().unwrap_or(&[])));
 }
@@ -296,6 +304,13 @@ pub(crate) fn read(window: &MainWindow, found: &Found, into: &mut RawSettings) {
     into.model = key_at(&found.models, window.get_whisper_model());
     into.microphone = device_at(&found.microphones, window.get_microphone());
     into.speaker = device_at(&found.speakers, window.get_speaker());
+
+    // Whatever was typed, exactly. `parse` is what decides whether it is a
+    // key combination, and it says so out loud -- so a typo shows up as a
+    // line in the window rather than as a key that quietly never fires.
+    into.talk_key = Some(window.get_talk_key().to_string());
+    into.clipboard_key = Some(window.get_clipboard_key().to_string());
+    into.stop_key = Some(window.get_stop_key().to_string());
 
     into.beam = Some(u8::try_from(window.get_beam()).unwrap_or(1));
     into.threads = Some(u16::try_from(window.get_threads()).unwrap_or(0));

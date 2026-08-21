@@ -180,6 +180,7 @@ pub fn session_for(
             Endpointing::default(),
             places.root().join("silero_vad.onnx"),
             runtime,
+            settings.trigger(),
         ))
         .recognising(
             Recognising::builder()

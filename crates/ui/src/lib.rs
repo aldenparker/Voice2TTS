@@ -33,6 +33,7 @@ pub use generated::{Fact, Line, MainWindow, RuleRow, Spoken, Tray};
 mod choices;
 mod clipboard;
 mod form;
+mod keys;
 mod shell;
 
 pub use shell::{UiFault, run};

@@ -41,6 +41,7 @@ use voice2tts_models::runtime::Onnx;
 
 use crate::choices;
 use crate::form::{self, Found};
+use crate::keys::{Keys, Pressed};
 use crate::{Fact, Line, MainWindow, Spoken, Tray};
 
 /// How often the window catches up with the engine.
@@ -97,6 +98,11 @@ struct Shell {
     review: Option<(Ticket, Instant)>,
     /// A stage that stopped, or something that was not said.
     trouble: String,
+    /// The three global keys, held so they stay registered.
+    ///
+    /// `None` on a desktop that would not give us any — a state the window
+    /// says out loud rather than one where push-to-talk silently does nothing.
+    keys: Option<Keys>,
 }
 
 impl Shell {
@@ -122,7 +128,57 @@ impl Shell {
             heard: None,
             review: None,
             trouble: String::new(),
+            keys: None,
         })
+    }
+
+    /// Register the three global keys, replacing whatever was registered.
+    ///
+    /// Called at startup and after every save, because a key that was changed
+    /// and not re-registered is a key the window shows and the desktop has
+    /// never heard of.
+    fn rebind(&mut self) {
+        // Dropped FIRST. The old registration owns the combination, and
+        // registering the same one twice is a failure on every platform.
+        self.keys = None;
+        let (keys, advice) = Keys::bind(
+            self.settings.talk_key(),
+            self.settings.clipboard_key(),
+            self.settings.stop_key(),
+        );
+        self.keys = keys;
+        self.advice.extend(advice);
+    }
+
+    /// Act on whatever the global keys have done.
+    fn keys_since(&mut self) {
+        let Some(keys) = self.keys.as_ref() else {
+            return;
+        };
+        let happened = keys.since();
+        for one in happened {
+            match one {
+                // The flag, not a message. See `Shared::hold`: a level cannot
+                // be missed the way an event can, and a missed key-down would
+                // be a recording that never starts and never explains itself.
+                Pressed::TalkDown => {
+                    if let Some(running) = self.running.as_ref() {
+                        running.hold(true);
+                    }
+                }
+                Pressed::TalkUp => {
+                    if let Some(running) = self.running.as_ref() {
+                        running.hold(false);
+                    }
+                }
+                Pressed::Clipboard => self.say_clipboard(),
+                Pressed::Stop => {
+                    if let Some(running) = self.running.as_ref() {
+                        running.hush();
+                    }
+                }
+            }
+        }
     }
 
     /// Whether the form asks for something different from what is running.
@@ -299,6 +355,9 @@ impl Shell {
         self.saved = self.editing.clone();
         self.trouble.clear();
         self.replan();
+        // After `replan`, so the keys registered are the ones in the file that
+        // was just written rather than the ones from before it.
+        self.rebind();
 
         // Stopped and started, not adjusted. Half these settings name a model
         // that has to be loaded, and a change that reached the voice but not
@@ -512,7 +571,8 @@ pub fn run(places: Places) -> Result<(), UiFault> {
     let tray = Tray::new().map_err(|why| UiFault::Window(why.to_string()))?;
 
     {
-        let held = shell.borrow();
+        let mut held = shell.borrow_mut();
+        held.rebind();
         form::show(&window, &held.editing, &held.found);
         held.render(&window);
     }
@@ -899,6 +959,7 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
             return;
         };
         let mut shell = held.borrow_mut();
+        shell.keys_since();
         let moved = shell.catch_up(&window);
         window.set_review_countdown(shell.countdown().as_str().into());
         tray.set_doing(window.get_doing());
