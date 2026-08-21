@@ -260,14 +260,11 @@ pub const fn task_for(settings: &Settings) -> WhisperTask {
 
 /// Whether CUDA's runtime libraries can actually be loaded.
 ///
-/// Not "does this machine have an NVIDIA card". The only question that matters
-/// is whether `CTranslate2` can open cuBLAS and cuDNN, and the only honest way
-/// to answer it is to try — which is what happens when a model is loaded on
-/// `Device::CUDA`.
-///
-/// Compiled without the `cuda` feature there is nothing to load, so the answer
-/// is a flat no and the binary runs on the processor. That is the whole
-/// packaging decision: one build, both outcomes.
-const fn cuda_is_usable() -> bool {
-    cfg!(feature = "cuda")
+/// Not "does this machine have an NVIDIA card", and no longer "was this build
+/// compiled with CUDA" either — that was a placeholder, and it was the exact
+/// shape of claim this project exists to stop making. It asks the loader,
+/// which is what `CTranslate2` will do moments later, in the same way. See
+/// [`voice2tts_models::cuda`].
+fn cuda_is_usable() -> bool {
+    voice2tts_models::cuda::usable().is_yes()
 }

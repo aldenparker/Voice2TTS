@@ -9,9 +9,14 @@
 //!
 //! # The three rules
 //!
-//! **A checksum is not optional.** [`Wanted`] cannot be built without one, so
-//! "the file did not publish a hash so we skipped verification" is not a
-//! sentence this codebase can say.
+//! **A checksum is not optional.** [`Wanted`] cannot be built without saying
+//! how the file will be checked, so "it did not publish a hash so we skipped
+//! verification" is not a sentence this codebase can say by accident. The one
+//! file that genuinely has no usable digest -- a Piper voice config, which
+//! Hugging Face stores as a git blob and reports a SHA-1 of -- goes through
+//! [`Wanted::proved_by_use`], which requires naming the thing that proves it
+//! instead. A `grep` for that constructor finds every such case; a `grep` for
+//! an empty string would not.
 //!
 //! **Nothing is written where it will be read until it is whole.** Downloads go
 //! to `<name>.part` and are renamed only after the hash matches, so an
@@ -383,6 +388,36 @@ pub fn from_tgz(archive: &Path, name: &str, to: &Path) -> Result<(), FetchFault>
 /// Hashed as it is written rather than read back afterwards: the point is to
 /// know what arrived, and reading the file back would measure what the disk
 /// gave us instead.
+/// Fetch a small document into memory.
+///
+/// For the two things that are answers rather than files: a releases index and
+/// a digest beside an installer. Bounded, because a URL that turns out to serve
+/// a gigabyte should be a message rather than an app that swells until the
+/// machine stops.
+///
+/// # Errors
+///
+/// [`FetchFault::Network`] naming the URL.
+pub fn text(url: &str) -> Result<String, FetchFault> {
+    let failed = |why: String| FetchFault::Network {
+        url: url.to_owned(),
+        why,
+    };
+    let response = ureq::get(url)
+        // GitHub refuses a request with no user agent, and a request that does
+        // not say who it is is a request nobody can rate-limit fairly.
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|why| failed(why.to_string()))?;
+    response
+        .into_body()
+        .read_to_string()
+        .map_err(|why| failed(why.to_string()))
+}
+
+/// How this app introduces itself.
+const USER_AGENT: &str = concat!("Voice2TTS/", env!("CARGO_PKG_VERSION"));
+
 fn stream_to(url: &str, to: &Path) -> Result<String, FetchFault> {
     let failed = |why: String| FetchFault::Network {
         url: url.to_owned(),

@@ -8154,6 +8154,7 @@ dependencies = [
  "espeak-rs",
  "flate2",
  "jpreprocess",
+ "libloading 0.8.9",
  "mel_spec",
  "ndarray 0.16.1",
  "ort",
