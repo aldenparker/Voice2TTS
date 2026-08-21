@@ -20,7 +20,7 @@ use voice2tts_core::settings::{RawSettings, Settings};
 /// Why the settings file could not be read.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub(crate) enum SettingsFault {
+pub enum SettingsFault {
     /// The file is there and cannot be read.
     #[error("{path} cannot be read: {why}")]
     Unreadable {
@@ -57,7 +57,7 @@ pub(crate) enum SettingsFault {
 ///
 /// [`SettingsFault`] when a file exists and cannot be used. A file that does
 /// not exist is not an error; it is a first run.
-pub(crate) fn load(path: &Path) -> Result<(Settings, Vec<Advice>), SettingsFault> {
+pub fn load(path: &Path) -> Result<(Settings, Vec<Advice>), SettingsFault> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => {

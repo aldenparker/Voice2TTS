@@ -14,24 +14,20 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use voice2tts_audio::devices::Chosen;
 use voice2tts_audio::{resample, wav};
 use voice2tts_core::advice::Advice;
-use voice2tts_core::endpoint::Endpointing;
-use voice2tts_core::language::Language;
-use voice2tts_core::modes::{RecognitionMode, WhisperTask};
 use voice2tts_core::pcm::SampleRate;
-use voice2tts_core::plan::{self, Plan, Speakable, Voice};
-use voice2tts_core::settings::{Settings, Translation};
-use voice2tts_core::substitutions::Substituter;
+use voice2tts_core::plan::{self, Speakable};
+use voice2tts_core::settings::Settings;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::runtime::{self, Onnx};
 use voice2tts_models::synth::Synthesiser;
 use voice2tts_models::voices::Catalogue;
 
-use crate::configuration;
-use crate::paths::Places;
 use crate::report;
+use voice2tts_engine::assemble;
+use voice2tts_engine::configuration;
+use voice2tts_engine::places::Places;
 
 /// Anything a subcommand can fail with.
 ///
@@ -44,6 +40,9 @@ pub(crate) enum Fault {
     /// The settings could not be read.
     #[error(transparent)]
     Settings(#[from] configuration::SettingsFault),
+    /// The graph could not be built from these settings.
+    #[error(transparent)]
+    Start(#[from] voice2tts_engine::assemble::StartFault),
     /// ONNX Runtime could not be loaded.
     #[error(transparent)]
     Onnx(#[from] voice2tts_models::runtime::OnnxFault),
@@ -418,96 +417,23 @@ pub(crate) fn run(
 ) -> Result<(), Fault> {
     use voice2tts_engine::events::Source;
     use voice2tts_engine::link::Waited;
-    use voice2tts_engine::session::Session;
-    use voice2tts_engine::stages::{Composing, Listening, Recognising, Speaking};
 
     let settings = settings_of(places)?;
     let runtime = Onnx::load(Some(places.root()))?;
 
-    // Everything is proved before a thread starts. A graph that comes up and
-    // then reports that it has no voice is a graph somebody has to stop again.
-    let (catalogue, advice) = Catalogue::scan(&places.voices());
-    announce(&advice);
-    let Some(key) = settings.voice() else {
-        return Err(Fault::NoVoice {
-            what: "No voice is chosen".to_owned(),
-        });
-    };
-    let Some(voice) = catalogue.find(key) else {
-        return Err(Fault::NoVoice {
-            what: format!("The voice {key:?} is not installed"),
-        });
-    };
-
-    let plan = build_plan(places, &settings, runtime, None);
+    // The plan first, and shown. Everything after this point was decided by
+    // something the person can read on the screen above it.
+    let plan = assemble::plan_for(places, &settings, runtime, None);
     for line in plan.describe() {
         report::line(&line);
     }
     announce(plan.advice());
 
-    let (device, gpu_advice) = runtime::choose_device(settings.device(), cuda_is_usable());
-    if let Some(one) = gpu_advice {
-        announce(std::slice::from_ref(&one));
-    }
-
-    // Loaded from the route the plan chose, so the chain and the plan cannot
-    // disagree about what is going to happen. `None` when nothing is being
-    // translated, or when the recogniser is doing it.
-    let chain = match plan.route() {
-        Some(route) => Some(voice2tts_models::translate::Chain::load(
-            route,
-            &places.translations(),
-            device,
-            settings.threads(),
-        )?),
-        None => None,
-    };
-
-    let (source_rules, source_advice) = Substituter::compile(settings.source_rules());
-    let (target_rules, target_advice) = Substituter::compile(settings.target_rules());
-    announce(&source_advice);
-    announce(&target_advice);
-
-    let session = Session::builder()
-        .listening(Listening::new(
-            Chosen::from_setting(settings.microphone()),
-            Endpointing::default(),
-            places.root().join("silero_vad.onnx"),
-            runtime,
-        ))
-        .recognising(
-            Recognising::builder()
-                .model(places.model(settings.model()))
-                .device(device)
-                .compute(settings.compute())
-                .language(settings.heard())
-                .task(task_for(&settings))
-                .beam(settings.beam())
-                .threads(settings.threads())
-                .build(),
-        )
-        .composing(Composing::new(
-            source_rules,
-            target_rules,
-            chain,
-            plan.spoken(),
-        ))
-        .speaking(Speaking::new(
-            voice.clone(),
-            Chosen::from_setting(settings.speaker()),
-            settings.monitor_gain(),
-            runtime,
-        ))
-        // The recognition mode changes the shape of the graph rather than a
-        // flag inside it. `Settings::parse` has already refused streaming under
-        // push-to-talk, so this is a choice that has been checked.
-        .maybe_overlapping(match settings.recognition() {
-            RecognitionMode::Sentence => None,
-            RecognitionMode::Streaming => {
-                Some(voice2tts_core::streaming::Streaming::default())
-            }
-        })
-        .build();
+    // Built by the engine, not here. The settings window builds a session the
+    // same way from the same function, which is what stops the two of them
+    // coming to disagree about what the app is doing -- 0.7's actual disease.
+    let (session, advice) = assemble::session_for(places, &settings, &plan, runtime)?;
+    announce(&advice);
 
     let running = session.start();
     report::line("Running. Speak into the microphone; press Ctrl+C to stop.");
@@ -555,7 +481,7 @@ pub(crate) fn run(
 pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
     let settings = settings_of(places)?;
     let runtime = Onnx::load(Some(places.root()))?;
-    let plan = build_plan(places, &settings, runtime, None);
+    let plan = assemble::plan_for(places, &settings, runtime, None);
     for line in plan.describe() {
         report::line(&line);
     }
@@ -583,7 +509,7 @@ pub(crate) fn transcribe(
     );
 
     let directory = model.unwrap_or_else(|| places.model(settings.model()));
-    let (device, gpu_advice) = runtime::choose_device(settings.device(), cuda_is_usable());
+    let (device, gpu_advice) = assemble::device_for(&settings);
     if let Some(one) = gpu_advice {
         announce(std::slice::from_ref(&one));
     }
@@ -595,7 +521,7 @@ pub(crate) fn transcribe(
     // its rate a loud failure instead of a voice at half speed.
     let at_rate = resample::to(&heard, recogniser.rate())?;
 
-    let task = task_for(&settings);
+    let task = assemble::task_for(&settings);
     let transcript = recogniser.hear(&at_rate, settings.heard(), task, settings.beam())?;
     match &transcript {
         Transcript::Words(text) => report::line(text),
@@ -639,7 +565,7 @@ pub(crate) fn say(
 
     // The plan before the work, so "this voice speaks German and your text is
     // English" is said before the audio is made rather than after it is heard.
-    let plan = build_plan(places, &settings, runtime, Some(&key));
+    let plan = assemble::plan_for(places, &settings, runtime, Some(&key));
     announce(plan.advice());
 
     let mut synth = Synthesiser::load(installed, runtime)?;
@@ -657,103 +583,6 @@ pub(crate) fn say(
         written.rate()
     ));
     Ok(())
-}
-
-/// Build the plan, filling in the three things `core` cannot look up.
-///
-/// The voice library it is given holds the chosen voice — proved by loading —
-/// and any candidate replacement in the language that will actually be spoken.
-/// Every other installed voice is left out on purpose: suggesting one we have
-/// not loaded is exactly the "present means working" claim this app stopped
-/// making.
-fn build_plan(
-    places: &Places,
-    settings: &Settings,
-    runtime: Onnx,
-    override_voice: Option<&str>,
-) -> Plan {
-    let (catalogue, _advice) = Catalogue::scan(&places.voices());
-    let recogniser = plan::Recogniser::from_name(settings.model());
-
-    let chosen = override_voice.or_else(|| settings.voice());
-    let mut library = Vec::new();
-    if let Some(key) = chosen
-        && let Some(installed) = catalogue.find(key)
-    {
-        library.push(Voice::new(
-            key,
-            installed.config().speaks(),
-            voice2tts_models::synth::prove(installed, runtime),
-        ));
-    }
-
-    // A replacement is only worth naming if it works, so it is proved too —
-    // one voice, not the whole library, because that is all the plan needs.
-    let wanted = wanted_language(settings);
-    if let Some(candidate) = catalogue
-        .speaking(wanted)
-        .into_iter()
-        .find(|installed| Some(installed.key()) != chosen)
-    {
-        library.push(Voice::new(
-            candidate.key(),
-            candidate.config().speaks(),
-            voice2tts_models::synth::prove(candidate, runtime),
-        ));
-    }
-
-    // The route is worked out from what is actually installed, by `core`, from
-    // a list `models` supplied. That is the layering rule: 0.7's `route`
-    // imported the translation catalogue, which is why its tests needed models
-    // on disk.
-    let route = match settings.translation() {
-        Translation::Models { source, target } => plan::route(
-            &voice2tts_models::translate::hops(&places.translations()),
-            source,
-            target,
-            Language::English,
-        ),
-        Translation::Off | Translation::Recogniser { .. } => None,
-    };
-
-    plan::with_voice(settings, &recogniser, &library, route, override_voice)
-}
-
-/// The language the voice will have to pronounce, before the plan is built.
-///
-/// A small duplicate of what [`plan::build`] works out for itself — it exists
-/// only to pick which candidate voice to prove, and proving one is the thing
-/// that has to happen *before* the plan.
-const fn wanted_language(settings: &Settings) -> Language {
-    use voice2tts_core::settings::Translation;
-    match settings.translation() {
-        Translation::Off => settings.heard().language(),
-        Translation::Recogniser { .. } => Language::English,
-        Translation::Models { target, .. } => target,
-    }
-}
-
-/// Which task the recogniser is asked for.
-const fn task_for(settings: &Settings) -> WhisperTask {
-    use voice2tts_core::settings::Translation;
-    match settings.translation() {
-        Translation::Recogniser { .. } => WhisperTask::Translate,
-        Translation::Off | Translation::Models { .. } => WhisperTask::Transcribe,
-    }
-}
-
-/// Whether CUDA's runtime libraries can actually be loaded.
-///
-/// Not "does this machine have an NVIDIA card". The only question that matters
-/// is whether `CTranslate2` can open cuBLAS and cuDNN, and the only honest way
-/// to answer it is to try — which is what happens when a model is loaded on
-/// `Device::CUDA`.
-///
-/// Compiled without the `cuda` feature there is nothing to load, so the answer
-/// is a flat no and the binary runs on the processor. That is the whole
-/// packaging decision: one build, both outcomes.
-const fn cuda_is_usable() -> bool {
-    cfg!(feature = "cuda")
 }
 
 #[cfg(test)]

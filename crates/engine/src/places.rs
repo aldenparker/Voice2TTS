@@ -29,14 +29,14 @@ const OVERRIDE: &str = "VOICE2TTS_DATA";
 /// in 0.7.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub(crate) struct Places {
+pub struct Places {
     root: PathBuf,
 }
 
 /// Why the app cannot work out where to put anything.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub(crate) enum PlacesFault {
+pub enum PlacesFault {
     /// The platform has no user data directory, which on Windows means the
     /// profile is broken and on Linux means neither `$XDG_DATA_HOME` nor
     /// `$HOME` is set.
@@ -62,7 +62,7 @@ impl Places {
     ///
     /// [`PlacesFault`] when the platform offers nowhere to write, or when what
     /// it offers cannot be created.
-    pub(crate) fn find() -> Result<Self, PlacesFault> {
+    pub fn find() -> Result<Self, PlacesFault> {
         // An empty override is treated as an absent one. Somebody clearing the
         // variable in a shell profile should get the default, not a data
         // directory at the root of the filesystem.
@@ -83,7 +83,7 @@ impl Places {
     /// # Errors
     ///
     /// [`PlacesFault::Unwritable`] when the tree cannot be created.
-    pub(crate) fn at(root: PathBuf) -> Result<Self, PlacesFault> {
+    pub fn at(root: PathBuf) -> Result<Self, PlacesFault> {
         let places = Self { root };
         for directory in [
             places.root.clone(),
@@ -103,37 +103,37 @@ impl Places {
     /// The top of the tree. Everything else is under it, so a bug report can
     /// name one path and a support answer can say "delete that".
     #[must_use]
-    pub(crate) fn root(&self) -> &Path {
+    pub fn root(&self) -> &Path {
         &self.root
     }
 
     /// The settings file.
     #[must_use]
-    pub(crate) fn settings(&self) -> PathBuf {
+    pub fn settings(&self) -> PathBuf {
         self.root.join("settings.toml")
     }
 
     /// Piper voices: `<key>.onnx` and `<key>.onnx.json` side by side.
     #[must_use]
-    pub(crate) fn voices(&self) -> PathBuf {
+    pub fn voices(&self) -> PathBuf {
         self.root.join("voices")
     }
 
     /// Converted Whisper models, one directory each.
     #[must_use]
-    pub(crate) fn models(&self) -> PathBuf {
+    pub fn models(&self) -> PathBuf {
         self.root.join("models")
     }
 
     /// One directory per translation model.
     #[must_use]
-    pub(crate) fn translations(&self) -> PathBuf {
+    pub fn translations(&self) -> PathBuf {
         self.root.join("translate")
     }
 
     /// Where the rotating log goes.
     #[must_use]
-    pub(crate) fn logs(&self) -> PathBuf {
+    pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }
 
@@ -141,7 +141,7 @@ impl Places {
     /// that is [`voice2tts_models::recognise::Recogniser::load`]'s job, and it
     /// finds out by loading rather than by looking.
     #[must_use]
-    pub(crate) fn model(&self, name: &str) -> PathBuf {
+    pub fn model(&self, name: &str) -> PathBuf {
         self.models().join(name)
     }
 }

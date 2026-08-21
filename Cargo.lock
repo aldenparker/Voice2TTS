@@ -4465,7 +4465,9 @@ version = "0.8.0"
 dependencies = [
  "bon",
  "ct2rs",
+ "directories",
  "thiserror 2.0.20",
+ "toml",
  "tracing",
  "voice2tts-audio",
  "voice2tts-core",
