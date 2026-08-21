@@ -28,9 +28,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::advice::Advice;
+use crate::advice::{Advice, Where};
 use crate::language::{Heard, Language};
-use crate::modes::{RecognitionMode, TriggerMode};
+use crate::modes::{RecognitionMode, TriggerMode, UnknownValue};
+use crate::substitutions::Rule;
 use crate::units::{BeamSize, Gain, ReviewTimeout};
 
 /// How speech gets from one language to another, if at all.
@@ -66,8 +67,13 @@ impl Translation {
     /// `None` when nothing is being translated, in which case the recognition
     /// language setting decides and this type has no opinion.
     #[must_use]
-    pub fn source(self) -> Option<Heard> {
-        todo!("the source of the two translating variants; see the tests")
+    pub const fn source(self) -> Option<Heard> {
+        match self {
+            Self::Off => None,
+            Self::Models { source, .. } | Self::Recogniser { source } => {
+                Some(Heard::new(source))
+            }
+        }
     }
 
     /// Whether a downloaded chain has to be loaded.
@@ -76,8 +82,40 @@ impl Translation {
     /// asking the wrong one of those two questions is how a 0.7 config came to
     /// translate twice.
     #[must_use]
-    pub fn needs_chain(self) -> bool {
-        todo!("Models, and nothing else")
+    pub const fn needs_chain(self) -> bool {
+        match self {
+            Self::Models { .. } => true,
+            Self::Off | Self::Recogniser { .. } => false,
+        }
+    }
+}
+
+/// Which of the three ways of translating the file asked for.
+///
+/// Private, and it exists only for the length of [`RawSettings::parse`]. The
+/// public type is [`Translation`], whose variants carry their data — but a file
+/// stores a bare word, and the word has to be read before there is anything to
+/// attach to it. Keeping the two apart is what stops "models" and "no target"
+/// ever being held at the same time by anything the rest of the app can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Method {
+    #[default]
+    Off,
+    Models,
+    Recogniser,
+}
+
+impl Method {
+    const CODES: &'static [&'static str] = &["off", "models", "recogniser"];
+
+    fn parse(text: &str) -> Result<Self, UnknownValue> {
+        let trimmed = text.trim();
+        match trimmed.to_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "models" => Ok(Self::Models),
+            "recogniser" => Ok(Self::Recogniser),
+            _ => Err(UnknownValue::new(trimmed, Self::CODES)),
+        }
     }
 }
 
@@ -94,29 +132,31 @@ pub struct Settings {
     translation: Translation,
     /// The language spoken, when nothing is being translated.
     speaking: Heard,
-    voice: String,
+    voice: Option<String>,
     beam: BeamSize,
     review: Option<ReviewTimeout>,
     monitor_gain: Gain,
+    source_rules: Vec<Rule>,
+    target_rules: Vec<Rule>,
 }
 
 impl Settings {
     /// How speech is started.
     #[must_use]
-    pub fn trigger(&self) -> TriggerMode {
-        todo!("return the stored value")
+    pub const fn trigger(&self) -> TriggerMode {
+        self.trigger
     }
 
     /// When recognition happens.
     #[must_use]
-    pub fn recognition(&self) -> RecognitionMode {
-        todo!("return the stored value")
+    pub const fn recognition(&self) -> RecognitionMode {
+        self.recognition
     }
 
     /// Whether and how speech is translated.
     #[must_use]
-    pub fn translation(&self) -> Translation {
-        todo!("return the stored value")
+    pub const fn translation(&self) -> Translation {
+        self.translation
     }
 
     /// The language the recogniser must understand.
@@ -125,20 +165,29 @@ impl Settings {
     /// recognition-language setting when not. One question, one answer — 0.7
     /// had two fields for this and five places that combined them differently.
     #[must_use]
-    pub fn heard(&self) -> Heard {
-        todo!("translation source if translating, otherwise `speaking`")
+    pub const fn heard(&self) -> Heard {
+        match self.translation.source() {
+            Some(source) => source,
+            None => self.speaking,
+        }
     }
 
     /// The voice key, as it appears in the voices directory.
+    ///
+    /// `None` on a fresh install, where no voice has been downloaded yet. An
+    /// `Option` rather than an empty string because 0.7's `tts.py` treated the
+    /// two the same, loaded whichever voice sorted first, and left the setting
+    /// pointing at the absent one — so every later language check reasoned
+    /// about a voice that was not the one speaking.
     #[must_use]
-    pub fn voice(&self) -> &str {
-        todo!("return the stored value")
+    pub fn voice(&self) -> Option<&str> {
+        self.voice.as_deref()
     }
 
     /// How many candidates the recogniser carries.
     #[must_use]
-    pub fn beam(&self) -> BeamSize {
-        todo!("return the stored value")
+    pub const fn beam(&self) -> BeamSize {
+        self.beam
     }
 
     /// How long to wait for approval, or `None` when review is off.
@@ -147,14 +196,34 @@ impl Settings {
     /// is no timeout" is the state that held 0.7's pipeline open forever, and
     /// it is not expressible here.
     #[must_use]
-    pub fn review(&self) -> Option<ReviewTimeout> {
-        todo!("return the stored value")
+    pub const fn review(&self) -> Option<ReviewTimeout> {
+        self.review
     }
 
     /// The local monitor's gain.
     #[must_use]
-    pub fn monitor_gain(&self) -> Gain {
-        todo!("return the stored value")
+    pub const fn monitor_gain(&self) -> Gain {
+        self.monitor_gain
+    }
+
+    /// Rules that fix what the recogniser misheard.
+    ///
+    /// They correct the words that were actually said, so they run **before**
+    /// translation — otherwise the translator faithfully carries the mistake
+    /// across. See [`crate::substitutions`].
+    #[must_use]
+    pub fn source_rules(&self) -> &[Rule] {
+        &self.source_rules
+    }
+
+    /// Rules that fix what the voice says badly.
+    ///
+    /// Pronunciation is a property of the output language, so these run
+    /// **after** translation. With translation off the two lists run back to
+    /// back over the same text.
+    #[must_use]
+    pub fn target_rules(&self) -> &[Rule] {
+        &self.target_rules
     }
 }
 
@@ -181,6 +250,36 @@ pub struct RawSettings {
     pub review_seconds: Option<u16>,
     /// 0.0 to 4.0.
     pub monitor_gain: Option<f32>,
+    /// Rules applied to the transcript, before any translation.
+    pub source_rules: Option<Vec<Rule>>,
+    /// Rules applied to the text reaching the voice, after any translation.
+    pub target_rules: Option<Vec<Rule>>,
+}
+
+/// Read one closed-set value, or take the default and say why.
+///
+/// Every string-valued setting shares this shape: absent is not a problem,
+/// present-and-unrecognised is. Written once, because writing it five times is
+/// five chances for one of them to fall back quietly — which is exactly what
+/// `config.validate()` did to `stt.device`, `stt.compute_type` and `log_level`.
+fn or_default<T, F>(raw: Option<&String>, read: F, at: Where, advice: &mut Vec<Advice>) -> T
+where
+    T: Default,
+    F: Fn(&str) -> Result<T, UnknownValue>,
+{
+    let Some(text) = raw else {
+        return T::default();
+    };
+    match read(text) {
+        Ok(value) => value,
+        Err(unknown) => {
+            advice.push(Advice::serious(
+                format!("{unknown}. Using the default instead."),
+                at,
+            ));
+            T::default()
+        }
+    }
 }
 
 impl RawSettings {
@@ -192,8 +291,226 @@ impl RawSettings {
     /// expected to show it.
     #[must_use]
     pub fn parse(self) -> (Settings, Vec<Advice>) {
-        todo!("check each field, collect Advice, never fail; see the tests")
+        let mut advice = Vec::new();
+
+        let trigger = or_default(
+            self.trigger.as_ref(),
+            TriggerMode::parse,
+            Where::Triggers,
+            &mut advice,
+        );
+        let asked = or_default(
+            self.recognition.as_ref(),
+            RecognitionMode::parse,
+            Where::Recognition,
+            &mut advice,
+        );
+        let speaking = or_default(
+            self.speaking.as_ref(),
+            Language::parse,
+            Where::Recognition,
+            &mut advice,
+        );
+        let method = or_default(
+            self.translate.as_ref(),
+            Method::parse,
+            Where::Translate,
+            &mut advice,
+        );
+
+        // Not `or_default`: there is no sensible default target, and inventing
+        // one would be the app choosing a language to speak on the user's
+        // behalf. Absent stays absent, and the method decides what that means.
+        let target = self.target.as_ref().and_then(|text| {
+            Language::parse(text)
+                .map_err(|unknown| {
+                    advice.push(Advice::serious(
+                        format!("{unknown}. There is no target language."),
+                        Where::Translate,
+                    ));
+                })
+                .ok()
+        });
+
+        let translation = plan_translation(method, speaking, target, &mut advice);
+        let recognition = settle_recognition(asked, trigger, &mut advice);
+        let beam = settle_beam(self.beam, &mut advice);
+        let review = settle_review(self.review_seconds, &mut advice);
+        let monitor_gain = settle_gain(self.monitor_gain, &mut advice);
+
+        let settings = Settings {
+            trigger,
+            recognition,
+            translation,
+            speaking: Heard::new(speaking),
+            voice: self.voice,
+            beam,
+            review,
+            monitor_gain,
+            source_rules: self.source_rules.unwrap_or_default(),
+            target_rules: self.target_rules.unwrap_or_default(),
+        };
+        (settings, advice)
     }
+}
+
+/// Turn a bare word plus two loose languages into a shape that cannot lie.
+///
+/// This is the whole point of the module in one function. Three fields go in,
+/// any combination of which the file may contain; one value comes out, and the
+/// combinations that made no sense have been refused out loud rather than
+/// carried around to be misread later.
+fn plan_translation(
+    method: Method,
+    speaking: Language,
+    target: Option<Language>,
+    advice: &mut Vec<Advice>,
+) -> Translation {
+    match method {
+        Method::Off => {
+            if let Some(target) = target {
+                advice.push(Advice::note(
+                    format!(
+                        "Translation is off, so the target language {target} is not in use."
+                    ),
+                    Where::Translate,
+                ));
+            }
+            Translation::Off
+        }
+        Method::Recogniser => {
+            if let Some(target) = target {
+                advice.push(Advice::note(format!(
+                    "The recogniser only ever translates into English, so the target language \
+                     {target} is not in use. Choose the downloaded models to reach it."
+                ), Where::Translate));
+            }
+            if speaking == Language::English {
+                advice.push(Advice::note(
+                    "The recogniser is set to translate English into English, which is the same \
+                     as translating nothing."
+                        .to_owned(),
+                    Where::Translate,
+                ));
+            }
+            Translation::Recogniser { source: speaking }
+        }
+        Method::Models => match target {
+            None => {
+                advice.push(Advice::serious(
+                    "Translating with downloaded models needs a target language and none is set. \
+                     Speech will be spoken as it was said."
+                        .to_owned(),
+                    Where::Translate,
+                ));
+                Translation::Off
+            }
+            Some(target) if target == speaking => {
+                advice.push(Advice::note(
+                    format!("Both ends of the translation are {target}, so there is nothing to translate."),
+                    Where::Translate,
+                ));
+                Translation::Off
+            }
+            Some(target) => Translation::Models {
+                source: speaking,
+                target,
+            },
+        },
+    }
+}
+
+/// Refuse streaming when nothing can tell it that speech has started.
+///
+/// Streaming needs to know when a person *begins* talking. Push-to-talk only
+/// ever hands over a recording that is already finished, so there is nothing
+/// left to stream. 0.7 accepted the pair and logged a line nobody read, which
+/// meant choosing streaming under push-to-talk changed nothing and said
+/// nothing — the worst of the two available failures.
+fn settle_recognition(
+    asked: RecognitionMode,
+    trigger: TriggerMode,
+    advice: &mut Vec<Advice>,
+) -> RecognitionMode {
+    match asked {
+        RecognitionMode::Sentence => asked,
+        RecognitionMode::Streaming if trigger.detects_speech() => asked,
+        RecognitionMode::Streaming => {
+            advice.push(Advice::serious(
+                "Streaming recognition needs to hear speech start, and push-to-talk only hands \
+                 over a finished recording. Recognising whole sentences instead — turn on \
+                 automatic detection to stream."
+                    .to_owned(),
+                Where::Recognition,
+            ));
+            RecognitionMode::Sentence
+        }
+    }
+}
+
+/// Pull a beam width back into range, out loud.
+fn settle_beam(asked: Option<u8>, advice: &mut Vec<Advice>) -> BeamSize {
+    let Some(asked) = asked else {
+        return BeamSize::default();
+    };
+    let held = asked.clamp(1_u8, 10_u8);
+    if held != asked {
+        advice.push(Advice::note(
+            format!(
+                "A beam of {asked} is outside the useful range of 1 to 10; using {held}."
+            ),
+            Where::Advanced,
+        ));
+    }
+    BeamSize::try_new(held).unwrap_or_default()
+}
+
+/// Decide whether there is a review window at all, and how long it waits.
+///
+/// Zero is documented as *off*, not as *no timeout*. That distinction is the
+/// 0.7 bug: `threading.Event.wait(0)` means wait forever, so a review dialog
+/// lost behind a fullscreen game held the pipeline open until the app was
+/// killed — in the one feature whose purpose is that nothing unreviewed is
+/// spoken. Off is `None` here, and `None` has no `wait` to call.
+fn settle_review(asked: Option<u16>, advice: &mut Vec<Advice>) -> Option<ReviewTimeout> {
+    let asked = match asked {
+        None | Some(0_u16) => return None,
+        Some(seconds) => seconds,
+    };
+    let held = asked.min(600_u16);
+    if held != asked {
+        advice.push(Advice::note(
+            format!("A review window of {asked} seconds is longer than the ten-minute maximum; using {held}."),
+            Where::Advanced,
+        ));
+    }
+    ReviewTimeout::try_new(held).ok()
+}
+
+/// Pull the monitor gain back into range, or refuse a number that is not one.
+///
+/// A NaN is treated as a fault rather than something to clamp: it cannot be
+/// compared into range, and in 0.7 it propagated through the mixer and reached
+/// the sound card as silence with nothing anywhere reporting a problem.
+fn settle_gain(asked: Option<f32>, advice: &mut Vec<Advice>) -> Gain {
+    let Some(asked) = asked else {
+        return Gain::default();
+    };
+    if !asked.is_finite() {
+        advice.push(Advice::serious(
+            format!("A monitor gain of {asked} is not a number; using the default."),
+            Where::Audio,
+        ));
+        return Gain::default();
+    }
+    let held = asked.clamp(0.0_f32, 4.0_f32);
+    if !(0.0_f32..=4.0_f32).contains(&asked) {
+        advice.push(Advice::note(
+            format!("A monitor gain of {asked} is outside 0.0 to 4.0; using {held}."),
+            Where::Audio,
+        ));
+    }
+    Gain::try_new(held).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -366,9 +683,96 @@ mod tests {
     /// An unknown key is the user's typo, not ours. `deny_unknown_fields`
     /// catches it at the TOML layer rather than silently ignoring a setting
     /// somebody believes they have changed.
+    /// The two lists are separate because translation sits between them, and a
+    /// file that carries both has to come back with both.
+    #[test]
+    fn the_two_rule_lists_survive_the_round_trip() {
+        let (settings, advice) = parse(
+            r#"
+            [[source_rules]]
+            pattern = "alden"
+            replacement = "Alden"
+
+            [[target_rules]]
+            pattern = "Piper"
+            replacement = "Pyper"
+            matching = "anywhere"
+            enabled = false
+            "#,
+        );
+        assert!(advice.is_empty(), "{advice:?}");
+        assert_eq!(settings.source_rules().len(), 1);
+        assert_eq!(settings.source_rules()[0].pattern(), "alden");
+        assert!(settings.source_rules()[0].enabled(), "on unless turned off");
+        assert_eq!(settings.target_rules().len(), 1);
+        assert!(!settings.target_rules()[0].enabled());
+    }
+
     #[test]
     fn a_misspelled_key_is_not_silently_ignored() {
         let bad = toml::from_str::<RawSettings>(r#"triggr = "vad""#);
         assert!(bad.is_err(), "a typo has to be visible, not absorbed");
+    }
+
+    /// Translating with models and no target is a request the app cannot
+    /// honour. It falls back to speaking what was said, and says so -- the
+    /// alternative is a translate mode that silently is not one.
+    #[test]
+    fn models_without_a_target_is_refused_not_half_done() {
+        let (settings, advice) = parse(r#"translate = "models""#);
+        assert_eq!(settings.translation(), Translation::Off);
+        assert!(
+            advice.iter().any(Advice::is_serious),
+            "silently not translating is the bug: {advice:?}"
+        );
+    }
+
+    /// A voice nobody has chosen is `None`, not `""`. 0.7 treated the two
+    /// alike, loaded whichever voice sorted first, and left the setting
+    /// pointing at the absent one.
+    #[test]
+    fn no_voice_chosen_is_not_an_empty_voice() {
+        let (fresh, _) = parse("");
+        assert_eq!(fresh.voice(), None);
+
+        let (chosen, _) = parse(r#"voice = "en_US-amy-medium""#);
+        assert_eq!(chosen.voice(), Some("en_US-amy-medium"));
+    }
+
+    /// NaN cannot be clamped into range, so it is refused rather than repaired.
+    /// In 0.7 it reached the mixer and the card played silence.
+    #[test]
+    fn a_gain_that_is_not_a_number_is_refused() {
+        let (settings, advice) = parse("monitor_gain = nan");
+        assert_eq!(settings.monitor_gain(), Gain::default());
+        assert!(
+            advice.iter().any(Advice::is_serious),
+            "silence with no explanation is the bug: {advice:?}"
+        );
+    }
+
+    /// Every repair names somewhere to go. A repair the user cannot find is a
+    /// repair they cannot undo.
+    #[test]
+    fn every_repair_names_a_place_to_fix_it() {
+        let (_, advice) = parse(
+            r#"
+            trigger = "telepathy"
+            recognition = "clairvoyance"
+            speaking = "xx"
+            translate = "osmosis"
+            beam = 99
+            review_seconds = 9000
+            monitor_gain = 12.0
+            "#,
+        );
+        assert_eq!(advice.len(), 7, "one per damaged field: {advice:?}");
+        for one in &advice {
+            assert!(!one.text().is_empty(), "{one:?}");
+            assert!(
+                one.to_string().ends_with(')'),
+                "the location has to reach the sentence: {one}"
+            );
+        }
     }
 }

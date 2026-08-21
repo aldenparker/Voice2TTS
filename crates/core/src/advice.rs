@@ -45,6 +45,9 @@ pub enum Where {
     Audio,
     /// How speech is started — push to talk, automatic, or both.
     Triggers,
+    /// Substitution rules: what the recogniser misheard, and what the voice
+    /// says badly.
+    Words,
     /// Optional downloads.
     AddOns,
     /// Everything else.
@@ -85,8 +88,12 @@ impl Advice {
     ///
     /// Reach for this when the app will still do broadly what was asked, and
     /// somebody who knows what they are doing might reasonably want it anyway.
-    pub fn note<S: Into<String>>(_text: S, _at: Where) -> Self {
-        todo!("build a Note; see the tests")
+    pub fn note<S: Into<String>>(text: S, at: Where) -> Self {
+        Self {
+            text: text.into(),
+            at,
+            severity: Severity::Note,
+        }
     }
 
     /// The far end will hear something wrong.
@@ -94,26 +101,30 @@ impl Advice {
     /// Reach for this when the difference is audible to the person listening
     /// and they have no way to know why — a German voice reading English, a
     /// recogniser that cannot hear the language being spoken.
-    pub fn serious<S: Into<String>>(_text: S, _at: Where) -> Self {
-        todo!("build a Serious; see the tests")
+    pub fn serious<S: Into<String>>(text: S, at: Where) -> Self {
+        Self {
+            text: text.into(),
+            at,
+            severity: Severity::Serious,
+        }
     }
 
     /// The sentence shown to the user.
     #[must_use]
     pub fn text(&self) -> &str {
-        todo!("return the stored text")
+        &self.text
     }
 
     /// Which part of the interface fixes it.
     #[must_use]
-    pub fn at(&self) -> Where {
-        todo!("return the stored location")
+    pub const fn at(&self) -> Where {
+        self.at
     }
 
     /// How much it matters.
     #[must_use]
-    pub fn severity(&self) -> Severity {
-        todo!("return the stored severity")
+    pub const fn severity(&self) -> Severity {
+        self.severity
     }
 
     /// Whether the far end will hear something wrong.
@@ -122,23 +133,40 @@ impl Advice {
     /// this question, and `severity() == Severity::Serious` written out nine
     /// times is nine chances to write `!=`.
     #[must_use]
-    pub fn is_serious(&self) -> bool {
-        todo!("Serious, and nothing else")
+    pub const fn is_serious(&self) -> bool {
+        matches!(self.severity, Severity::Serious)
     }
 }
 
 impl fmt::Display for Advice {
     /// The sentence, then where to go. This is what reaches a log and a bug
     /// report, so it has to stand alone with no surrounding context.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("the text, then the location in parentheses; see the test")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.text, self.at)
+    }
+}
+
+impl Where {
+    /// The words on the tab, as a person would recognise them.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Recognition => "Recognition",
+            Self::Voice => "Voice",
+            Self::Translate => "Translate",
+            Self::Audio => "Audio",
+            Self::Triggers => "Triggers",
+            Self::Words => "Words",
+            Self::AddOns => "Add-ons",
+            Self::Advanced => "Advanced",
+        }
     }
 }
 
 impl fmt::Display for Where {
     /// The tab name a user would recognise, not the variant name.
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("the words on the tab; see the test")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

@@ -46,6 +46,11 @@ bon = "3.9"
 # genuinely open range.
 nutype = { version = "0.7", features = ["serde"] }
 
+# Substitution rules. Pure computation with no I/O, which is why it is allowed
+# in `core`. The crate has no backreferences in patterns by design, so a rule
+# cannot be made to run in exponential time by somebody typing one.
+regex = "1"
+
 # ===========================================================================
 # THE THREE TENETS, as lints. `crates/README.md` explains them in prose and
 # `CLAUDE.md` binds them for anything working in this tree; this is where they
