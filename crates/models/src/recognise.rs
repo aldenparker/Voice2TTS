@@ -202,6 +202,41 @@ impl Recogniser {
         task: WhisperTask,
         beam: BeamSize,
     ) -> Result<Transcript, RecogniseFault> {
+        self.hear_with(None, audio, language, task, beam)
+    }
+
+    /// Recognise audio that follows text already recognised.
+    ///
+    /// `context` is what was said just before — committed, handed-on words —
+    /// and it reaches the decoder as the previous text, which is how spelling
+    /// and names stay consistent from one streaming stretch to the next (see
+    /// [`crate::whisper`]). Sentence mode uses [`Recogniser::hear`]: every
+    /// utterance there is its own cold start, deliberately, because a prompt
+    /// that carries a mishearing forward is the known way Whisper gets stuck
+    /// repeating one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Recogniser::hear`].
+    pub fn hear_after(
+        &self,
+        context: &str,
+        audio: &Pcm,
+        language: Heard,
+        task: WhisperTask,
+        beam: BeamSize,
+    ) -> Result<Transcript, RecogniseFault> {
+        self.hear_with(Some(context), audio, language, task, beam)
+    }
+
+    fn hear_with(
+        &self,
+        context: Option<&str>,
+        audio: &Pcm,
+        language: Heard,
+        task: WhisperTask,
+        beam: BeamSize,
+    ) -> Result<Transcript, RecogniseFault> {
         let wanted = self.rate();
         if audio.rate() != wanted {
             return Err(RecogniseFault::WrongRate {
@@ -226,7 +261,9 @@ impl Recogniser {
             });
         }
 
-        let text = self.driver.run(audio.samples(), language, task, beam)?;
+        let text = self
+            .driver
+            .run(audio.samples(), language, task, beam, context)?;
         if text.is_empty() {
             tracing::debug!(seconds = held.as_secs_f32(), "real audio, no words");
             return Ok(Transcript::Silence);

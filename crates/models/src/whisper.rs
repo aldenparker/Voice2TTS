@@ -45,6 +45,19 @@
 //! is the difference between a model that can stream on a processor and one
 //! that cannot. `tests/short_input.rs` re-checks both the words and the cost.
 //!
+//! # What was already said is part of the prompt
+//!
+//! Whisper's decoder accepts the previous text as a prefix — `<|startofprev|>`
+//! and its tokens, before `<|startoftranscript|>` — and that is how every
+//! long-form implementation keeps spelling, names and punctuation consistent
+//! from one window to the next. Streaming needs it most: the buffer is cut
+//! into stretches, and without the prompt each stretch starts cold, forgetting
+//! how the last one spelled the name it just heard. `whisper_streaming` feeds
+//! the last two hundred characters of committed text; so does
+//! [`Driver::run`], when it is given any. The prefix is capped at
+//! `PROMPT_TOKENS_KEPT` tokens because the decoder's context has room for 448
+//! and the prompt may take at most half of it.
+//!
 //! # The file the models do not ship
 //!
 //! `preprocessor_config.json` describes the spectrogram, and the Systran
@@ -95,6 +108,14 @@ const CHUNK_FRAMES: usize = 3_000;
 /// a measured number rather than a guess — `tests/short_input.rs` is the
 /// re-check.
 const TAIL_FRAMES: usize = 200;
+
+/// How many tokens of previous text the prompt keeps, at most.
+///
+/// Whisper's decoder context is 448 tokens and the prompt may take at most
+/// half of it less one; faster-whisper uses exactly that bound. Two hundred
+/// leaves room for the four task tokens and is more than two hundred
+/// characters ever tokenise to.
+const PROMPT_TOKENS_KEPT: usize = 200;
 
 /// Encoder inputs are rounded up to whole seconds.
 ///
@@ -175,7 +196,12 @@ impl Driver {
         };
 
         let model = sys::Whisper::new(directory, config).map_err(|why| refused(&why))?;
-        let tokenizer = hf::Tokenizer::new(directory).map_err(|why| refused(&why))?;
+        let mut tokenizer = hf::Tokenizer::new(directory).map_err(|why| refused(&why))?;
+        // Plain tokens from `encode`, not wrapped in the tokenizer's own idea of
+        // a prompt: the Whisper tokenizer's template would add
+        // `<|startoftranscript|>` and friends around any text it encodes, and
+        // the previous-text prefix must carry none of them.
+        let _plain = tokenizer.disable_spacial_token();
 
         // Whisper's mel filter bank, computed rather than read: the file that
         // would carry it is the one these models do not ship.
@@ -227,6 +253,11 @@ impl Driver {
     /// prompt, so [`WhisperTask::Translate`] genuinely translates rather than
     /// transcribing while something upstream claims otherwise.
     ///
+    /// `context` is text already recognised and handed on — what the person
+    /// said just before this audio. Given, it goes into the prompt as the
+    /// previous text (see the module doc); `None` is a cold start, which is
+    /// what sentence mode wants for every utterance.
+    ///
     /// # Errors
     ///
     /// [`RecogniseFault::Failed`] when the model itself fails.
@@ -236,6 +267,7 @@ impl Driver {
         language: Heard,
         task: WhisperTask,
         beam: BeamSize,
+        context: Option<&str>,
     ) -> Result<String, RecogniseFault> {
         let (mut features, chunks) = self.spectrogram(samples)?;
         if chunks == 0 {
@@ -246,7 +278,14 @@ impl Driver {
         // vocabulary does not contain them, and including them is a decode
         // that goes nowhere. That is why the prompt is built from what the
         // model IS rather than from what was asked for.
-        let prompt = self.prompt(language, task);
+        let previous = match context.map(str::trim).filter(|text| !text.is_empty()) {
+            // A leading space, as Whisper's own tokeniser sees text mid-stream.
+            Some(text) => self
+                .tokenizer_encode(&format!(" {text}"))
+                .map_err(|why| RecogniseFault::Failed(why.to_string()))?,
+            None => Vec::new(),
+        };
+        let prompt = with_previous(previous, self.prompt(language, task));
         let frames = features.shape().get(2).copied().unwrap_or(CHUNK_FRAMES);
         let shape = vec![chunks, MELS, frames];
 
@@ -306,6 +345,12 @@ impl Driver {
     fn tokenizer_decode(&self, tokens: Vec<String>) -> anyhow::Result<String> {
         use ct2rs::Tokenizer as _;
         self.tokenizer.decode(tokens)
+    }
+
+    /// Encode text into the model's tokens, with no special tokens added.
+    fn tokenizer_encode(&self, text: &str) -> anyhow::Result<Vec<String>> {
+        use ct2rs::Tokenizer as _;
+        self.tokenizer.encode(text)
     }
 
     /// The log-mel spectrogram Whisper's encoder takes.
@@ -368,10 +413,67 @@ impl Driver {
     }
 }
 
+/// The full prompt: the previous text, when there is any, in front of the
+/// task tokens.
+///
+/// `<|startofprev|>` and the *last* [`PROMPT_TOKENS_KEPT`] tokens of what was
+/// said — the end is what the next words follow from — then `rest`, which is
+/// [`Driver::prompt`]'s start-of-transcript, language, task and timestamps
+/// tokens. With nothing previous the prompt is `rest` unchanged: a cold
+/// start carries no marker at all.
+fn with_previous(previous: Vec<String>, rest: Vec<String>) -> Vec<String> {
+    if previous.is_empty() {
+        return rest;
+    }
+    let skip = previous.len().saturating_sub(PROMPT_TOKENS_KEPT);
+    let mut prompt = vec!["<|startofprev|>".to_owned()];
+    prompt.extend(previous.into_iter().skip(skip));
+    prompt.extend(rest);
+    prompt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use voice2tts_core::language::Language;
+
+    fn tokens(text: &str) -> Vec<String> {
+        text.split_whitespace().map(ToOwned::to_owned).collect()
+    }
+
+    /// The previous text goes in front, marked, and the task tokens follow
+    /// unchanged; with nothing previous the prompt is the task tokens alone.
+    /// Only the END of a long history is kept, because that is what the next
+    /// words follow from.
+    #[test]
+    fn the_previous_text_leads_the_prompt_and_is_capped_from_the_front() {
+        let task = tokens("<|startoftranscript|> <|en|> <|transcribe|> <|notimestamps|>");
+        assert_eq!(with_previous(Vec::new(), task.clone()), task);
+
+        let prompt = with_previous(tokens("hello there"), task.clone());
+        assert_eq!(
+            prompt,
+            tokens(
+                "<|startofprev|> hello there <|startoftranscript|> <|en|> <|transcribe|> <|notimestamps|>"
+            )
+        );
+
+        let long: Vec<String> = (0..(PROMPT_TOKENS_KEPT + 50))
+            .map(|n| n.to_string())
+            .collect();
+        let capped = with_previous(long, task);
+        assert_eq!(capped.len(), 1 + PROMPT_TOKENS_KEPT + 4);
+        assert_eq!(
+            capped.get(1).map(String::as_str),
+            Some("50"),
+            "the start was dropped"
+        );
+        assert_eq!(
+            capped.get(PROMPT_TOKENS_KEPT).map(String::as_str),
+            Some("249"),
+            "the end was kept"
+        );
+    }
 
     /// The shape constants are Whisper's, not preferences. A different window
     /// or hop produces a spectrogram the encoder reads as noise, and it does

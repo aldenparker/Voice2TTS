@@ -140,6 +140,18 @@
 //! reason the numbers above are worth anything. The moral is the ordinary one:
 //! **a default is a decision somebody else made about your app.**
 //!
+//! # What was said carries into the next stretch
+//!
+//! A stretch ends — a pause, or a buffer that outgrew its target — and the
+//! next one starts with an empty buffer. Without help the recogniser starts
+//! cold each time and forgets how it spelled the name it heard ten seconds
+//! ago. So [`Progressive`] keeps the last [`CONTEXT_CHARS`] characters of
+//! everything it has handed on, across stretches, and the stage gives that to
+//! the recogniser as the previous text (`whisper_streaming` does the same,
+//! with the same two hundred characters). Only words that were *released*
+//! count: a prompt made of an unstable hypothesis would teach the model its
+//! own mistakes.
+//!
 //! # Why this is in `core`
 //!
 //! Everything here is a function of words and durations. The recogniser is the
@@ -147,6 +159,13 @@
 //! that has downloaded nothing — and that is the question with the bugs in it.
 
 use std::time::Duration;
+
+/// How much released text is kept as context for the next pass.
+///
+/// Two hundred characters, `whisper_streaming`'s figure: enough to carry a
+/// name and the shape of the sentence, short enough that a mishearing ages
+/// out of the prompt within a few phrases.
+pub const CONTEXT_CHARS: usize = 200;
 
 /// Characters that end a sentence, for a natural place to stop.
 const ENDINGS: [char; 6] = ['.', '!', '?', '。', '！', '？'];
@@ -347,6 +366,11 @@ pub struct Progressive {
     /// Zero until the first pass is measured. What [`Progressive::next_pass_in`]
     /// paces from.
     pass_time: f32,
+    /// The tail of everything handed on so far, for the recogniser's prompt.
+    ///
+    /// Kept across stretches — it is the one thing [`Progressive::finish`]
+    /// does not forget — and bounded at [`CONTEXT_CHARS`].
+    context: String,
 }
 
 impl Progressive {
@@ -361,6 +385,7 @@ impl Progressive {
             // Seeded pessimistically, so the first few passes are cautious.
             cost_per_second: 0.10,
             pass_time: 0.0,
+            context: String::new(),
         }
     }
 
@@ -412,12 +437,15 @@ impl Progressive {
         }
 
         let speakable = waiting.get(..take).unwrap_or(&[]).join(" ");
+        let settled = waiting.join(" ");
+        let unstable = words.get(stable_count..).unwrap_or(&[]).join(" ");
         self.spoken = self.spoken.saturating_add(take);
+        self.remember(&speakable);
 
         Passed {
             speakable,
-            settled: waiting.join(" "),
-            unstable: words.get(stable_count..).unwrap_or(&[]).join(" "),
+            settled,
+            unstable,
         }
     }
 
@@ -451,10 +479,39 @@ impl Progressive {
                 .collect()
         };
         let last = tail.join(" ");
+        self.remember(&last);
         self.previous.clear();
         self.settled.clear();
         self.spoken = 0;
         last
+    }
+
+    /// The tail of everything handed on so far: the recogniser's prompt.
+    #[must_use]
+    pub fn context(&self) -> &str {
+        &self.context
+    }
+
+    /// Add released words to the context and keep only the last
+    /// [`CONTEXT_CHARS`] characters, cut on a character boundary.
+    fn remember(&mut self, released: &str) {
+        let released = released.trim();
+        if released.is_empty() {
+            return;
+        }
+        if !self.context.is_empty() {
+            self.context.push(' ');
+        }
+        self.context.push_str(released);
+        let over = self.context.chars().count().saturating_sub(CONTEXT_CHARS);
+        if over > 0 {
+            let keep_from = self
+                .context
+                .char_indices()
+                .nth(over)
+                .map_or(self.context.len(), |(at, _)| at);
+            self.context.drain(..keep_from);
+        }
     }
 
     /// How much audio can be re-read inside the interval, as measured.
@@ -818,6 +875,41 @@ mod tests {
         let session = Progressive::new(Streaming::default());
         assert!(!session.should_trim(Duration::from_secs(2)));
         assert!(session.should_trim(Duration::from_mins(2)));
+    }
+
+    /// The prompt for the next pass is what was handed on — spoken words and
+    /// the finished tail, never the unstable hypothesis — kept across
+    /// stretches and bounded, cut on a character boundary so a multi-byte
+    /// word at the edge does not split.
+    #[test]
+    fn the_context_is_what_was_released_and_stays_bounded() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+        assert_eq!(session.context(), "");
+
+        let _first = session.push("Guten Tag. Ich", cost, buffered);
+        let out = session.push("Guten Tag. Ich heiße", cost, buffered);
+        assert_eq!(out.speakable(), "Guten Tag.");
+        assert_eq!(session.context(), "Guten Tag.", "only released words");
+
+        let tail = session.finish();
+        assert_eq!(tail, "Ich heiße");
+        assert_eq!(session.context(), "Guten Tag. Ich heiße", "finish keeps it");
+
+        for _stretch in 0_u32..40 {
+            let _opening = session.push("Übermäßig lange Sätze.", cost, buffered);
+            let _second = session.push("Übermäßig lange Sätze.", cost, buffered);
+            let _tail = session.finish();
+        }
+        let kept = session.context();
+        assert!(
+            kept.chars().count() <= CONTEXT_CHARS,
+            "{} chars",
+            kept.chars().count()
+        );
+        assert!(kept.ends_with("Übermäßig lange Sätze."), "{kept}");
+        assert!(!kept.starts_with(' '), "{kept:?}");
     }
 
     /// A machine whose passes do not fit re-reads less often and says so,
