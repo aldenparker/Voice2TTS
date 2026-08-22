@@ -545,6 +545,73 @@ fn offer_voices() {
     }
 }
 
+/// `voice2tts cuda` — say whether the graphics card can be used, and fetch
+/// NVIDIA's runtime libraries if it cannot.
+///
+/// # Why this asks first
+///
+/// Because it is 1.3 GB, and because the answer is often that nothing needs
+/// doing: a machine with the CUDA toolkit or a recent driver already has these
+/// libraries, and downloading a second copy beside the binary would be a
+/// gigabyte spent on nothing.
+///
+/// # Errors
+///
+/// [`Fault`] when the download or the extraction fails. A build with no CUDA
+/// in it is not an error — it prints a line and stops.
+pub(crate) fn cuda(fetch: bool) -> Result<(), Fault> {
+    use voice2tts_models::cuda::{self, Usable};
+
+    let found = cuda::usable();
+    match *found {
+        Usable::Yes => {
+            report::line(
+                "The graphics card can be used: the CUDA runtime libraries opened.",
+            );
+            return Ok(());
+        }
+        Usable::NotBuiltIn => {
+            report::line(
+                "This build has no CUDA in it, so there is nothing to fetch and \
+                 nothing missing. Recognition runs on the processor.",
+            );
+            return Ok(());
+        }
+        Usable::Missing { .. } => {}
+    }
+
+    // `describe` names the exact files, which is the part somebody can act on.
+    if let Some(line) = found.describe() {
+        report::problem(&line);
+    }
+    if !fetch {
+        report::line("");
+        report::line(&format!(
+            "Run `voice2tts cuda --get` to fetch them from NVIDIA — about {} MB.",
+            cuda::MEGABYTES
+        ));
+        return Ok(());
+    }
+
+    // Beside the binary, because that is where the loader looks first. A
+    // portable copy therefore carries its own CUDA and an installed one puts it
+    // in the install directory, which is the right answer in both cases.
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|binary| binary.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    report::line(&format!(
+        "Fetching NVIDIA's runtime libraries into {} — about {} MB. This takes a while.",
+        beside.display(),
+        cuda::MEGABYTES
+    ));
+    let written = cuda::fetch(&beside)?;
+    report::line(&format!("{} libraries installed.", written.len()));
+    report::line("Start Voice2TTS again; it asks the loader at startup.");
+    Ok(())
+}
+
 /// `voice2tts update` — see whether there is a newer release, and fetch it.
 ///
 /// Fetched, **never run**. This app does not elevate anything on its own: an
