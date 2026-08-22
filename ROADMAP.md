@@ -493,6 +493,15 @@ Beta on real hardware, then release. What has to happen first:
 4. **Speech.** Every microphone test here was typed, pasted or synthesised —
    nothing has been said into a microphone and heard come out.
 5. **`legacy/` deleted**, and `RUST_REWRITE.md` folded into this document.
+6. **A GitHub Pages site, last.** Polish, after everything above: one page
+   that explains the program from the *user's* side — what it does, the
+   cable, the first run, the settings as a person meets them — and one page
+   carrying the built `cargo doc` for developers. Deployed from `main` only,
+   by its own workflow, so the site never describes a branch. Until then the
+   rustdoc is a CI check and nothing more: it is built under `-D warnings`
+   to catch broken links and undocumented items, then thrown away, and that
+   is the right amount of publishing for documentation whose readers are the
+   two people writing it.
 
 ---
 
