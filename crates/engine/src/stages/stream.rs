@@ -16,7 +16,7 @@ use voice2tts_models::vad::Silero;
 use super::listen::{ListenFault, Listening};
 use super::recognise::Recognising;
 use super::{LISTEN_TICK, Reporter, Said, Shared, keep_going};
-use crate::events::{Doing, Event, Source};
+use crate::events::{Commentary, Doing, Event, Source};
 use crate::link::{Handed, Sender};
 
 /// Everything the streaming stage needs to rebuild itself.
@@ -142,7 +142,7 @@ fn streaming_loop(
         if shared.is_speaking() {
             if !was_speaking {
                 was_speaking = true;
-                release(&mut reading.progressive, language, out);
+                release(&mut reading.progressive, language, tell, out);
                 let _pending = segmenter.suspend();
                 detector.reset();
                 reading.clear();
@@ -192,13 +192,13 @@ fn streaming_loop(
         }
 
         if ended {
-            release(&mut reading.progressive, language, out);
+            release(&mut reading.progressive, language, tell, out);
             reading.clear();
             listening_again(tell);
         }
     }
 
-    release(&mut reading.progressive, language, out);
+    release(&mut reading.progressive, language, tell, out);
     Ok(())
 }
 
@@ -340,7 +340,7 @@ impl Reading {
             out,
         )?;
         if handed == Handed::On {
-            release(&mut self.progressive, what.recognising.language, out);
+            release(&mut self.progressive, what.recognising.language, tell, out);
         }
         Ok(Outgrown::Cut(handed))
     }
@@ -358,18 +358,21 @@ fn say_the_pace(
     what: &Overlapping,
     tell: &Reporter,
 ) {
-    tell.say(Event::Advises(Advice::note(
-        format!(
-            "Streaming is re-reading every {:.1} s rather than every {:.1} s: {} takes about \
-             {} ms per pass on the {}. A smaller model re-reads faster.",
-            pace.as_secs_f32(),
-            what.pacing.interval().as_secs_f32(),
-            model.name(),
-            progressive.typical_pass().as_millis(),
-            what.recognising.runs_on,
+    tell.say(Event::Advises {
+        about: Commentary::StreamingPace,
+        advice: Advice::note(
+            format!(
+                "Streaming is re-reading every {:.1} s rather than every {:.1} s: {} takes \
+                 about {} ms per pass on the {}. A smaller model re-reads faster.",
+                pace.as_secs_f32(),
+                what.pacing.interval().as_secs_f32(),
+                model.name(),
+                progressive.typical_pass().as_millis(),
+                what.recognising.runs_on,
+            ),
+            Where::Recognition,
         ),
-        Where::Recognition,
-    )));
+    });
 }
 
 /// Report the stage back at rest, listening for the next stretch.
@@ -395,9 +398,15 @@ fn seconds_of(samples: usize) -> Duration {
 /// without a fresh pass first (half duplex, loop exit) drop audio that
 /// arrived after the last pass — the same as before the reset moved inside,
 /// and the price of never speaking a word twice.
+///
+/// Said as [`Event::Recognised`] first, exactly as a pass says its words,
+/// because the history pairs what was heard with what was composed by that
+/// event: the tail of every stretch — which, translated, is every phrase
+/// whose heard line went missing — used to be handed on without it.
 fn release(
     progressive: &mut voice2tts_core::streaming::Progressive,
     language: Heard,
+    tell: &Reporter,
     out: &Sender<Said>,
 ) {
     let last = progressive.finish();
@@ -405,6 +414,10 @@ fn release(
         return;
     }
     tracing::debug!(text = %last, "releasing what was held back");
+    tell.say(Event::Recognised {
+        text: last.clone(),
+        language,
+    });
     // Stamped here: a stretch has no single end, and the words are as
     // fresh as the last pass that settled them.
     let _handed = out.hand_on(Said::new(
@@ -642,6 +655,37 @@ mod tests {
             Some(WINDOW * 5),
             "the end of the quiet, before speech resumed"
         );
+    }
+
+    /// The tail of a stretch reaches the history with its heard line: release
+    /// says `Recognised` before it hands the words on, exactly as a pass does.
+    /// Without it the last phrase of every utterance -- and, translated,
+    /// every phrase whose heard text went missing -- arrived with nothing to
+    /// pair with.
+    #[test]
+    fn releasing_says_what_was_heard_before_handing_it_on() {
+        use voice2tts_core::language::Language;
+        use voice2tts_core::streaming::{Progressive, Streaming};
+
+        let (to, news) = crate::link::news::<Event>();
+        let tell = Reporter::new(to);
+        let (out, handed) = crate::link::link::<Said>();
+        let mut progressive = Progressive::new(Streaming::default());
+        let _first = progressive.push(
+            "the last words",
+            Duration::from_millis(50),
+            Duration::from_secs(3),
+        );
+        release(&mut progressive, Heard::new(Language::English), &tell, &out);
+        let said = news.take_ready();
+        assert!(
+            matches!(
+                said.as_slice(),
+                [Event::Recognised { text, language: _ }] if text == "the last words"
+            ),
+            "{said:?}"
+        );
+        assert!(handed.next().is_some(), "the words were not handed on");
     }
 
     /// Windows that are not speech never reach the buffer: the model re-reads
