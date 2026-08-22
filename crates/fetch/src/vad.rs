@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::fetch::{self, FetchFault, Wanted};
+use crate::fetch::{self, FetchFault, Progress, Wanted};
 
 /// The Silero release this build is tested against.
 ///
@@ -38,10 +38,22 @@ const SILERO_SHA256: &str =
 ///
 /// [`FetchFault`] naming the URL or the path.
 pub fn fetch(into: &Path) -> Result<PathBuf, FetchFault> {
+    fetch_reporting(into, &|_progress| {})
+}
+
+/// [`fetch()`], reporting how far it has got.
+///
+/// # Errors
+///
+/// As [`fetch()`].
+pub fn fetch_reporting(
+    into: &Path,
+    report: &dyn Fn(Progress),
+) -> Result<PathBuf, FetchFault> {
     let model = into.join(SILERO_FILE);
     let url = format!(
         "https://github.com/snakers4/silero-vad/raw/{SILERO_TAG}/src/silero_vad/data/{SILERO_FILE}"
     );
-    fetch::one(&Wanted::new(url, model.clone(), SILERO_SHA256))?;
+    fetch::one_reporting(&Wanted::new(url, model.clone(), SILERO_SHA256), report)?;
     Ok(model)
 }

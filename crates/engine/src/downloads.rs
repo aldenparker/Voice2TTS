@@ -49,6 +49,18 @@ use crate::places::Places;
 pub enum Step {
     /// Something is being fetched, and this is what.
     Fetching(String),
+    /// How far the thing being fetched has got.
+    ///
+    /// Sent every megabyte or so, so the page shows a number that moves
+    /// rather than a word that sits there for the length of a gigabyte.
+    Progress {
+        /// What is being fetched, as [`Step::Fetching`] named it.
+        what: String,
+        /// Bytes so far.
+        done: u64,
+        /// Bytes in all, when the server said.
+        total: Option<u64>,
+    },
     /// It is here and loads.
     Ready {
         /// The voice this fetch installed and proved, when it was a voice.
@@ -299,12 +311,19 @@ fn fetch_model<S: Fn(Step)>(places: &Places, key: &str, say: &S) {
         )));
         return;
     };
+    let what = format!("the {} recognition model", offered.key());
     say(Step::Fetching(format!(
-        "the {} recognition model, about {} MB",
-        offered.key(),
+        "{what}, about {} MB",
         offered.megabytes()
     )));
-    if let Err(why) = offered.fetch(&places.models()) {
+    let fetched = offered.fetch_reporting(&places.models(), &|piece, progress| {
+        say(Step::Progress {
+            what: format!("{what} ({piece})"),
+            done: progress.done(),
+            total: progress.total(),
+        });
+    });
+    if let Err(why) = fetched {
         say(Step::Stopped(why.to_string()));
         return;
     }
@@ -344,13 +363,20 @@ fn fetch_voice<S: Fn(Step)>(places: &Places, runtime: Onnx, key: &str, say: &S) 
         )));
         return;
     };
+    let what = format!("the {} voice", voice.key());
     say(Step::Fetching(format!(
-        "the {} voice, about {} MB",
-        voice.key(),
+        "{what}, about {} MB",
         voice.megabytes()
     )));
     let voices = places.voices();
-    if let Err(why) = voice.fetch(&voices) {
+    let fetched = voice.fetch_reporting(&voices, &|progress| {
+        say(Step::Progress {
+            what: what.clone(),
+            done: progress.done(),
+            total: progress.total(),
+        });
+    });
+    if let Err(why) = fetched {
         say(Step::Stopped(why.to_string()));
         return;
     }
@@ -383,13 +409,21 @@ fn fetch_pair<S: Fn(Step)>(places: &Places, key: &str, published: &[Available], 
         )));
         return;
     };
+    let what = format!("the {} translation pair", pair_label(pair));
     say(Step::Fetching(format!(
-        "the {} translation pair, about {} MB",
-        pair_label(pair),
+        "{what}, about {} MB",
         pair.bytes / 1_000_000
     )));
     // `install` checks the loadable layout itself -- that is its proof.
-    match translate::install(pair, &places.translations()) {
+    let installed =
+        translate::install_reporting(pair, &places.translations(), &|progress| {
+            say(Step::Progress {
+                what: what.clone(),
+                done: progress.done(),
+                total: progress.total(),
+            });
+        });
+    match installed {
         Ok(_at) => say(Step::Ready {
             fetched_voice: None,
         }),

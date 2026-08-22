@@ -346,7 +346,7 @@ impl Shell {
                             fetched_voice = chose;
                         }
                         Step::Stopped(_) => finished = true,
-                        Step::Fetching(_) => {}
+                        Step::Fetching(_) | Step::Progress { .. } => {}
                     }
                     // A terminal step ends the poll. The worker exits right
                     // after sending it, and one more poll would read that
@@ -506,7 +506,7 @@ impl Shell {
                             fetched_voice = chose;
                         }
                         Step::Stopped(_) => finished = true,
-                        Step::Fetching(_) => {}
+                        Step::Fetching(_) | Step::Progress { .. } => {}
                     }
                     // Same as `setup_moved`: the terminal step ends the poll
                     // before the worker's exit can be read as a death.

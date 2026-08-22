@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use voice2tts_core::language::Language;
 
-use crate::fetch::{self, FetchFault, Wanted};
+use crate::fetch::{self, FetchFault, Progress, Wanted};
 
 /// Where the voices live.
 ///
@@ -84,15 +84,31 @@ impl Offered {
     /// be to **load** it — see the module documentation for why arriving is not
     /// the same as working.
     pub fn fetch(&self, voices: &Path) -> Result<PathBuf, FetchFault> {
+        self.fetch_reporting(voices, &|_progress| {})
+    }
+
+    /// [`Offered::fetch`], reporting how far the weights have got.
+    ///
+    /// # Errors
+    ///
+    /// As [`Offered::fetch`].
+    pub fn fetch_reporting(
+        &self,
+        voices: &Path,
+        report: &dyn Fn(Progress),
+    ) -> Result<PathBuf, FetchFault> {
         let model = voices.join(format!("{}.onnx", self.key));
-        fetch::one(&Wanted::new(
-            format!(
-                "https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{}/{}.onnx",
-                self.at, self.key
+        fetch::one_reporting(
+            &Wanted::new(
+                format!(
+                    "https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{}/{}.onnx",
+                    self.at, self.key
+                ),
+                model.clone(),
+                self.sha256,
             ),
-            model.clone(),
-            self.sha256,
-        ))?;
+            report,
+        )?;
 
         fetch::one(&Wanted::proved_by_use(
             format!(
