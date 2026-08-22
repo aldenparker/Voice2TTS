@@ -17,9 +17,10 @@
 //!   like the autostart tick.
 //!
 //! Two writes happen in callbacks and are sanctioned because they echo the
-//! user's own gesture, not app state: `fix` turning to the tab the person
-//! clicked for, and the rule callbacks writing the row just edited back
-//! into its model (each field of a row derives from the other three).
+//! user's own gesture, not app state: `fix` and `fix-problem` turning to the
+//! tab the person clicked for, and the rule callbacks writing the row just
+//! edited back into its model (each field of a row derives from the other
+//! three).
 //! Nothing else touches a property — that is how 0.7's window came to say
 //! "speaking" about a device that had been unplugged for a minute.
 
@@ -29,6 +30,7 @@ use voice2tts_core::plan::Plan;
 
 use voice2tts_engine::downloads::{Kind, Row};
 
+use super::state::Remedy;
 use crate::choices;
 use crate::form;
 use crate::{Fact, Line, MainWindow, ModelKind, ModelRow, Tray};
@@ -36,14 +38,17 @@ use crate::{Fact, Line, MainWindow, ModelKind, ModelRow, Tray};
 impl super::Shell {
     /// Write everything the window shows, in one pass.
     pub(super) fn render(&mut self, window: &MainWindow) {
-        // First, because it can add to `trouble`: a review that needs eyes
-        // brings the window up, and failing to is worth a sentence.
+        // First: serious advice that appeared since the last paint becomes
+        // a problem, and a review or a problem that needs eyes brings the
+        // window up. Failing to is itself a problem.
+        self.state.raise_new_advice();
         if self.state.take_wants_front()
             && let Err(why) = window.show()
         {
-            tracing::error!(%why, "the window could not be shown for a review");
-            self.state.trouble =
-                format!("A review is waiting and the window could not be shown: {why}");
+            tracing::error!(%why, "the window could not be shown");
+            self.state.failed(format!(
+                "Something needs your attention and the window could not be shown: {why}"
+            ));
         }
 
         window.set_doing(if self.running.is_some() {
@@ -52,7 +57,11 @@ impl super::Shell {
             "idle".into()
         });
         window.set_running(self.running.is_some());
-        window.set_trouble(self.state.trouble.as_str().into());
+        window.set_notice(self.state.notice.as_str().into());
+
+        let (problem, fix_on) = problem_shown(&self.state);
+        window.set_problem(problem.into());
+        window.set_problem_fix_on(fix_on.into());
 
         window.set_reviewing(self.state.review.is_some());
         window.set_review_text(
@@ -98,7 +107,7 @@ impl super::Shell {
             .map(|one| Line {
                 text: one.text().into(),
                 serious: one.is_serious(),
-                fix_on: choices::tab_for(one.at()).into(),
+                fix_on: choices::tab_for(one.at()).unwrap_or_default().into(),
             })
             .collect();
         window.set_advice(slint::ModelRc::new(slint::VecModel::from(advice)));
@@ -174,6 +183,21 @@ impl super::Shell {
         form::read(window, &self.state.found, &mut asked);
         asked.parse().0 != self.state.settings
     }
+}
+
+/// The problem on screen and what its button does: the tab to turn to, or
+/// an empty tab when the remedy is the bug report.
+fn problem_shown(state: &super::state::ShellState) -> (String, &'static str) {
+    state.problem().map_or_else(
+        || (String::new(), ""),
+        |shown| {
+            let tab = match shown.remedy {
+                Remedy::Fix(at) => choices::tab_for(at).unwrap_or_default(),
+                Remedy::Report => "",
+            };
+            (shown.text.clone(), tab)
+        },
+    )
 }
 
 /// One list of the Models page, as the window draws it.

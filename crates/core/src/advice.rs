@@ -52,6 +52,11 @@ pub enum Where {
     AddOns,
     /// Everything else.
     Advanced,
+    /// The installation itself: a file the build or the installer should
+    /// have laid down and did not. Nothing in the settings reaches it, so
+    /// there is no tab to turn to — the remedy is a reinstall or a bug
+    /// report, and the interface offers the second.
+    Install,
 }
 
 /// How much a piece of advice matters.
@@ -159,6 +164,7 @@ impl Where {
             Self::Words => "Words",
             Self::AddOns => "Add-ons",
             Self::Advanced => "Advanced",
+            Self::Install => "Installation",
         }
     }
 }

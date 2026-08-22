@@ -268,7 +268,10 @@ pub fn session_for(
 pub fn find_the_dictionaries(places: &Places) -> Option<Advice> {
     voice2tts_models::espeak::point_at_the_data(Some(places.root()))
         .err()
-        .map(|why| Advice::serious(why.to_string(), Where::Voice))
+        // `Install`, not `Voice`: no setting on any tab puts twelve megabytes
+        // of dictionaries beside the binary. A Fix button that turned to the
+        // Voice tab was a button that did nothing.
+        .map(|why| Advice::serious(why.to_string(), Where::Install))
 }
 
 /// The startup ceremony: point espeak at its data, load ONNX Runtime.

@@ -1,4 +1,5 @@
-//! Reading the clipboard, and saying which kind of nothing came back.
+//! Reading and writing the clipboard, and saying which kind of nothing came
+//! back.
 //!
 //! # An empty clipboard and a busy one are different
 //!
@@ -59,6 +60,47 @@ pub fn read() -> Copied {
         // separating, and its message is the only thing that says which.
         Err(arboard::Error::ContentNotAvailable) => Copied::Nothing,
         Err(why) => Copied::Unavailable(why.to_string()),
+    }
+}
+
+/// Put text on the clipboard.
+///
+/// # Errors
+///
+/// Why it could not be written — the same "another program is holding it"
+/// as reading, mostly — as a sentence fragment for the window.
+///
+/// # Linux keeps the clipboard in the process that wrote it
+///
+/// On X11 and Wayland the clipboard is not a place: the writing program
+/// *serves* the text to whoever pastes, for as long as it keeps offering it.
+/// A handle dropped at the end of this function would take the report with
+/// it before the browser had opened. So on Linux the write happens on a
+/// thread that keeps serving until something else claims the clipboard —
+/// `arboard`'s `wait()` — and the app, which runs all day, is the right
+/// process to do that. Windows and macOS copy the text into the system and
+/// need nothing held.
+pub fn write(text: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        std::thread::Builder::new()
+            .name("voice2tts-clipboard".to_owned())
+            .spawn(move || {
+                use arboard::SetExtLinux as _;
+                let served = arboard::Clipboard::new()
+                    .and_then(|mut board| board.set().wait().text(text));
+                if let Err(why) = served {
+                    tracing::warn!(%why, "the report could not be kept on the clipboard");
+                }
+            })
+            .map(|_serving| ())
+            .map_err(|why| why.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        arboard::Clipboard::new()
+            .and_then(|mut board| board.set_text(text))
+            .map_err(|why| why.to_string())
     }
 }
 

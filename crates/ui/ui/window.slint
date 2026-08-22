@@ -38,8 +38,16 @@ export component MainWindow inherits Window {
     // ----- what the engine is doing -------------------------------------
     in property <string> doing: "idle";
     in property <bool> running: false;
-    // A stage that stopped and could not be restarted. Empty when all is well.
-    in property <string> trouble: "";
+    // One short sentence about what just happened that is not an error:
+    // "nothing is running", "wrote the report". Empty when there is nothing
+    // to say. Errors are not here -- see `problem`.
+    in property <string> notice: "";
+    // What went wrong, shown over everything until dismissed. Empty when
+    // nothing has. `problem-fix-on` names the tab a setting fixes it on, or
+    // is empty when nothing in the settings reaches it and the remedy is the
+    // bug report.
+    in property <string> problem: "";
+    in property <string> problem-fix-on: "";
 
     // ----- the plan, and everything worth saying about it ----------------
     in property <[Fact]> plan-facts;
@@ -146,6 +154,11 @@ export component MainWindow inherits Window {
     callback fix(string);
     callback approve(string);
     callback discard();
+    // The problem on screen: put it away, turn to the tab that fixes it, or
+    // write the bug report for it.
+    callback dismiss-problem();
+    callback fix-problem(string);
+    callback report-problem();
 
     callback add-source-rule();
     callback set-source-rule(int, RuleRow);
@@ -188,9 +201,9 @@ export component MainWindow inherits Window {
                 font-weight: 700;
                 vertical-alignment: center;
             }
-            if root.trouble != "": Text {
-                text: root.trouble;
-                color: Theme.alarm;
+            if root.notice != "": Text {
+                text: root.notice;
+                color: Theme.quiet;
                 vertical-alignment: center;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
@@ -807,6 +820,71 @@ export component MainWindow inherits Window {
                         text: "Say it";
                         primary: true;
                         clicked => { root.approve(root.review-text); }
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------
+    // Something went wrong, over everything -- including a review.
+    //
+    // A modal rather than a line in the header, because the header cut long
+    // sentences off at the width of the row, and an error nobody can read
+    // is an error nobody reports. One at a time, oldest first; Dismiss
+    // shows the next. The button beside Dismiss is the remedy: the tab a
+    // setting fixes it on, or the bug report when nothing in the settings
+    // reaches it.
+    // -------------------------------------------------------------------
+    if root.problem != "": Rectangle {
+        background: Palette.background.transparentize(0.15);
+        TouchArea { }
+        Rectangle {
+            width: min(root.width - 80px, 600px);
+            height: min(root.height - 80px, 320px);
+            background: Palette.background;
+            border-color: Theme.alarm;
+            border-width: 1px;
+            border-radius: Theme.radius;
+            VerticalBox {
+                padding: Theme.pad;
+                spacing: Theme.gap;
+                Text {
+                    text: "Something went wrong";
+                    font-weight: 700;
+                    color: Theme.alarm;
+                }
+                TextEdit {
+                    text: root.problem;
+                    read-only: true;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+                Text {
+                    text: root.problem-fix-on != ""
+                        ? "A setting on the " + root.problem-fix-on + " page reaches this."
+                        : "Nothing in the settings reaches this. The report carries versions, settings and what happened -- never anything you said -- and goes onto your clipboard and into a new GitHub issue.";
+                    color: Theme.quiet;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                HorizontalBox {
+                    padding: 0;
+                    spacing: Theme.gap;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Dismiss";
+                        clicked => { root.dismiss-problem(); }
+                    }
+                    if root.problem-fix-on != "": Button {
+                        text: "Go to " + root.problem-fix-on;
+                        primary: true;
+                        clicked => { root.fix-problem(root.problem-fix-on); }
+                    }
+                    if root.problem-fix-on == "": Button {
+                        text: "Write a bug report";
+                        primary: true;
+                        clicked => { root.report-problem(); }
                     }
                 }
             }

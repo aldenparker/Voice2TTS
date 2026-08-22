@@ -34,6 +34,7 @@ mod choices;
 mod clipboard;
 mod form;
 mod keys;
+mod report;
 mod shell;
 mod startup;
 mod steps;

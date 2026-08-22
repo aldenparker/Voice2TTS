@@ -24,6 +24,18 @@
 //! returns the path. After it has run, the other two rules cannot fire: the
 //! variable is checked first and it is now ours.
 //!
+//! # The path espeak compiled in
+//!
+//! espeak-ng also bakes its install prefix into the library and falls back
+//! to it when nobody says anything — silently, which is how a binary from a
+//! fresh checkout spoke perfectly while this module reported its data
+//! missing. That path is asked for (`compiled_in`), proved like every
+//! other candidate, and used **last**: in a development build it is
+//! espeak-rs-sys's own `OUT_DIR`, which `build.rs` cannot have staged from
+//! on the first build of a clean target directory; on a machine the binary
+//! was merely installed on it names a directory that never existed, and the
+//! failure stands.
+//!
 //! # `phontab`, not "the directory exists"
 //!
 //! The check is for the file espeak opens before anything else. A directory
@@ -150,7 +162,52 @@ fn candidates(also: Option<&Path>) -> Vec<PathBuf> {
     // The app's own data directory, for an install that keeps everything in
     // one place.
     looking.extend(also.map(Path::to_path_buf));
+
+    // Last, what espeak would use if nobody said anything: the prefix it
+    // compiled in. Real in a development build and nowhere else.
+    if let Some(baked) = compiled_in()
+        && let Some(containing) = baked.parent()
+    {
+        looking.push(containing.to_path_buf());
+    }
     looking
+}
+
+/// The data directory espeak-ng compiled into itself, if it names one.
+///
+/// `espeak_ng_InitializePath(NULL)` works out the path espeak would use if
+/// nobody told it anything — its own `ESPEAK_DATA_PATH` variable, the
+/// registry on Windows, and last the install prefix baked in at build time —
+/// and `espeak_Info` reads it back. Neither starts the engine: the first
+/// only fills in a path string, which `espeak_Initialize` fills in again
+/// from whatever [`point_at_the_data`] decided, and the second copies it out.
+///
+/// The answer ends in `espeak-ng-data`; the caller wants the directory
+/// *containing* that, which is what every other candidate is.
+fn compiled_in() -> Option<PathBuf> {
+    use std::ffi::CStr;
+
+    let mut path_data: *const std::os::raw::c_char = std::ptr::null();
+    #[expect(
+        unsafe_code,
+        reason = "two espeak-ng calls that espeak-rs does not wrap; both only \
+                  read or write a static path string inside the library"
+    )]
+    // SAFETY: `espeak_ng_InitializePath` writes espeak's static path buffer
+    // and is called here before any stage thread exists, like the env write
+    // above; `espeak_Info` hands back a pointer into that same static,
+    // NUL-terminated buffer, which is copied out before anything else can
+    // touch it.
+    let said = unsafe {
+        espeak_rs_sys::espeak_ng_InitializePath(std::ptr::null());
+        let _version = espeak_rs_sys::espeak_Info(&raw mut path_data);
+        if path_data.is_null() {
+            None
+        } else {
+            Some(CStr::from_ptr(path_data).to_string_lossy().into_owned())
+        }
+    };
+    said.filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
 /// Whether this directory really holds usable espeak data.
@@ -207,6 +264,27 @@ mod tests {
         assert!(
             looked.iter().any(|path| path.contains("share/voice2tts")),
             "{looked:?}"
+        );
+    }
+
+    /// espeak's own answer ends in the directory name it always appends, so
+    /// what goes into the candidate list is the directory containing it —
+    /// the same shape as every other candidate, and the shape the pointer
+    /// variable wants.
+    #[test]
+    fn the_compiled_in_path_is_the_data_directory_itself() {
+        let baked = compiled_in().expect("espeak-ng always compiles a prefix in");
+        assert_eq!(
+            baked.file_name().and_then(|name| name.to_str()),
+            Some(DIRECTORY),
+            "{}",
+            baked.display()
+        );
+        let looked = candidates(None);
+        assert_eq!(
+            looked.last().map(PathBuf::as_path),
+            baked.parent(),
+            "the compiled-in prefix is asked last, after every real place"
         );
     }
 

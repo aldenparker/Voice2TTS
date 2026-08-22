@@ -740,10 +740,12 @@ mod tests {
             "{said:?}"
         );
 
-        let said = std::cell::RefCell::new(Vec::new());
-        fetch_pair(&places, "xx_yy", &[], &|step| said.borrow_mut().push(step));
+        let said_of_pair = std::cell::RefCell::new(Vec::new());
+        fetch_pair(&places, "xx_yy", &[], &|step| {
+            said_of_pair.borrow_mut().push(step);
+        });
         assert!(
-            matches!(said.into_inner().as_slice(), [Step::Stopped(_)]),
+            matches!(said_of_pair.into_inner().as_slice(), [Step::Stopped(_)]),
             "an unpublished pair should stop"
         );
     }

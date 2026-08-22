@@ -274,7 +274,7 @@ impl Shell {
         self.state.editing.voice = Some(key);
         self.state.saved.voice = self.state.editing.voice.clone();
         if let Err(why) = configuration::save(&self.places.settings(), &self.state.saved) {
-            self.state.trouble = why.to_string();
+            self.state.failed(why.to_string());
         }
     }
 
@@ -317,7 +317,10 @@ impl Shell {
         });
         match started {
             Ok(()) => self.state.progress = String::from("Starting…"),
-            Err(why) => self.state.progress = format!("Setting up could not start: {why}"),
+            Err(why) => {
+                self.state.progress = format!("Setting up could not start: {why}");
+                self.state.failed(self.state.progress.clone());
+            }
         }
     }
 
@@ -345,7 +348,10 @@ impl Shell {
                             finished = true;
                             fetched_voice = chose;
                         }
-                        Step::Stopped(_) => finished = true,
+                        Step::Stopped(why) => {
+                            finished = true;
+                            self.state.failed(format!("Setting up stopped: {why}"));
+                        }
                         Step::Fetching(_) | Step::Progress { .. } => {}
                     }
                     // A terminal step ends the poll. The worker exits right
@@ -361,6 +367,7 @@ impl Shell {
                 Polled::Died => {
                     self.state.progress =
                         String::from("Setting up stopped without an answer.");
+                    self.state.failed(self.state.progress.clone());
                     moved = true;
                     break;
                 }
@@ -409,6 +416,7 @@ impl Shell {
             Err(why) => {
                 self.state.published_status =
                     format!("The check could not be started: {why}");
+                self.state.failed(self.state.published_status.clone());
             }
         }
     }
@@ -431,6 +439,7 @@ impl Shell {
             Polled::Died => {
                 self.state.published_status =
                     String::from("The check stopped without an answer.");
+                self.state.failed(self.state.published_status.clone());
                 true
             }
         }
@@ -449,7 +458,10 @@ impl Shell {
         };
         match voice2tts_engine::downloads::remove(&self.places, kind, key) {
             Ok(()) => self.state.fetch_progress = format!("Removed {key}."),
-            Err(why) => self.state.fetch_progress = why,
+            Err(why) => {
+                self.state.fetch_progress.clone_from(&why);
+                self.state.failed(why);
+            }
         }
         // The same reload a finished fetch does: the pickers, the plan and
         // the page all change with the disk.
@@ -502,6 +514,7 @@ impl Shell {
             Err(why) => {
                 self.state.fetch_progress =
                     format!("The fetch could not be started: {why}");
+                self.state.failed(self.state.fetch_progress.clone());
             }
         }
     }
@@ -527,7 +540,10 @@ impl Shell {
                             finished = true;
                             fetched_voice = chose;
                         }
-                        Step::Stopped(_) => finished = true,
+                        Step::Stopped(why) => {
+                            finished = true;
+                            self.state.failed(format!("The fetch stopped: {why}"));
+                        }
                         Step::Fetching(_) | Step::Progress { .. } => {}
                     }
                     // Same as `setup_moved`: the terminal step ends the poll
@@ -539,6 +555,7 @@ impl Shell {
                 Polled::Died => {
                     self.state.fetch_progress =
                         String::from("The fetch stopped without an answer.");
+                    self.state.failed(self.state.fetch_progress.clone());
                     moved = true;
                     break;
                 }
@@ -567,20 +584,20 @@ impl Shell {
             return;
         }
         let (Some(runtime), Some(plan)) = (self.runtime, self.state.plan.as_ref()) else {
-            self.state.trouble =
+            self.state.notice =
                 String::from("There is nothing installed to run yet — see below.");
             return;
         };
         match assemble::session_for(&self.places, &self.state.settings, plan, runtime) {
             Ok((session, advice)) => {
                 self.state.advice.session_built(advice);
-                self.state.trouble.clear();
+                self.state.notice.clear();
                 self.running = Some(session.start());
             }
             Err(why) => {
                 // Shown in the window rather than only logged. A Start button
                 // that does nothing is the shape of 0.7's worst bugs.
-                self.state.trouble = why.to_string();
+                self.state.failed(why.to_string());
                 tracing::error!(%why, "the graph could not be started");
             }
         }
@@ -633,7 +650,7 @@ impl Shell {
         {
             // A Save button that quietly did nothing is worse than no Save
             // button. Shown, and the form keeps what was typed.
-            self.state.trouble = why.to_string();
+            self.state.failed(why.to_string());
             tracing::error!(%why, "the settings could not be saved");
             self.render(window);
             return;
@@ -652,7 +669,7 @@ impl Shell {
         }
 
         self.state.saved = self.state.editing.clone();
-        self.state.trouble.clear();
+        self.state.notice.clear();
         self.replan();
         // After `replan`, so the keys registered are the ones in the file that
         // was just written rather than the ones from before it.
@@ -682,16 +699,16 @@ impl Shell {
             return;
         }
         let Some(running) = self.running.as_ref() else {
-            self.state.trouble = String::from("Nothing is running — press Start first.");
+            self.state.notice = String::from("Nothing is running — press Start first.");
             return;
         };
         let language: Heard = self.state.settings.heard();
         match running.say(text, language, source) {
-            Ok(()) => self.state.trouble.clear(),
+            Ok(()) => self.state.notice.clear(),
             // Handed back rather than dropped, so the words are still on
             // screen and somebody can press the button again.
             Err(back) => {
-                self.state.trouble = format!("The engine is busy; {back:?} was not said.");
+                self.state.notice = format!("The engine is busy; {back:?} was not said.");
             }
         }
     }
@@ -702,7 +719,7 @@ impl Shell {
             crate::clipboard::Copied::Text(text) => self.say(&text, Source::Clipboard),
             // An empty clipboard and a busy one are different, and only one of
             // them is worth trying again. 0.7 reported both as silence.
-            other => self.state.trouble = other.describe(),
+            other => self.state.notice = other.describe(),
         }
     }
 
@@ -720,11 +737,18 @@ impl Shell {
             return;
         };
         if running.decide(make(ticket)) == voice2tts_engine::link::Handed::NobodyLeft {
-            self.state.trouble = String::from("That review had already closed.");
+            self.state.notice = String::from("That review had already closed.");
         }
     }
 
-    /// Write everything somebody would have to ask for in a bug report.
+    /// Write the bug report, put it on the clipboard, and open a new issue
+    /// with it.
+    ///
+    /// `happened` is the sentence the modal was showing, when the report is
+    /// for one; it goes first, because it is the one line the person would
+    /// otherwise have to retype. The three outcomes — file, clipboard,
+    /// browser — are each attempted and each reported, so a browser that
+    /// will not open still leaves the file written and the clipboard full.
     ///
     /// # What it does not carry
     ///
@@ -732,10 +756,59 @@ impl Shell {
     /// and the most private, and a support file that quietly carries a day of
     /// somebody's conversations is a file nobody should be asked to attach.
     /// The count is here; the words are not.
-    fn write_report(&mut self) {
+    fn report(&mut self, happened: Option<&str>) {
+        let report = self.report_text(happened);
+        let mut said: Vec<String> = Vec::new();
+
+        let at = self.places.root().join("report.txt");
+        match std::fs::write(&at, &report) {
+            Ok(()) => said.push(format!("Wrote {}", at.display())),
+            Err(why) => {
+                tracing::error!(%why, "the report could not be written");
+                said.push(format!("{} could not be written: {why}", at.display()));
+            }
+        }
+
+        match crate::clipboard::write(report.clone()) {
+            Ok(()) => said.push(String::from("copied it to the clipboard")),
+            Err(why) => said.push(format!("could not copy it to the clipboard: {why}")),
+        }
+
+        // The first line of what happened, kept short enough to be a title.
+        let title: String = happened.and_then(|text| text.lines().next()).map_or_else(
+            || String::from("Bug report from Voice2TTS"),
+            |line| format!("Bug: {}", line.chars().take(80).collect::<String>()),
+        );
+        let url = crate::report::issue_url(&title, &report);
+        match open(std::ffi::OsStr::new(&url)) {
+            Ok(()) if crate::report::carries_the_report(&url) => {
+                said.push(String::from("opened a new GitHub issue with it filled in"));
+            }
+            Ok(()) => said.push(String::from(
+                "opened a new GitHub issue — paste the report into it",
+            )),
+            Err(why) => {
+                tracing::warn!(%why, "the browser could not be opened");
+                said.push(format!(
+                    "could not open the browser ({why}) — the issue form is at {}",
+                    crate::report::ISSUES
+                ));
+            }
+        }
+        self.state.notice = format!("{}.", said.join("; "));
+    }
+
+    /// Everything somebody would have to ask for in a bug report, as text.
+    fn report_text(&self, happened: Option<&str>) -> String {
         let mut report = String::new();
         report.push_str("Voice2TTS ");
         report.push_str(env!("CARGO_PKG_VERSION"));
+        report.push_str("\n\n");
+
+        report.push_str("What happened\n-------------\n");
+        report.push_str(
+            happened.unwrap_or("Nothing in particular — written from the Advanced page."),
+        );
         report.push_str("\n\n");
 
         report.push_str("What the app would do\n---------------------\n");
@@ -779,15 +852,7 @@ impl Shell {
             std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
             self.state.history.len(),
         );
-
-        let at = self.places.root().join("report.txt");
-        match std::fs::write(&at, report) {
-            Ok(()) => self.state.trouble = format!("Wrote {}", at.display()),
-            Err(why) => {
-                self.state.trouble =
-                    format!("{} could not be written: {why}", at.display());
-            }
-        }
+        report
     }
 
     /// Start a loopback test of the best cable this machine has.
@@ -1353,9 +1418,18 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
     });
 
     let held = Rc::clone(shell);
+    let watching = window.as_weak();
     window.on_open_data_folder(move || {
-        let shell = held.borrow();
-        open(shell.places.root());
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        if let Err(why) = open(shell.places.root().as_os_str()) {
+            shell
+                .state
+                .failed(format!("The data folder could not be opened: {why}"));
+            shell.render(&window);
+        }
     });
 
     let held = Rc::clone(shell);
@@ -1365,7 +1439,47 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        shell.write_report();
+        shell.report(None);
+        shell.render(&window);
+    });
+
+    // --- the problem on screen -----------------------------------------
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_dismiss_problem(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        let _dismissed = shell.state.dismiss_problem();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_report_problem(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        // Dismissed as part of reporting: the person is on their way to the
+        // browser with the sentence in the report, and a modal still up
+        // behind it would be asking them to read it twice.
+        if let Some(problem) = shell.state.dismiss_problem() {
+            shell.report(Some(&problem.text));
+        }
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_fix_problem(move |where_to| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        let _dismissed = shell.state.dismiss_problem();
+        window.set_page(choices::tab_index(&where_to));
         shell.render(&window);
     });
 
@@ -1466,20 +1580,26 @@ fn remove_rule(rules: Option<&mut Vec<Rule>>, at: i32) {
     }
 }
 
-/// Show a directory in whatever the desktop uses for the job.
+/// Open a directory or a URL in whatever the desktop uses for the job.
 ///
-/// Best effort, and it says so when it fails rather than leaving somebody
-/// clicking a button that does nothing.
-fn open(path: &std::path::Path) {
+/// `explorer` and `xdg-open` both take either, which is why one function
+/// serves the data folder and the issue form.
+///
+/// # Errors
+///
+/// The opener could not be started. Reported by the caller rather than
+/// logged here, because a button that does nothing is exactly the thing the
+/// caller has a sentence for.
+fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
     let opener = if cfg!(target_os = "windows") {
         "explorer"
     } else {
         "xdg-open"
     };
-    match std::process::Command::new(opener).arg(path).spawn() {
-        Ok(_child) => {}
-        Err(why) => tracing::warn!(%why, opener, "the data folder could not be opened"),
-    }
+    std::process::Command::new(opener)
+        .arg(target)
+        .spawn()
+        .map(|_child| ())
 }
 
 /// The timer that keeps the window in step with the engine.
