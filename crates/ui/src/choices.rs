@@ -22,6 +22,7 @@
 use voice2tts_core::advice::Where;
 use voice2tts_core::language::Language;
 use voice2tts_core::modes::{ComputeType, RecognitionMode, SttDevice, TriggerMode};
+use voice2tts_core::settings::TRANSLATION_CODES;
 use voice2tts_core::substitutions::{Case, Match};
 
 /// The first entry of the microphone and output lists.
@@ -117,16 +118,17 @@ pub(crate) const METHODS: [&str; 3] = [
 
 /// The settings-file word for the method at this index.
 ///
-/// A `&str` rather than an enum because the enum it would be —
-/// `settings::Method` — is deliberately private: the public type carries its
-/// languages, and the bare word only exists for the length of a parse. This is
-/// the same bare word, on its way back into a file.
+/// Read straight out of [`TRANSLATION_CODES`], which is `core`'s own table in
+/// the same order as [`METHODS`] — so the word written to the file is, by
+/// construction, a word [`voice2tts_core::settings::RawSettings::parse`]
+/// accepts. Until this shared table the same three words were spelled here a
+/// second time, where nothing could notice them drift.
 pub(crate) fn method_at(index: i32) -> &'static str {
-    match index {
-        1 => "models",
-        2 => "recogniser",
-        _ => "off",
-    }
+    usize::try_from(index)
+        .ok()
+        .and_then(|at| TRANSLATION_CODES.get(at))
+        .copied()
+        .unwrap_or(TRANSLATION_CODES[0])
 }
 
 /// Where a method sits in [`METHODS`].
@@ -136,11 +138,20 @@ pub(crate) fn method_at(index: i32) -> &'static str {
 /// already produced advice in [`voice2tts_core::settings`], and the window
 /// should show the safe state rather than an arbitrary one.
 pub(crate) fn method_index(word: &str) -> i32 {
-    match word {
-        "models" => 1,
-        "recogniser" => 2,
-        _ => 0,
-    }
+    TRANSLATION_CODES
+        .iter()
+        .position(|code| *code == word)
+        .and_then(|at| i32::try_from(at).ok())
+        .unwrap_or(0)
+}
+
+/// Whether the method at this index stores a target language.
+///
+/// Only the model chain does: the recogniser can only produce English, and
+/// "off" has no far end. Named here, beside the tables, so the window's one
+/// use of the distinction is not a magic index in the save path.
+pub(crate) fn method_needs_target(index: i32) -> bool {
+    method_at(index) == "models"
 }
 
 /// The word shown for one way of matching.
@@ -229,6 +240,35 @@ mod tests {
         }
         for one in Match::ALL {
             assert_eq!(MATCHES.at(MATCHES.index_of(*one)), *one);
+        }
+    }
+
+    /// The translation words round-trip through `core`'s own parser: what the
+    /// window writes for index *n* is what the file parser reads back as the
+    /// method at index *n*. This is the drift the shared table exists to
+    /// prevent, proved across the crate boundary.
+    #[test]
+    fn every_translation_word_survives_a_real_parse() {
+        use voice2tts_core::settings::{RawSettings, Translation};
+
+        for (index, _word) in TRANSLATION_CODES.iter().enumerate() {
+            let at = i32::try_from(index).unwrap_or(0);
+            let mut raw = RawSettings::default();
+            raw.translate = Some(method_at(at).to_owned());
+            if method_needs_target(at) {
+                raw.target = Some("de".to_owned());
+            }
+            // The round-trip below is the whole proof: a word the parser
+            // did not recognise falls back to Off, and the index comparison
+            // catches it. (Advice is not asserted empty -- a legitimate note
+            // like "English into English" can ride along.)
+            let (settings, _advice) = raw.parse();
+            let read_back = match settings.translation() {
+                Translation::Off => 0,
+                Translation::Models { .. } => 1,
+                Translation::Recogniser { .. } => 2,
+            };
+            assert_eq!(read_back, index, "index {index} did not round-trip");
         }
     }
 

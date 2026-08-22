@@ -191,7 +191,7 @@ pub fn session_for(
                 .device(device)
                 .compute(settings.compute())
                 .language(settings.heard())
-                .task(task_for(settings))
+                .task(settings.translation().task())
                 .beam(settings.beam())
                 .threads(settings.threads())
                 .build(),
@@ -263,18 +263,6 @@ const fn wanted_language(settings: &Settings) -> Language {
         Translation::Off => settings.heard().language(),
         Translation::Recogniser { .. } => Language::English,
         Translation::Models { target, .. } => target,
-    }
-}
-
-/// Which task the recogniser is asked for.
-///
-/// The one place `translate = "recogniser"` becomes `<|translate|>`. 0.7 had
-/// this decision in two modules with the same literal meaning opposite things.
-#[must_use]
-pub const fn task_for(settings: &Settings) -> WhisperTask {
-    match settings.translation() {
-        Translation::Recogniser { .. } => WhisperTask::Translate,
-        Translation::Off | Translation::Models { .. } => WhisperTask::Transcribe,
     }
 }
 

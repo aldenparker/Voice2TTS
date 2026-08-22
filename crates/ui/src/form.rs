@@ -295,9 +295,10 @@ pub(crate) fn read(window: &MainWindow, found: &Found, into: &mut RawSettings) {
     // doing the translating -- the recogniser can only ever produce English --
     // and a file that states an unused target earns itself a line of advice
     // saying so, every time it is saved. See `Translation` in `core`.
-    into.target = match window.get_translation() {
-        1 => Some(LANGUAGES.at(window.get_target()).code().to_owned()),
-        _ => None,
+    into.target = if choices::method_needs_target(window.get_translation()) {
+        Some(LANGUAGES.at(window.get_target()).code().to_owned())
+    } else {
+        None
     };
 
     into.voice = key_at(&found.voices, window.get_voice());

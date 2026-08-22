@@ -495,10 +495,7 @@ impl Plan {
     /// translate that again, while every report said the output was English.
     #[must_use]
     pub const fn task(&self) -> WhisperTask {
-        match self.translation {
-            Translation::Recogniser { .. } => WhisperTask::Translate,
-            Translation::Off | Translation::Models { .. } => WhisperTask::Transcribe,
-        }
+        self.translation.task()
     }
 
     /// Everything wrong with this plan, worst first.
