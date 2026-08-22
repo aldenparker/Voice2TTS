@@ -37,16 +37,29 @@ const DIGEST: &str = ".sha256";
 
 /// What the check found.
 ///
-/// Four outcomes, and the last two are the point: "there is a newer one but it
-/// cannot be verified" and "we could not tell" are different from each other
-/// and from "no". 0.7 collapsed all of this into a bool and a log line.
+/// Five outcomes, and everything past the second is the point: "nothing for
+/// this platform", "there is a newer one but it cannot be verified" and "we
+/// could not tell" are different from each other and from "no". 0.7 collapsed
+/// all of this into a bool and a log line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
     /// This is the newest release.
     UpToDate,
     /// There is a newer one, and it can be verified.
     Ready(Release),
-    /// There is a newer one and it publishes nothing to check it against.
+    /// There is a newer one and no asset in it installs on this platform.
+    ///
+    /// Different from [`Update::Unverifiable`]: nothing went missing — the
+    /// release simply carries nothing for this machine, so the sentence must
+    /// not talk about checksums.
+    NoInstaller {
+        /// Which version.
+        version: Version,
+        /// Where to look by hand.
+        page: String,
+    },
+    /// There is a newer one and it publishes no checksum, or no download
+    /// link, for its installer.
     ///
     /// Not offered. The message names the page so somebody can fetch it
     /// themselves if they want to.
@@ -77,9 +90,14 @@ impl Update {
                 release.version(),
                 release.megabytes()
             ),
+            Self::NoInstaller { version, ref page } => format!(
+                "{version} is available, but its release publishes no installer for \
+                 this platform. See {page}."
+            ),
             Self::Unverifiable { version, ref page } => format!(
-                "{version} is available, and it does not publish a checksum, so this \
-                 app will not download it. Get it from {page} if you want it."
+                "{version} is available, and it publishes no checksum or download \
+                 link this app can verify, so it will not download it. Get it from \
+                 {page} if you want it."
             ),
             Self::Unknown { ref why } => format!("Could not check for updates: {why}"),
         }
@@ -199,10 +217,12 @@ pub fn read(body: &str, running: Version) -> Update {
         .map(|found| found.iter().collect())
         .unwrap_or_default();
 
-    let Some(installer) = assets.iter().copied().find(|one| is_installer(one)) else {
-        return Update::Unverifiable { version, page };
+    let Some((installer, name)) = assets.iter().copied().find_map(|one| {
+        let name = named(one)?;
+        is_installer(name).then_some((one, name))
+    }) else {
+        return Update::NoInstaller { version, page };
     };
-    let name = named(installer).unwrap_or_default().to_owned();
     let wanted = format!("{name}{DIGEST}");
 
     // The rule 0.7 got wrong. No digest published means not offered -- not
@@ -231,7 +251,7 @@ pub fn read(body: &str, running: Version) -> Update {
             .saturating_div(1_000_000),
         url: url.to_owned(),
         digest_url: digest_url.to_owned(),
-        name,
+        name: name.to_owned(),
     })
 }
 
@@ -247,14 +267,11 @@ fn url_of(asset: &serde_json::Value) -> Option<&str> {
         .and_then(serde_json::Value::as_str)
 }
 
-/// Whether an asset is the thing to install on this platform.
+/// Whether a file of this name is the thing to install on this platform.
 ///
 /// One rule per platform, and nothing that matches on both: a Linux machine
 /// offered a `.exe` would download sixty megabytes it can do nothing with.
-fn is_installer(asset: &serde_json::Value) -> bool {
-    let Some(name) = named(asset) else {
-        return false;
-    };
+fn is_installer(name: &str) -> bool {
     // Through `Path::extension` rather than `ends_with`, so `.EXE` from a
     // hand-made release is still an installer and `Voice2TTS.exe.sha256` is
     // still a digest. A release asset is named by whoever uploaded it.
@@ -397,7 +414,9 @@ mod tests {
     }
 
     /// Nothing offers an installer for the other platform. A Linux machine
-    /// handed a `.exe` would download sixty megabytes it can do nothing with.
+    /// handed a `.exe` would download sixty megabytes it can do nothing with —
+    /// and the outcome is "nothing for this platform", not a complaint about
+    /// checksums nobody omitted.
     #[test]
     fn only_this_platforms_installer_counts() {
         let others = if cfg!(target_os = "windows") {
@@ -409,10 +428,45 @@ mod tests {
             let body = release("v0.9.0", &asset(name, 1));
             let found = read(&body, Version::new(0, 8, 0));
             assert!(
-                matches!(found, Update::Unverifiable { .. }),
+                matches!(found, Update::NoInstaller { .. }),
                 "{name} was taken for an installer: {found:?}"
             );
         }
+    }
+
+    /// A release with nothing for this platform is a different sentence from
+    /// a missing checksum: nothing went wrong, there is just nothing to
+    /// install here.
+    #[test]
+    fn a_release_with_no_installer_for_this_platform_says_so() {
+        let body = release("v0.9.0", &asset("SHASUMS.txt", 1));
+        let found = read(&body, Version::new(0, 8, 0));
+        assert!(matches!(found, Update::NoInstaller { .. }), "{found:?}");
+        let said = found.describe();
+        assert!(said.contains("no installer for this platform"), "{said}");
+        assert!(said.contains("example.invalid"), "{said}");
+    }
+
+    /// An installer with no download URL is as unfetchable as one with no
+    /// digest, and the sentence has to cover both without lying about either.
+    #[test]
+    fn a_release_with_no_download_link_is_not_offered() {
+        let no_url = format!(r#"{{"name": "{}", "size": 1}}"#, installer_name());
+        let body = release(
+            "v0.9.0",
+            &format!(
+                "{}, {}",
+                no_url,
+                asset(&format!("{}{DIGEST}", installer_name()), 96)
+            ),
+        );
+        let found = read(&body, Version::new(0, 8, 0));
+        assert!(matches!(found, Update::Unverifiable { .. }), "{found:?}");
+        assert!(
+            found.describe().contains("checksum or download link"),
+            "{}",
+            found.describe()
+        );
     }
 
     /// A `.sha256` is never itself the installer, however the assets are

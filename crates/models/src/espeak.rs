@@ -49,7 +49,8 @@ const FIRST_FILE: &str = "phontab";
 #[error(
     "espeak-ng's pronunciation data ({DIRECTORY}, about 12 MB) is not beside the \
      binary or anywhere else this build looks. Looked in: {searched}. \
-     Reinstall, or set {POINTER} to the directory that contains it."
+     Reinstall, or set {POINTER} to the directory that contains it, then \
+     restart Voice2TTS — the choice is made once, at startup."
 )]
 #[non_exhaustive]
 pub struct NoEspeakData {
@@ -70,18 +71,17 @@ pub struct NoEspeakData {
 ///
 /// [`NoEspeakData`] listing everywhere it looked. Not a warning: without this,
 /// nothing can be spoken at all, and finding out one utterance at a time is the
-/// 0.7 failure this rewrite is named after.
+/// 0.7 failure this rewrite is named after. The decision is cached for the
+/// life of the process — the env write is only sound before stage threads
+/// exist — so installing the data after a failure takes effect at the next
+/// start, and the message says so.
 pub fn point_at_the_data(also: Option<&Path>) -> Result<&'static Path, NoEspeakData> {
     static CHOSEN: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-    let mut searched = Vec::new();
     let found = CHOSEN.get_or_init(|| {
-        let candidates = candidates(also);
-        searched = candidates
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect();
-        let chosen = candidates.into_iter().find(|path| holds_the_data(path));
+        let chosen = candidates(also)
+            .into_iter()
+            .find(|path| holds_the_data(path));
         if let Some(ref path) = chosen {
             #[expect(
                 unsafe_code,
@@ -102,12 +102,25 @@ pub fn point_at_the_data(also: Option<&Path>) -> Result<&'static Path, NoEspeakD
     });
 
     found.as_deref().ok_or_else(|| NoEspeakData {
-        searched: if searched.is_empty() {
-            "nowhere it could reach".to_owned()
-        } else {
-            searched.join(", ")
-        },
+        searched: searched_now(also),
     })
+}
+
+/// Everywhere the data could be, as one sentence for the failure message.
+///
+/// Recomputed on every call rather than captured when the choice was made:
+/// the first version recorded the list inside the `OnceLock` closure, so
+/// every failure after the first reported "nowhere it could reach".
+fn searched_now(also: Option<&Path>) -> String {
+    let looked: Vec<String> = candidates(also)
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    if looked.is_empty() {
+        "nowhere it could reach".to_owned()
+    } else {
+        looked.join(", ")
+    }
 }
 
 /// Everywhere the data could be, best first.
@@ -204,6 +217,22 @@ mod tests {
         let root = scratch("espeak-also");
         let looked = candidates(Some(&root));
         assert!(looked.contains(&root), "{looked:?}");
+    }
+
+    /// The failure list is recomputed per call. The first version captured it
+    /// inside the `OnceLock` closure, so every failure after the first said
+    /// "nowhere it could reach" — a message that was true once, to somebody
+    /// else.
+    #[test]
+    fn the_refusal_lists_real_paths_every_time() {
+        let first = searched_now(None);
+        let second = searched_now(None);
+        assert!(!first.is_empty(), "an empty search list explains nothing");
+        assert_ne!(first, "nowhere it could reach", "{first}");
+        assert_eq!(
+            first, second,
+            "the list changed between two identical calls"
+        );
     }
 
     /// The message has to list where it looked. "Not found" on its own is a
