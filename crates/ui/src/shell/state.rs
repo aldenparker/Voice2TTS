@@ -15,10 +15,9 @@ use voice2tts_engine::events::Doing;
 use voice2tts_core::advice::Advice;
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
-use voice2tts_engine::downloads::{self, Have, Row};
+use voice2tts_engine::downloads::{self, Have, Published, Row};
 use voice2tts_engine::events::{Delivering, Event, Source, Ticket};
 use voice2tts_engine::places::Places;
-use voice2tts_models::translate::Available;
 
 use crate::Spoken;
 use crate::form::Found;
@@ -135,9 +134,9 @@ impl AdviceBoard {
     }
 }
 
-/// What the translation section says until somebody asks.
-pub(super) const NOT_ASKED: &str = "Press the button to ask the release page which pairs are published. Nothing is \
-     asked until you do.";
+/// What the available section says until somebody asks.
+pub(super) const NOT_ASKED: &str =
+    "Press the button to ask what is published. Nothing is asked until you do.";
 
 /// What a history row says until the voice has spoken it.
 const WAITING: &str = "waiting for the voice";
@@ -196,16 +195,17 @@ pub(super) struct ShellState {
     pub(super) release: String,
     /// What the first run last said.
     pub(super) progress: String,
-    /// The Models page: every row the engine built, and the pieces it is
-    /// built from.
-    pub(super) rows: Vec<Row>,
-    /// The published translation pairs, once somebody has asked. `None` is
+    /// The Models page: what is on disk, as rows.
+    pub(super) installed: Vec<Row>,
+    /// The Models page: what is published and not yet here, as rows.
+    pub(super) available: Vec<Row>,
+    /// What the three sources publish, once somebody has asked. `None` is
     /// "not asked", which the page says — and it is the whole reason the
-    /// list is not just fetched: the server is contacted on a press, not on
-    /// a tab.
-    pub(super) published: Option<Vec<Available>>,
-    /// What the page says above the translation pairs.
-    pub(super) pairs_status: String,
+    /// list is not just fetched: the servers are contacted on a press, not
+    /// on a tab.
+    pub(super) published: Option<Published>,
+    /// What the page says above the available list.
+    pub(super) published_status: String,
     /// What the one running fetch last said, or empty.
     pub(super) fetch_progress: String,
     /// Whether something happened that should bring the window to the front.
@@ -250,9 +250,10 @@ impl ShellState {
             missing,
             release: String::new(),
             progress: String::new(),
-            rows: Vec::new(),
+            installed: Vec::new(),
+            available: Vec::new(),
             published: None,
-            pairs_status: String::from(NOT_ASKED),
+            published_status: String::from(NOT_ASKED),
             fetch_progress: String::new(),
             wants_front: false,
         }
@@ -278,7 +279,11 @@ impl ShellState {
             present(&self.found.voices),
             present(&self.found.models),
         );
-        self.rows = downloads::inventory(&have, self.published.as_deref());
+        self.installed = downloads::installed(&have, self.published.as_ref());
+        self.available = self
+            .published
+            .as_ref()
+            .map_or_else(Vec::new, |published| downloads::available(&have, published));
     }
 
     /// Apply one engine event.

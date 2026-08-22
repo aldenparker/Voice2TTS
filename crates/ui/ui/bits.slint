@@ -2,7 +2,7 @@
 
 import { Palette, ComboBox, LineEdit, CheckBox, Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Fact, Line, ModelRow, RuleRow } from "types.slint";
+import { Fact, Line, ModelKind, ModelRow, RuleRow } from "types.slint";
 
 // A labelled row, so every setting on every page lines up the same way.
 //
@@ -176,6 +176,7 @@ export component ModelLine inherits Rectangle {
     in property <bool> striped: false;
     in property <bool> enabled: true;
     callback fetch();
+    callback remove();
 
     height: line.preferred-height;
     background: root.striped ? Theme.panel : transparent;
@@ -195,16 +196,26 @@ export component ModelLine inherits Rectangle {
             }
         }
         Text {
+            text: root.entry.kind == ModelKind.recogniser ? "recognition model"
+                : root.entry.kind == ModelKind.voice ? "voice"
+                : "translation pair";
+            color: Theme.quiet;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        Text {
             text: root.entry.size;
             color: Theme.quiet;
             font-size: 11px;
             vertical-alignment: center;
         }
-        if root.entry.installed: Text {
-            text: "Installed";
-            vertical-alignment: center;
+        // Installed rows can be removed; available ones fetched. The
+        // engine decided which list a row is in, so the button follows.
+        if root.entry.installed: Button {
+            text: "Remove";
             width: 90px;
-            horizontal-alignment: center;
+            enabled: root.enabled;
+            clicked => { root.remove(); }
         }
         if !root.entry.installed: Button {
             text: "Fetch";

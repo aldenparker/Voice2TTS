@@ -1,38 +1,42 @@
-//! What can be downloaded, what already is, and fetching one thing.
+//! What is installed, what can be downloaded, and fetching or removing one
+//! thing.
 //!
 //! # Why this is in the engine, not the window
 //!
-//! The Models page shows three lists — recognition models, voices,
-//! translation pairs — and a Fetch button on each row. *Which* rows, what
-//! each one says, whether it counts as installed, and what fetching it means
-//! are policy, the same whichever interface asks; the CLI's `models`,
-//! `voices` and `pairs` commands answer the same questions. So the lists are
-//! built here, from the acquisition tables in `voice2tts-fetch` and what is
-//! on disk, and the window renders rows.
+//! The Models page shows two lists — what is installed, with a Remove button
+//! on each row, and what is available, with a Fetch button — and *which* rows,
+//! what each says, whether it counts as installed, and what fetching or
+//! removing one means are policy, the same whichever interface asks. So the
+//! lists are built here, from what is on disk and from what the sources
+//! publish, and the window renders rows.
 //!
 //! # Nothing contacts a server on its own
 //!
-//! The recognition-model and voice lists are tables compiled into the app:
-//! showing them costs no request. The translation pairs are *published* — a
-//! manifest on the release page — and listing them means asking for it. That
-//! ask happens only when a person presses the button for it, and the list
-//! says so until they do. Fetching anything is likewise a press.
+//! The installed list costs no request. The available list is what three
+//! sources publish *right now* — the hub's listing of converted Whisper
+//! models, Piper's manifest of voices, and the release page's manifest of
+//! translation pairs — and asking them happens only when a person presses
+//! the button for it. Until then the page says so. Fetching anything is
+//! likewise a press.
 //!
 //! # Installed means what it says, as far as it can be said cheaply
 //!
 //! A voice is installed when it is in the proved catalogue — loaded, not
 //! merely present. A translation pair is installed when its directory has a
-//! loadable layout. A recognition model is installed when every file the
-//! catalogue names for it is there: proving one means loading a Whisper
-//! model, which is seconds per row, so presence-of-every-piece is the honest
-//! limit of a page that redraws.
+//! loadable layout. A recognition model is installed when it is a directory
+//! under the models directory, graded by its name the way the plan grades it:
+//! proving one means loading a Whisper model, which is seconds per row, so
+//! presence-with-a-name is the honest limit of a page that redraws. A model
+//! somebody put there by hand is listed too — it is installed, whatever this
+//! build knows about it.
 
 use std::fmt;
 use std::path::Path;
 
 use voice2tts_core::language::Language;
-use voice2tts_core::plan::{Grade, Recogniser};
+use voice2tts_core::plan::{Grade, Recogniser, Understands};
 use voice2tts_fetch::catalogue;
+use voice2tts_fetch::fetch::Progress;
 use voice2tts_fetch::library;
 use voice2tts_models::runtime::Onnx;
 use voice2tts_models::translate::{self, Available};
@@ -96,7 +100,7 @@ impl fmt::Display for Kind {
     }
 }
 
-/// One thing that can be fetched, and whether it already has been.
+/// One thing on the page: installed, or available to fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Row {
@@ -109,13 +113,14 @@ pub struct Row {
 }
 
 impl Row {
-    /// Which list it belongs in.
+    /// Which kind of thing it is.
     #[must_use]
     pub const fn kind(&self) -> Kind {
         self.kind
     }
 
-    /// What to ask [`fetch`] for: the model or voice key, or `en_de`.
+    /// What to ask [`fetch`] or [`remove`] for: the model or voice key, or
+    /// `en_de`.
     #[must_use]
     pub fn key(&self) -> &str {
         &self.key
@@ -133,7 +138,8 @@ impl Row {
         &self.detail
     }
 
-    /// Roughly how big the download is. Zero when the source did not say.
+    /// Roughly how big the download is. Zero when the source did not say,
+    /// and for installed rows, where the question is moot.
     #[must_use]
     pub const fn megabytes(&self) -> u32 {
         self.megabytes
@@ -146,10 +152,10 @@ impl Row {
     }
 }
 
-/// What is already on disk, as the inventory needs to know it.
+/// What is already on disk, as the lists need to know it.
 ///
-/// Built by [`Have::look`] rather than discovered inside [`inventory`], so the
-/// inventory is a pure function of its inputs and the tests can say "these
+/// Built by [`Have::look`] rather than discovered inside the list builders,
+/// so those are pure functions of their inputs and the tests can say "these
 /// three voices are installed" without a disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -194,81 +200,217 @@ impl Have {
     }
 }
 
-/// Every row the page shows, recognition models first, then voices, then
-/// translation pairs.
+/// What the three sources publish, as of the moment somebody asked.
 ///
-/// `published` is `None` until somebody has asked for the manifest, in which
-/// case the translation section is empty and the interface says why. Pure:
-/// two tables, one answer, nothing read.
-#[must_use]
-pub fn inventory(have: &Have, published: Option<&[Available]>) -> Vec<Row> {
-    let mut rows = Vec::new();
+/// Each list is what its source answered; a source that did not answer is
+/// an empty list *and* a sentence in [`Published::ask`]'s second return, so
+/// the page can say "the hub could not be reached" over an empty section
+/// rather than an empty section that looks like "nothing exists".
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct Published {
+    models: Vec<catalogue::Published>,
+    voices: Vec<library::PublishedVoice>,
+    pairs: Vec<Available>,
+}
 
-    for offered in catalogue::OFFERED {
-        let key = offered.key().to_owned();
-        rows.push(Row {
-            kind: Kind::Recogniser,
-            installed: have.models.contains(&key),
-            label: key.clone(),
-            detail: describe_grade(offered.grade()),
-            megabytes: offered.megabytes(),
-            key,
+impl Published {
+    /// Ask all three sources now.
+    ///
+    /// Three requests (and a short one per model for the hub), on a worker
+    /// thread, from a button. The sentences are what to show for each source
+    /// that could not be asked; an empty `Vec` means all three answered.
+    #[must_use]
+    pub fn ask() -> (Self, Vec<String>) {
+        let mut trouble = Vec::new();
+        let models = catalogue::published().unwrap_or_else(|why| {
+            trouble.push(format!("Recognition models could not be listed: {why}"));
+            Vec::new()
         });
+        let voices = library::published().unwrap_or_else(|why| {
+            trouble.push(format!("Voices could not be listed: {why}"));
+            Vec::new()
+        });
+        let pairs = translate::published().unwrap_or_else(|why| {
+            trouble.push(format!("Translation pairs could not be listed: {why}"));
+            Vec::new()
+        });
+        (
+            Self {
+                models,
+                voices,
+                pairs,
+            },
+            trouble,
+        )
     }
 
-    for offered in library::OFFERED {
-        let key = offered.key().to_owned();
-        rows.push(Row {
-            kind: Kind::Voice,
-            installed: have.voices.contains(&key),
-            label: key.clone(),
-            detail: offered.speaks().name().to_owned(),
-            megabytes: offered.megabytes(),
-            key,
-        });
-    }
-
-    if let Some(pairs) = published {
-        for pair in pairs {
-            let key = format!("{}_{}", pair.source, pair.target);
-            rows.push(Row {
-                kind: Kind::Translation,
-                installed: have.pairs.contains(&key),
-                label: pair_label(pair),
-                detail: pair_detail(pair),
-                megabytes: u32::try_from(pair.bytes / 1_000_000).unwrap_or(u32::MAX),
-                key,
-            });
+    /// Exactly these, for tests.
+    #[must_use]
+    pub const fn exactly(
+        models: Vec<catalogue::Published>,
+        voices: Vec<library::PublishedVoice>,
+        pairs: Vec<Available>,
+    ) -> Self {
+        Self {
+            models,
+            voices,
+            pairs,
         }
     }
+}
 
+/// Everything installed, recognition models first, then voices, then
+/// translation pairs. Pure: one answer for one [`Have`], nothing read.
+///
+/// `published` only lends a voice its language line: a voice this build's
+/// table does not know is still installed, and the manifest — when somebody
+/// has asked for it — can say what it speaks.
+#[must_use]
+pub fn installed(have: &Have, published: Option<&Published>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for key in &have.models {
+        rows.push(Row {
+            kind: Kind::Recogniser,
+            key: key.clone(),
+            label: key.clone(),
+            detail: describe_model(&Recogniser::from_name(key.as_str())),
+            megabytes: 0,
+            installed: true,
+        });
+    }
+    for key in &have.voices {
+        let detail = library::offered(key)
+            .map(|one| one.speaks().name().to_owned())
+            .or_else(|| {
+                published?
+                    .voices
+                    .iter()
+                    .find(|one| one.key() == key)
+                    .map(|one| format!("{}, {}", one.language(), one.quality()))
+            })
+            .unwrap_or_default();
+        rows.push(Row {
+            kind: Kind::Voice,
+            key: key.clone(),
+            label: key.clone(),
+            detail,
+            megabytes: 0,
+            installed: true,
+        });
+    }
+    for key in &have.pairs {
+        rows.push(Row {
+            kind: Kind::Translation,
+            key: key.clone(),
+            label: pair_label_of(key),
+            detail: String::new(),
+            megabytes: 0,
+            installed: true,
+        });
+    }
     rows
 }
 
-/// What a grade is good for, in one line.
-fn describe_grade(grade: Grade) -> String {
-    let speed = match grade {
+/// Everything published that is not already installed, in the same order.
+///
+/// Empty until somebody has asked — the page says so. Pure.
+#[must_use]
+pub fn available(have: &Have, published: &Published) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for model in &published.models {
+        if have.models.iter().any(|one| one == model.key()) {
+            continue;
+        }
+        rows.push(Row {
+            kind: Kind::Recogniser,
+            key: model.key().to_owned(),
+            label: model.key().to_owned(),
+            detail: describe_model(&Recogniser::from_name(model.key())),
+            megabytes: model.megabytes(),
+            installed: false,
+        });
+    }
+    for voice in &published.voices {
+        if have.voices.iter().any(|one| one == voice.key()) {
+            continue;
+        }
+        rows.push(Row {
+            kind: Kind::Voice,
+            key: voice.key().to_owned(),
+            label: voice.key().to_owned(),
+            detail: format!("{}, {}", voice.language(), voice.quality()),
+            megabytes: voice.megabytes(),
+            installed: false,
+        });
+    }
+    for pair in &published.pairs {
+        let key = format!("{}_{}", pair.source, pair.target);
+        if have.pairs.contains(&key) {
+            continue;
+        }
+        rows.push(Row {
+            kind: Kind::Translation,
+            label: pair_label(pair),
+            detail: pair_detail(pair),
+            megabytes: u32::try_from(pair.bytes / 1_000_000).unwrap_or(u32::MAX),
+            installed: false,
+            key,
+        });
+    }
+    rows
+}
+
+/// What a model is good for, in one line: its size's worth, and whether it
+/// can translate at all.
+///
+/// The `.en` models are the trap: `small.en` is the size that translates
+/// usefully and cannot translate a word — it has no task token — so the
+/// line says so rather than letting the size promise something the model
+/// cannot do.
+fn describe_model(model: &Recogniser) -> String {
+    let speed = match model.grade() {
         Grade::Tiny => "fastest, hears worst",
         Grade::Base => "quick",
         Grade::Small => "the first size that translates usefully",
         Grade::Medium => "better again, about three times the cost of small",
         Grade::Large => "the best available, and the slowest",
-        Grade::Unknown => "a model this build does not know",
+        Grade::Unknown => "a model this build does not grade",
     };
-    if grade.translates_well() {
-        speed.to_owned()
-    } else {
-        format!("{speed}; too small to translate well")
+    match (model.understands(), model.grade().translates_well()) {
+        (Understands::EnglishOnly, _) => {
+            format!("{speed}; English only, and cannot translate")
+        }
+        (Understands::AnyLanguage, true) => speed.to_owned(),
+        (Understands::AnyLanguage, false) => {
+            format!("{speed}; too small to translate well")
+        }
     }
 }
 
 /// `English → German`, or the codes when a language is not one this build
 /// names.
 fn pair_label(pair: &Available) -> String {
-    let name = |code: &str| {
-        Language::parse(code).map_or_else(|_| code.to_owned(), |one| one.name().to_owned())
-    };
-    format!("{} → {}", name(&pair.source), name(&pair.target))
+    format!(
+        "{} → {}",
+        language_name(&pair.source),
+        language_name(&pair.target)
+    )
+}
+
+/// The same, from an installed pair's directory name, `en_de`.
+fn pair_label_of(key: &str) -> String {
+    match key.split_once('_') {
+        Some((source, target)) => {
+            format!("{} → {}", language_name(source), language_name(target))
+        }
+        None => key.to_owned(),
+    }
+}
+
+/// A language's name, or its code when this build does not name it.
+fn language_name(code: &str) -> String {
+    Language::parse(code).map_or_else(|_| code.to_owned(), |one| one.name().to_owned())
 }
 
 /// Where a pair came from and under what licence, when the manifest says.
@@ -287,49 +429,60 @@ fn pair_detail(pair: &Available) -> String {
 /// when what it fetches is already there and correct, so pressing the button
 /// twice is nearly free and pressing it after a failure resumes.
 ///
-/// `published` is the manifest the translation rows came from, passed back
-/// so a pair can be found by its key without asking the server again.
+/// `published` is what the page listed, passed back so the thing can be
+/// found by its key without asking the server again. A key the published
+/// lists do not have is looked up in the tables compiled into the app, which
+/// is how the first run's defaults stay fetchable offline.
 pub fn fetch<S: Fn(Step)>(
     places: &Places,
     runtime: Onnx,
     kind: Kind,
     key: &str,
-    published: &[Available],
+    published: &Published,
     say: &S,
 ) {
     match kind {
-        Kind::Recogniser => fetch_model(places, key, say),
-        Kind::Voice => fetch_voice(places, runtime, key, say),
-        Kind::Translation => fetch_pair(places, key, published, say),
+        Kind::Recogniser => fetch_model(places, key, published, say),
+        Kind::Voice => fetch_voice(places, runtime, key, published, say),
+        Kind::Translation => fetch_pair(places, key, &published.pairs, say),
     }
 }
 
-fn fetch_model<S: Fn(Step)>(places: &Places, key: &str, say: &S) {
-    let Some(offered) = catalogue::offered(key) else {
-        say(Step::Stopped(format!(
-            "{key:?} is not a recognition model this build offers"
-        )));
-        return;
-    };
-    let what = format!("the {} recognition model", offered.key());
-    say(Step::Fetching(format!(
-        "{what}, about {} MB",
-        offered.megabytes()
-    )));
-    let fetched = offered.fetch_reporting(&places.models(), &|piece, progress| {
+fn fetch_model<S: Fn(Step)>(places: &Places, key: &str, published: &Published, say: &S) {
+    let what = format!("the {key} recognition model");
+    let report = |piece: &str, progress: Progress| {
         say(Step::Progress {
             what: format!("{what} ({piece})"),
             done: progress.done(),
             total: progress.total(),
         });
-    });
+    };
+    let fetched = if let Some(model) = published.models.iter().find(|one| one.key() == key)
+    {
+        say(Step::Fetching(format!(
+            "{what}, about {} MB",
+            model.megabytes()
+        )));
+        model.fetch_reporting(&places.models(), &report)
+    } else if let Some(offered) = catalogue::offered(key) {
+        say(Step::Fetching(format!(
+            "{what}, about {} MB",
+            offered.megabytes()
+        )));
+        offered.fetch_reporting(&places.models(), &report)
+    } else {
+        say(Step::Stopped(format!(
+            "{key:?} is not a recognition model the hub publishes or this build offers"
+        )));
+        return;
+    };
     if let Err(why) = fetched {
         say(Step::Stopped(why.to_string()));
         return;
     }
     // Proved the way the plan proves it: the directory's name says what it
-    // is, and every piece the catalogue names is there. Loading it would be
-    // the stronger claim, and the first session to use it makes that claim
+    // is, and every piece the source named is there. Loading it would be the
+    // stronger claim, and the first session to use it makes that claim
     // loudly if it is false.
     if !complete(&places.model(key)) {
         say(Step::Stopped(format!(
@@ -338,13 +491,12 @@ fn fetch_model<S: Fn(Step)>(places: &Places, key: &str, say: &S) {
         )));
         return;
     }
-    let _recognised = Recogniser::from_name(key);
     say(Step::Ready {
         fetched_voice: None,
     });
 }
 
-/// Whether a model directory holds everything the catalogue says it should.
+/// Whether a model directory holds what a converted Whisper model is made of.
 fn complete(at: &Path) -> bool {
     [
         "config.json",
@@ -356,26 +508,41 @@ fn complete(at: &Path) -> bool {
     .all(|piece| at.join(piece).is_file())
 }
 
-fn fetch_voice<S: Fn(Step)>(places: &Places, runtime: Onnx, key: &str, say: &S) {
-    let Some(voice) = library::offered(key) else {
-        say(Step::Stopped(format!(
-            "{key:?} is not a voice this build offers"
-        )));
-        return;
-    };
-    let what = format!("the {} voice", voice.key());
-    say(Step::Fetching(format!(
-        "{what}, about {} MB",
-        voice.megabytes()
-    )));
+fn fetch_voice<S: Fn(Step)>(
+    places: &Places,
+    runtime: Onnx,
+    key: &str,
+    published: &Published,
+    say: &S,
+) {
+    let what = format!("the {key} voice");
     let voices = places.voices();
-    let fetched = voice.fetch_reporting(&voices, &|progress| {
+    let report = |progress: Progress| {
         say(Step::Progress {
             what: what.clone(),
             done: progress.done(),
             total: progress.total(),
         });
-    });
+    };
+    let fetched = if let Some(voice) = published.voices.iter().find(|one| one.key() == key)
+    {
+        say(Step::Fetching(format!(
+            "{what}, about {} MB",
+            voice.megabytes()
+        )));
+        voice.fetch_reporting(&voices, &report)
+    } else if let Some(voice) = library::offered(key) {
+        say(Step::Fetching(format!(
+            "{what}, about {} MB",
+            voice.megabytes()
+        )));
+        voice.fetch_reporting(&voices, &report)
+    } else {
+        say(Step::Stopped(format!(
+            "{key:?} is not a voice Piper publishes or this build offers"
+        )));
+        return;
+    };
     if let Err(why) = fetched {
         say(Step::Stopped(why.to_string()));
         return;
@@ -383,10 +550,9 @@ fn fetch_voice<S: Fn(Step)>(places: &Places, runtime: Onnx, key: &str, say: &S) 
     // Proved by loading, which is what verifies the config -- see
     // `voice2tts_models::library`.
     let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&voices);
-    let Some(installed) = catalogue.find(voice.key()) else {
+    let Some(installed) = catalogue.find(key) else {
         say(Step::Stopped(format!(
-            "{} downloaded and then would not scan",
-            voice.key()
+            "{key} downloaded and then would not scan"
         )));
         return;
     };
@@ -395,7 +561,7 @@ fn fetch_voice<S: Fn(Step)>(places: &Places, runtime: Onnx, key: &str, say: &S) 
         return;
     }
     say(Step::Ready {
-        fetched_voice: Some(voice.key().to_owned()),
+        fetched_voice: Some(key.to_owned()),
     });
 }
 
@@ -431,6 +597,44 @@ fn fetch_pair<S: Fn(Step)>(places: &Places, key: &str, published: &[Available], 
     }
 }
 
+/// Remove one installed thing.
+///
+/// Deletes exactly the files that thing is made of — a model's directory, a
+/// voice's two files, a pair's directory — and refuses a key that is not a
+/// plain name, because a key with a path in it would delete something else.
+///
+/// # Errors
+///
+/// A sentence naming what could not be removed and why.
+pub fn remove(places: &Places, kind: Kind, key: &str) -> Result<(), String> {
+    if key.is_empty() || key.contains(['/', '\\']) || key.contains("..") {
+        return Err(format!("{key:?} is not the name of something installed"));
+    }
+    let could_not = |at: &Path, why: std::io::Error| {
+        format!("{} could not be removed: {why}", at.display())
+    };
+    match kind {
+        Kind::Recogniser => {
+            let at = places.model(key);
+            std::fs::remove_dir_all(&at).map_err(|why| could_not(&at, why))?;
+        }
+        Kind::Voice => {
+            for file in [format!("{key}.onnx"), format!("{key}.onnx.json")] {
+                let at = places.voices().join(file);
+                if at.is_file() {
+                    std::fs::remove_file(&at).map_err(|why| could_not(&at, why))?;
+                }
+            }
+        }
+        Kind::Translation => {
+            let at = places.translations().join(key);
+            std::fs::remove_dir_all(&at).map_err(|why| could_not(&at, why))?;
+        }
+    }
+    tracing::info!(%kind, key, "removed");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,96 +648,90 @@ mod tests {
         .expect("a pair as the manifest writes it")
     }
 
-    /// Every offered model and voice is a row, in table order, and only the
-    /// ones on disk say installed.
-    #[test]
-    fn the_tables_become_rows_and_installed_means_on_disk() {
-        let have = Have::exactly(
-            vec!["en_US-hfc_male-medium".to_owned()],
-            vec!["base".to_owned()],
-            Vec::new(),
-        );
-        let rows = inventory(&have, None);
-
-        let models: Vec<&Row> = rows
-            .iter()
-            .filter(|row| row.kind() == Kind::Recogniser)
-            .collect();
-        assert_eq!(models.len(), catalogue::OFFERED.len());
-        let base = models
-            .iter()
-            .find(|row| row.key() == "base")
-            .expect("base is offered");
-        assert!(base.is_installed());
-        assert!(
-            models.iter().filter(|row| row.is_installed()).count() == 1,
-            "only base is on disk"
-        );
-
-        let voices: Vec<&Row> = rows
-            .iter()
-            .filter(|row| row.kind() == Kind::Voice)
-            .collect();
-        assert_eq!(voices.len(), library::OFFERED.len());
-        let hfc = voices
-            .iter()
-            .find(|row| row.key() == "en_US-hfc_male-medium")
-            .expect("offered");
-        assert!(hfc.is_installed());
-        assert_eq!(hfc.detail(), "English");
-
-        // Nobody has asked for the manifest: no translation rows, no request.
-        assert!(rows.iter().all(|row| row.kind() != Kind::Translation));
+    fn scratch(name: &str) -> Places {
+        let dir = std::env::temp_dir().join("voice2tts-tests").join(name);
+        let _ignored = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temporary directory");
+        Places::at(dir).expect("a writable root")
     }
 
-    /// The translation section appears only once the manifest was asked for,
-    /// names languages for people, and knows which pairs are installed.
+    /// Everything on disk is a row — including a model this build has never
+    /// heard of, because it is installed whatever we know about it — and the
+    /// available list is empty until somebody asks.
     #[test]
-    fn published_pairs_become_rows_with_spoken_names() {
-        let have = Have::exactly(Vec::new(), Vec::new(), vec!["en_de".to_owned()]);
-        let published = [pair("en", "de"), pair("en", "ja")];
-        let rows = inventory(&have, Some(&published));
-        let pairs: Vec<&Row> = rows
+    fn installed_lists_everything_on_disk_and_available_waits_to_be_asked() {
+        let have = Have::exactly(
+            vec!["en_US-hfc_male-medium".to_owned(), "narator".to_owned()],
+            vec!["base".to_owned(), "somebody-elses-model".to_owned()],
+            vec!["en_de".to_owned()],
+        );
+        let rows = installed(&have, None);
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(Row::is_installed));
+        let unknown = rows
             .iter()
-            .filter(|row| row.kind() == Kind::Translation)
-            .collect();
-        assert_eq!(pairs.len(), 2);
-        assert_eq!(
-            pairs.first().map(|row| row.label()),
-            Some("English → German")
-        );
-        assert!(pairs.first().is_some_and(|row| row.is_installed()));
-        assert!(pairs.get(1).is_some_and(|row| !row.is_installed()));
-        assert_eq!(pairs.first().map(|row| row.megabytes()), Some(300));
+            .find(|row| row.key() == "somebody-elses-model")
+            .expect("listed even though ungraded");
         assert!(
-            pairs
-                .first()
-                .is_some_and(|row| row.detail().contains("Helsinki-NLP")),
-            "the origin is worth showing"
+            unknown.detail().contains("does not grade"),
+            "{}",
+            unknown.detail()
         );
+        let pair = rows
+            .iter()
+            .find(|row| row.kind() == Kind::Translation)
+            .expect("the pair");
+        assert_eq!(pair.label(), "English → German");
+
+        assert!(available(&have, &Published::default()).is_empty());
+    }
+
+    /// The available list is what the sources published, minus what is
+    /// already here, with languages spelled for people.
+    #[test]
+    fn available_is_the_published_list_minus_the_installed() {
+        let have = Have::exactly(Vec::new(), Vec::new(), vec!["en_de".to_owned()]);
+        let published = Published::exactly(
+            Vec::new(),
+            Vec::new(),
+            vec![pair("en", "de"), pair("en", "ja")],
+        );
+        let rows = available(&have, &published);
+        assert_eq!(
+            rows.len(),
+            1,
+            "the installed pair must not be offered again"
+        );
+        let japanese = rows.first().expect("one");
+        assert_eq!(japanese.label(), "English → Japanese");
+        assert_eq!(japanese.megabytes(), 300);
+        assert!(japanese.detail().contains("Helsinki-NLP"));
+        assert!(!japanese.is_installed());
     }
 
     /// The grade line says the one thing that matters about size: whether
     /// it can be trusted to translate.
     #[test]
     fn small_models_say_they_cannot_translate() {
-        assert!(describe_grade(Grade::Base).contains("too small to translate"));
-        assert!(!describe_grade(Grade::Small).contains("too small"));
+        assert!(
+            describe_model(&Recogniser::from_name("base"))
+                .contains("too small to translate")
+        );
+        assert!(!describe_model(&Recogniser::from_name("small")).contains("too small"));
+        // And the `.en` trap: the right size, and it cannot translate a word.
+        let english_only = describe_model(&Recogniser::from_name("small.en"));
+        assert!(english_only.contains("cannot translate"), "{english_only}");
     }
 
     /// A fetch for something nobody offers stops and says so, rather than
     /// reporting Ready for nothing.
     #[test]
     fn fetching_an_unknown_key_stops_with_its_name() {
-        let dir = std::env::temp_dir()
-            .join("voice2tts-tests")
-            .join("downloads-unknown");
-        let _ignored = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temporary directory");
-        let places = Places::at(dir).expect("a writable root");
+        let places = scratch("downloads-unknown");
+        let nothing = Published::default();
 
         let said = std::cell::RefCell::new(Vec::new());
-        fetch_model(&places, "no-such-model", &|step| {
+        fetch_model(&places, "no-such-model", &nothing, &|step| {
             said.borrow_mut().push(step);
         });
         let said = said.into_inner();
@@ -548,5 +746,33 @@ mod tests {
             matches!(said.into_inner().as_slice(), [Step::Stopped(_)]),
             "an unpublished pair should stop"
         );
+    }
+
+    /// Removal deletes exactly the thing's files, and refuses a key that is
+    /// not a plain name.
+    #[test]
+    fn removing_deletes_the_things_files_and_nothing_else() {
+        let places = scratch("downloads-remove");
+        let voices = places.voices();
+        std::fs::write(voices.join("gone-medium.onnx"), b"weights").expect("writable");
+        std::fs::write(voices.join("gone-medium.onnx.json"), b"{}").expect("writable");
+        std::fs::write(voices.join("stays-medium.onnx"), b"weights").expect("writable");
+        let model = places.model("tiny");
+        std::fs::create_dir_all(&model).expect("writable");
+        std::fs::write(model.join("model.bin"), b"weights").expect("writable");
+
+        remove(&places, Kind::Voice, "gone-medium").expect("removed");
+        assert!(!voices.join("gone-medium.onnx").exists());
+        assert!(!voices.join("gone-medium.onnx.json").exists());
+        assert!(
+            voices.join("stays-medium.onnx").exists(),
+            "a neighbour was removed"
+        );
+
+        remove(&places, Kind::Recogniser, "tiny").expect("removed");
+        assert!(!model.exists());
+
+        assert!(remove(&places, Kind::Recogniser, "../settings.toml").is_err());
+        assert!(remove(&places, Kind::Voice, "").is_err());
     }
 }

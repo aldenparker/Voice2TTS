@@ -112,14 +112,13 @@ export component MainWindow inherits Window {
     in property <string> review-countdown;
 
     // ----- the Models page -------------------------------------------------
-    // Three lists the engine built. The first two are tables compiled into
-    // the app; the third is empty until somebody asks for the published
-    // manifest, and `pairs-status` says so.
-    in property <[ModelRow]> recognisers;
-    in property <[ModelRow]> voices-offered;
-    in property <[ModelRow]> pairs;
-    in property <string> pairs-status;
-    in property <bool> checking-pairs: false;
+    // Two lists the engine built: what is on disk, and what the sources
+    // publish. The second is empty until somebody asks, and
+    // `published-status` says so -- or says which source could not answer.
+    in property <[ModelRow]> installed-models;
+    in property <[ModelRow]> available-models;
+    in property <string> published-status;
+    in property <bool> checking-published: false;
     // One fetch at a time, and what it is doing.
     in property <bool> fetching: false;
     in property <string> fetch-progress;
@@ -141,6 +140,7 @@ export component MainWindow inherits Window {
     callback check-updates();
     callback check-published();
     callback fetch-model(ModelKind, string);
+    callback remove-model(ModelKind, string);
     callback open-data-folder();
     callback write-report();
     callback fix(string);
@@ -552,7 +552,7 @@ export component MainWindow inherits Window {
                     padding: Theme.pad;
                     spacing: Theme.gap;
                     Text {
-                        text: "Nothing here is fetched, or even asked about, until you press a button. The first two lists are built into the app; the translation pairs are published on the release page and listed only when you ask.";
+                        text: "What is installed is listed from the disk and costs no request. What is available is what three sources publish -- the hub's converted Whisper models, Piper's voices and this project's translation pairs -- and is listed only when you ask.";
                         color: Theme.quiet;
                         font-size: 11px;
                         wrap: word-wrap;
@@ -567,48 +567,45 @@ export component MainWindow inherits Window {
                             padding: 0;
                             spacing: Theme.gap;
 
-                            Text { text: "Recognition models"; font-weight: 700; }
-                            for one[index] in root.recognisers: ModelLine {
-                                entry: one;
-                                striped: mod(index, 2) == 1;
-                                enabled: !root.fetching;
-                                fetch => { root.fetch-model(ModelKind.recogniser, one.key); }
+                            Text { text: "Installed"; font-weight: 700; }
+                            if root.installed-models.length == 0: Text {
+                                text: "Nothing yet.";
+                                color: Theme.quiet;
+                                font-size: 11px;
                             }
-
-                            Text { text: "Voices"; font-weight: 700; }
-                            for one[index] in root.voices-offered: ModelLine {
+                            for one[index] in root.installed-models: ModelLine {
                                 entry: one;
                                 striped: mod(index, 2) == 1;
                                 enabled: !root.fetching;
-                                fetch => { root.fetch-model(ModelKind.voice, one.key); }
+                                remove => { root.remove-model(one.kind, one.key); }
                             }
 
                             HorizontalBox {
                                 padding: 0;
                                 spacing: Theme.gap;
                                 Text {
-                                    text: "Translation pairs";
+                                    text: "Available";
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                                 Button {
-                                    text: root.checking-pairs ? "Asking…" : "Check what is published";
-                                    enabled: !root.checking-pairs && !root.fetching;
+                                    text: root.checking-published ? "Asking…" : "Check what is published";
+                                    enabled: !root.checking-published && !root.fetching;
                                     clicked => { root.check-published(); }
                                 }
                             }
-                            if root.pairs-status != "": Text {
-                                text: root.pairs-status;
+                            if root.published-status != "": Text {
+                                text: root.published-status;
                                 color: Theme.quiet;
                                 font-size: 11px;
                                 wrap: word-wrap;
                             }
-                            for one[index] in root.pairs: ModelLine {
+                            for one[index] in root.available-models: ModelLine {
                                 entry: one;
                                 striped: mod(index, 2) == 1;
                                 enabled: !root.fetching;
-                                fetch => { root.fetch-model(ModelKind.pair, one.key); }
+                                fetch => { root.fetch-model(one.kind, one.key); }
                             }
                         }
                     }

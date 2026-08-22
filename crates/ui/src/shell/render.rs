@@ -31,7 +31,7 @@ use voice2tts_engine::downloads::{Kind, Row};
 
 use crate::choices;
 use crate::form;
-use crate::{Fact, Line, MainWindow, ModelRow, Tray};
+use crate::{Fact, Line, MainWindow, ModelKind, ModelRow, Tray};
 
 impl super::Shell {
     /// Write everything the window shows, in one pass.
@@ -130,13 +130,12 @@ impl super::Shell {
         window.set_cable_proof(self.state.proof.as_str().into());
         window.set_checking(self.checking.is_running());
 
-        // The Models page: three lists off one inventory, all the engine's
-        // words. Nothing here decides what is installed.
-        window.set_recognisers(rows_of(&self.state.rows, Kind::Recogniser));
-        window.set_voices_offered(rows_of(&self.state.rows, Kind::Voice));
-        window.set_pairs(rows_of(&self.state.rows, Kind::Translation));
-        window.set_pairs_status(self.state.pairs_status.as_str().into());
-        window.set_checking_pairs(self.asking_pairs.is_running());
+        // The Models page: two lists, all the engine's words. Nothing here
+        // decides what is installed or what is available.
+        window.set_installed_models(rows_of(&self.state.installed));
+        window.set_available_models(rows_of(&self.state.available));
+        window.set_published_status(self.state.published_status.as_str().into());
+        window.set_checking_published(self.asking_published.is_running());
         window.set_fetching(self.fetching.is_running());
         window.set_fetch_progress(self.state.fetch_progress.as_str().into());
 
@@ -178,11 +177,15 @@ impl super::Shell {
 }
 
 /// One list of the Models page, as the window draws it.
-fn rows_of(rows: &[Row], kind: Kind) -> slint::ModelRc<ModelRow> {
+fn rows_of(rows: &[Row]) -> slint::ModelRc<ModelRow> {
     let drawn: Vec<ModelRow> = rows
         .iter()
-        .filter(|row| row.kind() == kind)
         .map(|row| ModelRow {
+            kind: match row.kind() {
+                Kind::Recogniser => ModelKind::Recogniser,
+                Kind::Voice => ModelKind::Voice,
+                Kind::Translation => ModelKind::Pair,
+            },
             key: row.key().into(),
             label: row.label().into(),
             detail: row.detail().into(),

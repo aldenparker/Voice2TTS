@@ -60,12 +60,19 @@ export struct RuleRow {
     ignore-case: bool,
 }
 
+// Which kind of thing a row is -- the engine's word for it, so the window
+// can say "recognition model" beside a row without deciding anything. An
+// enum across the boundary rather than a string, so a typo is a compile
+// error on both sides.
+export enum ModelKind { recogniser, voice, pair }
+
 // One thing the Models page can fetch, as the engine described it.
 //
 // `size` is already a sentence ("63 MB", or "" when the source did not say)
 // because the window lays it out and the engine decided it; `installed` is
 // the engine's answer, not a file check of the window's own.
 export struct ModelRow {
+    kind: ModelKind,
     key: string,
     label: string,
     detail: string,
@@ -73,6 +80,3 @@ export struct ModelRow {
     installed: bool,
 }
 
-// Which list a Fetch button belongs to. An enum across the boundary rather
-// than a string, so a typo is a compile error on both sides.
-export enum ModelKind { recogniser, voice, pair }

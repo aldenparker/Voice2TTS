@@ -140,6 +140,9 @@ rtrb = "0.4"
 # ---------------------------------------------------------------------------
 ureq = "3"
 sha2 = "0.10"
+# Piper publishes MD5s for its voices and nothing stronger. A digest the
+# source actually publishes beats none; see `fetch::Checked::AgainstMd5`.
+md-5 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # The Linux ONNX Runtime is a .tgz where the Windows one is a .zip. Two small
