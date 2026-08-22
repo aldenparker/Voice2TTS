@@ -90,7 +90,10 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                 // syllable of the app's own voice becomes the start of an
                 // utterance.
                 shared.set_speaking(true);
-                tell.say(Event::Now(Doing::Speaking));
+                tell.say(Event::Now {
+                    stage: "speak",
+                    doing: Doing::Speaking,
+                });
 
                 // A stop pressed while the previous sentence was finishing is
                 // about that sentence, not this one. Taken here so it cannot
@@ -168,7 +171,13 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                 }
 
                 shared.set_speaking(false);
-                tell.say(Event::Now(Doing::Listening));
+                // Its own resting state, not "listening" on the listener's
+                // behalf: the listener reports for itself, and the interface
+                // folds the two.
+                tell.say(Event::Now {
+                    stage: "speak",
+                    doing: Doing::Idle,
+                });
             }
             Ok(())
         },

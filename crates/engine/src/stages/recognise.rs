@@ -52,7 +52,10 @@ pub fn recognise(
                 let Waited::Got(utterance) = wait_once(inbox, shared) else {
                     break;
                 };
-                tell.say(Event::Now(Doing::Thinking));
+                tell.say(Event::Now {
+                    stage: "recognise",
+                    doing: Doing::Thinking,
+                });
                 let heard =
                     model.hear(utterance.audio(), what.language, what.task, what.beam)?;
                 match heard {
@@ -74,6 +77,12 @@ pub fn recognise(
                         });
                     }
                 }
+                // Resting is reported, not inferred: without this the window
+                // said "thinking" until some other stage happened to speak.
+                tell.say(Event::Now {
+                    stage: "recognise",
+                    doing: Doing::Idle,
+                });
             }
             Ok(())
         },

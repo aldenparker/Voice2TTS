@@ -7,8 +7,10 @@
 //! handles, the running session, the worker threads — stays in
 //! [`super::Shell`], which delegates every event to this.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
+
+use voice2tts_engine::events::Doing;
 
 use voice2tts_core::advice::Advice;
 use voice2tts_core::plan::Plan;
@@ -140,8 +142,13 @@ pub(super) struct ShellState {
     pub(super) advice: AdviceBoard,
     /// Every virtual cable this machine offers, best first.
     pub(super) cables: Vec<voice2tts_core::cable::Cable>,
-    /// What the stages are doing right now, as the last `Event::Now` said.
-    pub(super) doing: String,
+    /// What each stage last said it was doing.
+    ///
+    /// Latest *per stage*, not last-writer-wins: four stages report into one
+    /// channel, and folding them any other way is how "hearing" and
+    /// "thinking" flapped ten times a second. What the person sees is
+    /// [`ShellState::doing_now`]'s fold of this.
+    pub(super) doing: BTreeMap<&'static str, Doing>,
     pub(super) history: Vec<Spoken>,
     /// The text of the last recognised utterance, waiting to be paired with
     /// what was actually spoken so the history can show both.
@@ -191,7 +198,7 @@ impl ShellState {
             plan,
             advice,
             cables,
-            doing: "idle".to_owned(),
+            doing: BTreeMap::new(),
             history: Vec::new(),
             heard: None,
             review: None,
@@ -211,7 +218,9 @@ impl ShellState {
     /// time.
     pub(super) fn saw(&mut self, event: Event, now: Instant) {
         match event {
-            Event::Now(doing) => self.doing = doing.to_string(),
+            Event::Now { stage, doing } => {
+                let _previous = self.doing.insert(stage, doing);
+            }
             Event::Recognised { text, language: _ } => self.heard = Some(text),
             Event::Spoke {
                 text,
@@ -266,6 +275,30 @@ impl ShellState {
         }
     }
 
+    /// The one working state the person sees.
+    ///
+    /// The most *active* thing any stage reported: somebody wants to know
+    /// the app is speaking even while the listener idles, and that it is
+    /// still listening even while the speaker rests. Presentation order is
+    /// decided here, in the interface — the enum itself stays semantic.
+    pub(super) fn doing_now(&self) -> Doing {
+        let mut shown = Doing::Idle;
+        for reported in self.doing.values() {
+            if activity(*reported) > activity(shown) {
+                shown = *reported;
+            }
+        }
+        shown
+    }
+
+    /// Everything rests between sessions.
+    ///
+    /// Called when the graph stops, so the next session starts from a clean
+    /// board instead of whatever the last one was doing when it ended.
+    pub(super) fn rested(&mut self) {
+        self.doing.clear();
+    }
+
     /// Whether the window should be brought to the front, once.
     ///
     /// Consuming, so one review shows the window one time rather than every
@@ -285,6 +318,17 @@ impl ShellState {
         let whole = u64::from(patience.into_inner());
         let left = whole.saturating_sub(now.duration_since(review.since).as_secs());
         format!("{left} s left")
+    }
+}
+
+/// How much a working state is worth showing over another.
+const fn activity(doing: Doing) -> u8 {
+    match doing {
+        Doing::Idle => 0,
+        Doing::Listening => 1,
+        Doing::Hearing => 2,
+        Doing::Thinking => 3,
+        Doing::Speaking => 4,
     }
 }
 
@@ -368,6 +412,41 @@ mod tests {
         let _shown = reviewing(&mut state, "look at this");
         assert!(state.take_wants_front());
         assert!(!state.take_wants_front(), "it asked twice");
+    }
+
+    /// The fold: the most active stage wins, and a stage saying "idle"
+    /// hands the display back instead of leaving its last word standing.
+    #[test]
+    fn the_most_active_stage_is_what_shows() {
+        let mut state = fresh();
+        assert_eq!(state.doing_now(), Doing::Idle);
+
+        state.saw(
+            Event::Now {
+                stage: "listen",
+                doing: Doing::Listening,
+            },
+            Instant::now(),
+        );
+        state.saw(
+            Event::Now {
+                stage: "speak",
+                doing: Doing::Speaking,
+            },
+            Instant::now(),
+        );
+        assert_eq!(state.doing_now(), Doing::Speaking);
+
+        // The speaker rests; the listener's state shows again -- the flap
+        // this replaces was last-writer-wins between exactly these two.
+        state.saw(
+            Event::Now {
+                stage: "speak",
+                doing: Doing::Idle,
+            },
+            Instant::now(),
+        );
+        assert_eq!(state.doing_now(), Doing::Listening);
     }
 
     /// The wipe that motivated the board: rebuilding the plan replaces the

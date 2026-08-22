@@ -405,6 +405,7 @@ impl Shell {
             }
         }
         self.state.review = None;
+        self.state.rested();
     }
 
     /// Feed everything the stages have said into the state.

@@ -125,8 +125,20 @@ impl fmt::Display for Source {
 /// Something worth telling the interface about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// The working state changed.
-    Now(Doing),
+    /// One stage's working state changed.
+    ///
+    /// Named, because four stages report into one channel and the last
+    /// writer used to win: interleaved "hearing" from the listener and
+    /// "thinking" from the recogniser flapped, and `speak` announced
+    /// "listening" on the listener's behalf. The interface keeps the latest
+    /// value *per stage* and presents the most active one.
+    Now {
+        /// Which stage this is about.
+        stage: &'static str,
+        /// What it is doing now — including resting, which is a report like
+        /// any other rather than something inferred from silence.
+        doing: Doing,
+    },
     /// Words were recognised.
     Recognised {
         /// What was heard.
@@ -210,7 +222,7 @@ impl fmt::Display for Event {
     /// these its own way; this is what somebody reading a terminal sees.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
-            Self::Now(doing) => write!(f, "[{doing}]"),
+            Self::Now { stage, doing } => write!(f, "[{stage}: {doing}]"),
             Self::Recognised { ref text, language } => {
                 write!(f, "heard ({}): {text}", language.language())
             }
@@ -250,7 +262,10 @@ mod tests {
     #[test]
     fn every_event_reads_as_a_line_somebody_can_understand() {
         let events = [
-            Event::Now(Doing::Speaking),
+            Event::Now {
+                stage: "speak",
+                doing: Doing::Speaking,
+            },
             Event::Recognised {
                 text: "hello there".to_owned(),
                 language: Heard::new(Language::English),

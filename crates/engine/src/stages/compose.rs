@@ -5,7 +5,7 @@ use voice2tts_core::substitutions::Substituter;
 use voice2tts_models::translate::Chain;
 
 use super::{Reporter, Said, Shared, ToSpeak, wait_once};
-use crate::events::Event;
+use crate::events::{Doing, Event};
 use crate::link::{Handed, Inbox, Sender, Waited};
 
 /// Everything the composing stage needs.
@@ -70,27 +70,40 @@ pub fn compose(
         // handed a misheard name carries the mistake across faithfully.
         let corrected = what.source_rules.apply(said.text());
 
-        // Then translation, if that is how this is set up.
+        // Then translation, if that is how this is set up. Translating a
+        // sentence takes long enough to be worth reporting -- it is the one
+        // piece of work this stage does that anybody can feel.
         let carried = match what.chain.as_ref() {
             None => corrected,
-            Some(chain) => match chain.translate(&corrected) {
-                Ok(translated) => translated,
-                Err(why) => {
-                    // One sentence lost, not a dead stage: the next may be
-                    // fine. Said out loud rather than falling back to the
-                    // source text, which is what 0.7's `pipeline.py:965` did —
-                    // so a user heard their own words in the wrong language
-                    // with no message at all. `NotSaid`, not `Recovering`:
-                    // nothing is restarting, a sentence was lost.
-                    tracing::warn!(%why, "nothing was translated");
-                    tell.say(Event::NotSaid {
-                        stage: "compose",
-                        text: corrected,
-                        why: format!("it could not be translated: {why}"),
-                    });
-                    continue;
+            Some(chain) => {
+                tell.say(Event::Now {
+                    stage: "compose",
+                    doing: Doing::Thinking,
+                });
+                let translated = chain.translate(&corrected);
+                tell.say(Event::Now {
+                    stage: "compose",
+                    doing: Doing::Idle,
+                });
+                match translated {
+                    Ok(translated) => translated,
+                    Err(why) => {
+                        // One sentence lost, not a dead stage: the next may be
+                        // fine. Said out loud rather than falling back to the
+                        // source text, which is what 0.7's `pipeline.py:965` did —
+                        // so a user heard their own words in the wrong language
+                        // with no message at all. `NotSaid`, not `Recovering`:
+                        // nothing is restarting, a sentence was lost.
+                        tracing::warn!(%why, "nothing was translated");
+                        tell.say(Event::NotSaid {
+                            stage: "compose",
+                            text: corrected,
+                            why: format!("it could not be translated: {why}"),
+                        });
+                        continue;
+                    }
                 }
-            },
+            }
         };
 
         // Target rules last: pronunciation is a property of the output

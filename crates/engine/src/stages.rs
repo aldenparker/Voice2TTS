@@ -475,7 +475,10 @@ mod tests {
         drop(inbox);
         let tell = Reporter::new(to);
         for _ignored in 0..100_u8 {
-            tell.say(Event::Now(Doing::Listening));
+            tell.say(Event::Now {
+                stage: "test",
+                doing: Doing::Listening,
+            });
         }
     }
 

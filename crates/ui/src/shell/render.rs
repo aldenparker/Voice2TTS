@@ -44,7 +44,7 @@ impl super::Shell {
         }
 
         window.set_doing(if self.running.is_some() {
-            self.state.doing.as_str().into()
+            self.state.doing_now().to_string().into()
         } else {
             "idle".into()
         });
@@ -138,7 +138,7 @@ impl super::Shell {
                 .into(),
         );
         tray.set_doing(if self.running.is_some() {
-            self.state.doing.as_str().into()
+            self.state.doing_now().to_string().into()
         } else {
             "idle".into()
         });

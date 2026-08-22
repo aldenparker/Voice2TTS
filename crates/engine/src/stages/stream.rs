@@ -133,7 +133,7 @@ fn streaming_loop(
     // quiet room from in here, and without this the window says "listening"
     // for as long as somebody keeps talking into a dead device.
     let mut watch = Watch::new();
-    tell.say(Event::Now(Doing::Listening));
+    listening_again(tell);
 
     while !shared.stopping() {
         if let Some(why) = heard.stopped() {
@@ -227,7 +227,7 @@ fn streaming_loop(
         if ended {
             release(&mut progressive, language, out);
             buffer.clear();
-            tell.say(Event::Now(Doing::Listening));
+            listening_again(tell);
         }
     }
 
@@ -246,6 +246,14 @@ fn warn_if_dead(watch: &mut Watch, arrived: &Pcm, device: &str, tell: &Reporter)
             Where::Audio,
         )));
     }
+}
+
+/// Report the stage back at rest, listening for the next stretch.
+fn listening_again(tell: &Reporter) {
+    tell.say(Event::Now {
+        stage: "stream",
+        doing: Doing::Listening,
+    });
 }
 
 fn seconds_of(samples: usize) -> Duration {

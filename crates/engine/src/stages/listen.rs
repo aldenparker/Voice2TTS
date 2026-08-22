@@ -108,7 +108,10 @@ pub fn listen(
             // recognised, and the window says "listening" for as long as
             // somebody keeps talking. See `voice2tts_core::silence`.
             let mut watch = Watch::new();
-            tell.say(Event::Now(Doing::Listening));
+            tell.say(Event::Now {
+                stage: "listen",
+                doing: Doing::Listening,
+            });
 
             while !shared.stopping() {
                 if let Some(why) = heard.stopped() {
@@ -178,7 +181,10 @@ pub fn listen(
                 };
                 if now != saying {
                     saying = now;
-                    tell.say(Event::Now(now));
+                    tell.say(Event::Now {
+                        stage: "listen",
+                        doing: now,
+                    });
                 }
             }
 
