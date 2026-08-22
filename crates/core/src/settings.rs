@@ -31,7 +31,9 @@ use serde::{Deserialize, Serialize};
 use crate::advice::{Advice, Where};
 use crate::hotkey::{Hotkey, Key, Modifier};
 use crate::language::{Heard, Language};
-use crate::modes::{ComputeType, RecognitionMode, SttDevice, TriggerMode, UnknownValue};
+use crate::modes::{
+    ComputeType, RecognitionMode, SttDevice, TriggerMode, UnknownValue, WhisperTask,
+};
 use crate::substitutions::Rule;
 use crate::units::{BeamSize, Gain, ReviewTimeout, ThreadCount, Threads};
 
@@ -89,7 +91,31 @@ impl Translation {
             Self::Off | Self::Recogniser { .. } => false,
         }
     }
+
+    /// What the recogniser is asked for under this setting.
+    ///
+    /// Derived, never stored, and decided *here*: this enum already carries
+    /// everything the decision needs, and it is the one place
+    /// `Recogniser` becomes `<|translate|>`. 0.7 had the rule in two modules
+    /// where the same literal meant opposite things; 0.8 briefly had it in
+    /// two crates, which is the same bug with a compiler watching neither.
+    #[must_use]
+    pub const fn task(self) -> WhisperTask {
+        match self {
+            Self::Recogniser { .. } => WhisperTask::Translate,
+            Self::Off | Self::Models { .. } => WhisperTask::Transcribe,
+        }
+    }
 }
+
+/// The settings-file words for the three ways of translating, in the order
+/// the settings window lists them.
+///
+/// `pub`, and one copy, because the window's drop-down stores an index into
+/// this order and the file stores the word: until this table, the same three
+/// words lived privately here and twice again in the window, where nothing
+/// could notice them drifting apart.
+pub const TRANSLATION_CODES: [&str; 3] = ["off", "models", "recogniser"];
 
 /// Which of the three ways of translating the file asked for.
 ///
@@ -107,15 +133,18 @@ enum Method {
 }
 
 impl Method {
-    const CODES: &'static [&'static str] = &["off", "models", "recogniser"];
-
     fn parse(text: &str) -> Result<Self, UnknownValue> {
         let trimmed = text.trim();
-        match trimmed.to_lowercase().as_str() {
-            "off" => Ok(Self::Off),
-            "models" => Ok(Self::Models),
-            "recogniser" => Ok(Self::Recogniser),
-            _ => Err(UnknownValue::new(trimmed, Self::CODES)),
+        // Indexed off [`TRANSLATION_CODES`] so the words the parser accepts
+        // are, by construction, the words the window offers.
+        match TRANSLATION_CODES
+            .iter()
+            .position(|code| trimmed.eq_ignore_ascii_case(code))
+        {
+            Some(0) => Ok(Self::Off),
+            Some(1) => Ok(Self::Models),
+            Some(_) => Ok(Self::Recogniser),
+            None => Err(UnknownValue::new(trimmed, &TRANSLATION_CODES)),
         }
     }
 }

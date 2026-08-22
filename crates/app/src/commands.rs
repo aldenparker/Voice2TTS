@@ -729,7 +729,7 @@ pub(crate) fn transcribe(
     // its rate a loud failure instead of a voice at half speed.
     let at_rate = resample::to(&heard, recogniser.rate())?;
 
-    let task = assemble::task_for(&settings);
+    let task = settings.translation().task();
     let transcript = recogniser.hear(&at_rate, settings.heard(), task, settings.beam())?;
     match &transcript {
         Transcript::Words(text) => report::line(text),
