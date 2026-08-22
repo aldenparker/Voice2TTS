@@ -107,6 +107,19 @@ const CHUNK_FRAMES: usize = 3_000;
 /// speech; with two it never did, across two models and six lengths. Two, and
 /// a measured number rather than a guess — `tests/short_input.rs` is the
 /// re-check.
+///
+/// Two caveats, written down so the re-check has somewhere to start:
+///
+/// - The tail is zeros in *normalised* mel space — a flat −4 in every band,
+///   not the floor a real silent frame normalises to. Measured to stop the
+///   decoder all the same; if the re-check ever regresses, feeding two
+///   seconds of zero samples through the STFT instead is the first thing to
+///   try.
+/// - Audio within two seconds of a full chunk gets whatever room is left,
+///   and none at thirty seconds. Streaming never gets there
+///   ([`voice2tts_core::streaming::Streaming::longest`] is fifteen); a long
+///   sentence-mode utterance relies on `tokens_for`'s cap and on
+///   [`voice2tts_core::runaway::cut`] instead.
 const TAIL_FRAMES: usize = 200;
 
 /// How many tokens of previous text the prompt keeps, at most.

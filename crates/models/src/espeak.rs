@@ -173,18 +173,32 @@ fn candidates(also: Option<&Path>) -> Vec<PathBuf> {
     looking
 }
 
-/// The data directory espeak-ng compiled into itself, if it names one.
+/// The data directory espeak-ng would use if nobody told it anything.
 ///
-/// `espeak_ng_InitializePath(NULL)` works out the path espeak would use if
-/// nobody told it anything — its own `ESPEAK_DATA_PATH` variable, the
-/// registry on Windows, and last the install prefix baked in at build time —
-/// and `espeak_Info` reads it back. Neither starts the engine: the first
-/// only fills in a path string, which `espeak_Initialize` fills in again
-/// from whatever [`point_at_the_data`] decided, and the second copies it out.
+/// `espeak_ng_InitializePath(NULL)` works out the path espeak would use
+/// unprompted — its own `ESPEAK_DATA_PATH` variable, the registry on Windows,
+/// `$HOME/espeak-ng-data` on Linux, and last the install prefix baked in at
+/// build time — and `espeak_Info` reads it back. Neither starts the engine:
+/// the first only fills in a path string, which `espeak_Initialize` fills in
+/// again from whatever [`point_at_the_data`] decided, and the second copies
+/// it out.
+///
+/// Asked **once** and remembered. The answer is a property of the build and
+/// the machine, and asking writes espeak's one global path buffer — which is
+/// exactly the thing a query must not keep doing: the first version asked
+/// again on every failure path, so a failing lookup on a stage thread was
+/// rewriting the static a voice might be reading. Principle 5, with a
+/// `OnceLock`.
 ///
 /// The answer ends in `espeak-ng-data`; the caller wants the directory
 /// *containing* that, which is what every other candidate is.
 fn compiled_in() -> Option<PathBuf> {
+    static ASKED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ASKED.get_or_init(compiled_in_now).clone()
+}
+
+/// Ask espeak, under the engine lock. See [`compiled_in`] for why once.
+fn compiled_in_now() -> Option<PathBuf> {
     use std::ffi::CStr;
 
     // espeak's path buffer is one global, and `espeak_Initialize` rewrites it
@@ -199,11 +213,11 @@ fn compiled_in() -> Option<PathBuf> {
         reason = "two espeak-ng calls that espeak-rs does not wrap; both only \
                   read or write a static path string inside the library"
     )]
-    // SAFETY: `espeak_ng_InitializePath` writes espeak's static path buffer
-    // and is called here before any stage thread exists, like the env write
-    // above; `espeak_Info` hands back a pointer into that same static,
-    // NUL-terminated buffer, which is copied out before anything else can
-    // touch it.
+    // SAFETY: `espeak_ng_InitializePath` writes espeak's static path buffer,
+    // and this is called once, under `ONE_AT_A_TIME`, which is the same lock
+    // every other use of the engine holds; `espeak_Info` hands back a
+    // pointer into that same static, NUL-terminated buffer, which is copied
+    // out before the lock is released.
     let said = unsafe {
         espeak_rs_sys::espeak_ng_InitializePath(std::ptr::null());
         let _version = espeak_rs_sys::espeak_Info(&raw mut path_data);

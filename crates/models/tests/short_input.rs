@@ -36,8 +36,8 @@ use voice2tts_core::language::{Heard, Language};
 use voice2tts_core::modes::{ComputeType, WhisperTask};
 use voice2tts_core::pcm::{Pcm, SampleRate};
 use voice2tts_core::units::{BeamSize, Threads};
-use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::runtime::Device;
+use voice2tts_models::whisper::Driver;
 
 /// Whether any three-word run appears three or more times: the shape of a
 /// decoder that never found end-of-text.
@@ -65,7 +65,11 @@ fn a_short_tail_keeps_the_words_and_loses_the_cost() {
         voice2tts_audio::wav::read(&PathBuf::from(&speech)).expect("a readable WAV");
     let at_rate =
         voice2tts_audio::resample::to(&audio, SampleRate::recognition()).expect("16 kHz");
-    let recogniser = Recogniser::load(
+    // The driver, not the recogniser: `Recogniser::hear` cuts a runaway to
+    // one copy before anybody sees it (`voice2tts_core::runaway`), which is
+    // right for the app and wrong for a measurement of whether the decoder
+    // ran away in the first place.
+    let driver = Driver::load(
         &PathBuf::from(&model),
         Device::Cpu,
         ComputeType::Auto,
@@ -88,16 +92,24 @@ fn a_short_tail_keeps_the_words_and_loses_the_cost() {
         }
         let slice = at_rate.samples().get(..wanted).unwrap_or(&[]).to_vec();
         let buffer = Pcm::new(slice, SampleRate::recognition());
-        let _warm = recogniser.hear(&buffer, language, WhisperTask::Transcribe, beam);
+        let _warm = driver.run(
+            buffer.samples(),
+            language,
+            WhisperTask::Transcribe,
+            beam,
+            None,
+        );
         let started = Instant::now();
-        let heard = recogniser
-            .hear(&buffer, language, WhisperTask::Transcribe, beam)
+        let text = driver
+            .run(
+                buffer.samples(),
+                language,
+                WhisperTask::Transcribe,
+                beam,
+                None,
+            )
             .expect("the model runs");
         let took = started.elapsed();
-        let text = match heard {
-            Transcript::Words(text) => text,
-            Transcript::TooShort(_) | Transcript::Silence => String::new(),
-        };
         let verdict = if runs_away(&text) {
             ran_away.push(seconds);
             "RUNAWAY"
