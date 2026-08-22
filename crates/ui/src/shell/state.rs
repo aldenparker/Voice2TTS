@@ -18,7 +18,7 @@ use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
 use voice2tts_engine::downloads::{self, Have, Published, Row};
-use voice2tts_engine::events::{Delivering, Event, Source, Ticket};
+use voice2tts_engine::events::{Delivering, Event, Ticket};
 use voice2tts_engine::places::Places;
 
 use crate::Spoken;
@@ -127,9 +127,17 @@ impl AdviceBoard {
     }
 
     /// Keep something the engine said while running: the latest line on
-    /// that subject replaces the one before it.
-    fn advised(&mut self, about: Commentary, advice: Advice) {
-        let _previous = self.engine.insert(about, advice);
+    /// that subject replaces the one before it, and nothing more to say on
+    /// it takes the line down.
+    fn commented(&mut self, about: Commentary, line: Option<Advice>) {
+        match line {
+            Some(advice) => {
+                let _previous = self.engine.insert(about, advice);
+            }
+            None => {
+                let _withdrawn = self.engine.remove(&about);
+            }
+        }
     }
 
     /// The session ended; its commentary goes with it.
@@ -221,9 +229,6 @@ pub(super) struct ShellState {
     /// [`ShellState::doing_now`]'s fold of this.
     pub(super) doing: BTreeMap<&'static str, Doing>,
     pub(super) history: Vec<Spoken>,
-    /// The text of the last recognised utterance, waiting to be paired with
-    /// what was actually spoken so the history can show both.
-    pub(super) heard: Option<String>,
     /// The review on screen, if any.
     pub(super) review: Option<Review>,
     /// One short sentence for the header: what just happened that is not an
@@ -292,7 +297,6 @@ impl ShellState {
             cables,
             doing: BTreeMap::new(),
             history: Vec::new(),
-            heard: None,
             review: None,
             notice: String::new(),
             problems: VecDeque::new(),
@@ -347,21 +351,23 @@ impl ShellState {
             Event::Now { stage, doing } => {
                 let _previous = self.doing.insert(stage, doing);
             }
-            Event::Recognised { text, language: _ } => self.heard = Some(text),
+            // The terminal prints what was heard the moment it was heard; the
+            // history does not pair by it -- `Composed` carries its own
+            // `heard`, because pairing by order put the second phrase's
+            // words on the first phrase's row whenever two were recognised
+            // before one was composed.
+            Event::Recognised {
+                text: _,
+                language: _,
+            } => {}
             Event::Composed {
                 text,
                 language,
                 source,
+                heard,
             } => {
                 // The row appears now, the moment the words exist, and is
                 // filled in when the voice has spoken them -- or has not.
-                // Only speech consumes the pending recognition: typed or
-                // pasted text composed while somebody talks nearby must not
-                // pair with whatever the microphone happened to hear.
-                let heard = match source {
-                    Source::Microphone => self.heard.take().unwrap_or_else(|| text.clone()),
-                    Source::Typed | Source::Clipboard | Source::Repeated => text.clone(),
-                };
                 self.history.insert(
                     0,
                     Spoken {
@@ -438,7 +444,7 @@ impl ShellState {
                 }
                 self.notice = format!("{why}: {text}");
             }
-            Event::Advises { about, advice } => self.advice.advised(about, advice),
+            Event::Commentary { about, line } => self.advice.commented(about, line),
             Event::Microphone { device, delivering } => match delivering {
                 Delivering::Silence => self.advice.microphone(Some(Advice::serious(
                     voice2tts_core::silence::Watch::describe(&device),
@@ -596,7 +602,8 @@ const fn activity(doing: Doing) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use voice2tts_core::language::{Heard, Language, Spoken as SpokenLanguage};
+    use voice2tts_core::language::{Language, Spoken as SpokenLanguage};
+    use voice2tts_engine::events::Source;
 
     use super::*;
 
@@ -893,9 +900,9 @@ mod tests {
         let mut state = fresh();
         for turn in 0..5_u32 {
             state.saw(
-                Event::Advises {
+                Event::Commentary {
                     about: Commentary::StreamingPace,
-                    advice: Advice::note(format!("pace {turn}"), Where::Recognition),
+                    line: Some(Advice::note(format!("pace {turn}"), Where::Recognition)),
                 },
                 Instant::now(),
             );
@@ -907,6 +914,26 @@ mod tests {
             "the latest line, not the first: {shown:?}"
         );
 
+        // A second subject is its own line, and withdrawing it takes only it.
+        state.saw(
+            Event::Commentary {
+                about: Commentary::StreamingBacklog,
+                line: Some(Advice::note("three behind".to_owned(), Where::Voice)),
+            },
+            Instant::now(),
+        );
+        assert_eq!(state.advice.all().count(), 2);
+        state.saw(
+            Event::Commentary {
+                about: Commentary::StreamingBacklog,
+                line: None,
+            },
+            Instant::now(),
+        );
+        let shown: Vec<String> = state.advice.all().map(ToString::to_string).collect();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("pace 4"), "{shown:?}");
+
         state.rested();
         assert!(
             state.advice.all().next().is_none(),
@@ -914,24 +941,19 @@ mod tests {
         );
     }
 
-    /// The history pairs what was heard with what was said, newest first,
-    /// appears the moment the words are ready, and never grows without
-    /// bound.
+    /// The history pairs what was heard with what was said -- both carried
+    /// by the one event, so two phrases recognised before either is composed
+    /// cannot swap rows -- newest first, appears the moment the words are
+    /// ready, and never grows without bound.
     #[test]
     fn a_row_appears_when_the_words_are_ready_and_stays_bounded() {
         let mut state = fresh();
-        state.saw(
-            Event::Recognised {
-                text: "what was heard".to_owned(),
-                language: Heard::new(Language::English),
-            },
-            Instant::now(),
-        );
         state.saw(
             Event::Composed {
                 text: "what will be said".to_owned(),
                 language: SpokenLanguage::new(Language::English),
                 source: Source::Microphone,
+                heard: "what was heard".to_owned(),
             },
             Instant::now(),
         );
@@ -946,6 +968,7 @@ mod tests {
                     text: "again".to_owned(),
                     language: SpokenLanguage::new(Language::English),
                     source: Source::Typed,
+                    heard: "again".to_owned(),
                 },
                 Instant::now(),
             );
@@ -969,6 +992,7 @@ mod tests {
                     text: text.to_owned(),
                     language: SpokenLanguage::new(Language::English),
                     source: Source::Typed,
+                    heard: text.to_owned(),
                 },
                 Instant::now(),
             );

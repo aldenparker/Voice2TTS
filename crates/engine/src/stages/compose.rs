@@ -124,6 +124,7 @@ pub fn compose(
             text: ready.clone(),
             language,
             source: said.source(),
+            heard: said.text().to_owned(),
         });
         if out.hand_on(ToSpeak::new(ready, language, said.source(), said.since()))
             == Handed::NobodyLeft

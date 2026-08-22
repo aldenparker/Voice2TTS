@@ -1,5 +1,36 @@
 //! The streaming stage: listening and recognising in one loop.
+//!
+//! # It is a stream, so it never stops listening and never blocks
+//!
+//! Two things this stage must never do, because each one is audio lost from
+//! somebody who is still talking:
+//!
+//! - **Stop listening while the voice speaks.** Sentence mode mutes the
+//!   microphone while the app is speaking, because those windows are its own
+//!   voice coming back and the utterance that follows would be its own words.
+//!   Streaming cannot afford that: with translation on, the voice is speaking
+//!   the previous phrase for most of the time the person is saying the next
+//!   one, and a microphone muted for that is a stream with holes in it. So it
+//!   keeps listening. The cost is honest and stated on the monitor-volume
+//!   setting: if the monitor reaches the microphone, turn it down or wear
+//!   headphones, because the recogniser will otherwise hear the voice.
+//! - **Block on the composer.** The links between stages are bounded at two
+//!   and blocking, and for sentence mode that is right. For a stream it is
+//!   not: the voice speaks at talking speed, so somebody who talks for ten
+//!   minutes straight hands it ten minutes of speech, and a stage that waits
+//!   for the voice to catch up stops reading the microphone — whose ring
+//!   then overflows and drops what was said. So this stage keeps an outbox
+//!   of its own, hands phrases on only when the composer has room, and says
+//!   how far behind the voice is ([`Commentary::StreamingBacklog`]). The
+//!   backlog lives in text, which is cheap, rather than in audio, which is
+//!   not; and when the session stops, whatever the composer could not take
+//!   is said as not said rather than quietly dropped.
+//!
+//! And if the microphone's ring does overflow — a pass that held this
+//! thread for longer than the ring — it is said ([`Commentary::AudioDropped`])
+//! rather than found out from a missing word.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use voice2tts_audio::capture::Capture;
@@ -17,7 +48,7 @@ use super::listen::{ListenFault, Listening};
 use super::recognise::Recognising;
 use super::{LISTEN_TICK, Reporter, Said, Shared, keep_going};
 use crate::events::{Commentary, Doing, Event, Source};
-use crate::link::{Handed, Sender};
+use crate::link::{Handed, Offered, Sender};
 
 /// Everything the streaming stage needs to rebuild itself.
 ///
@@ -57,6 +88,13 @@ struct Ears {
     detector: Silero,
     model: Recogniser,
 }
+
+/// How many phrases may wait for the composer before it is worth a line.
+///
+/// One or two is the voice finishing a sentence. Three is the person talking
+/// faster than the voice can speak, and that is worth saying — not to stop
+/// anything, but so that a voice twenty seconds behind is not a mystery.
+const BACKLOG_WORTH_A_LINE: usize = 3;
 
 /// Listen and recognise at the same time, releasing words as they settle.
 ///
@@ -108,6 +146,9 @@ pub fn stream(what: &Overlapping, shared: &Shared, tell: &Reporter, out: &Sender
 /// Split out of [`stream`] because a loop with a model, a detector, a buffer
 /// and a deadline in it is long enough to hide something, and this codebase's
 /// whole argument is that hidden things are the bugs.
+///
+/// There is no half-duplex branch here, on purpose — see the module doc. The
+/// microphone is read on every lap, whatever the voice is doing.
 fn streaming_loop(
     what: &Overlapping,
     shared: &Shared,
@@ -125,7 +166,6 @@ fn streaming_loop(
     let mut converting = resample::Stream::new(heard.rate(), SampleRate::recognition())
         .map_err(ListenFault::Resample)?;
     let mut reading = Reading::new(what);
-    let mut was_speaking = false;
     // The same dead-microphone watch `listen` keeps: exact zeros look like a
     // quiet room from in here, and without this the window says "listening"
     // for as long as somebody keeps talking into a dead device.
@@ -136,24 +176,14 @@ fn streaming_loop(
         if let Some(why) = heard.stopped() {
             return Err(StreamFault::Listen(ListenFault::Capture(why)));
         }
-
-        // Half duplex, exactly as in sentence mode: while the app is speaking,
-        // those windows are its own voice coming back.
-        if shared.is_speaking() {
-            if !was_speaking {
-                was_speaking = true;
-                release(&mut reading.progressive, language, tell, out);
-                let _pending = segmenter.suspend();
-                detector.reset();
-                reading.clear();
-            }
-            let _discarded = heard.take();
-            std::thread::sleep(LISTEN_TICK);
-            continue;
+        // First, every lap: the composer may have room now for what it had
+        // no room for a moment ago, whether or not any audio arrived.
+        if reading.flush(out, tell) == Handed::NobodyLeft {
+            return Ok(());
         }
-        was_speaking = false;
 
         let arrived = heard.take();
+        reading.report_drops(&heard, tell);
         if arrived.is_empty() {
             std::thread::sleep(LISTEN_TICK);
             continue;
@@ -180,32 +210,35 @@ fn streaming_loop(
         // -- the stretch ends where it stands, which is honest, and is what
         // 0.7's trimming amounted to anyway.
         if !ended && reading.outgrown() {
-            match reading.cut_at_the_pause(&model, what, tell, out)? {
-                Outgrown::Cut(Handed::NobodyLeft) => return Ok(()),
-                Outgrown::Cut(Handed::On) => continue,
+            match reading.cut_at_the_pause(&model, what, tell)? {
+                Outgrown::Cut => continue,
                 Outgrown::NoPause => ended = true,
             }
         }
 
-        if reading.read_if_due(ended, &model, what, tell, out)? == Handed::NobodyLeft {
-            return Ok(());
-        }
+        reading.read_if_due(ended, &model, what, tell)?;
 
         if ended {
-            release(&mut reading.progressive, language, tell, out);
+            if let Some(last) = release(&mut reading.progressive, language, tell) {
+                reading.queue(last);
+            }
             reading.clear();
             listening_again(tell);
         }
     }
 
-    release(&mut reading.progressive, language, tell, out);
+    if let Some(last) = release(&mut reading.progressive, language, tell) {
+        reading.queue(last);
+    }
+    reading.close(out, tell);
     Ok(())
 }
 
-/// The audio of the stretch in hand and the bookkeeping around it.
+/// The audio of the stretch in hand, the words waiting to go out, and the
+/// bookkeeping around both.
 ///
-/// One value rather than six locals, so the loop above stays short enough to
-/// read and the two things that consume a buffer — a due pass and a cut at a
+/// One value rather than a dozen locals, so the loop above stays short enough
+/// to read and the things that consume a buffer — a due pass, a cut at a
 /// pause — are methods beside the state they work on.
 struct Reading {
     /// Resampled audio not yet fed to the detector in whole windows.
@@ -220,13 +253,19 @@ struct Reading {
     last_pass: Instant,
     /// Whether the pace has been said this session; it is said once.
     said_the_pace: bool,
+    /// Phrases recognised and not yet taken by the composer. See the module
+    /// doc for why this exists rather than a blocking hand-on.
+    outbox: VecDeque<Said>,
+    /// The backlog size last said, if a line about it is on the panel.
+    backlog_said: Option<usize>,
+    /// Samples the microphone had reported dropped at the last check.
+    dropped_before: u64,
 }
 
 /// What became of a buffer that outgrew its target.
 enum Outgrown {
-    /// It was cut at a pause; the head was read and released, and this is
-    /// whether anybody was still there to take it.
-    Cut(Handed),
+    /// It was cut at a pause; the head was read and queued.
+    Cut,
     /// It holds no pause to cut at; the caller ends the stretch as it stands.
     NoPause,
 }
@@ -245,6 +284,9 @@ impl Reading {
             progressive: voice2tts_core::streaming::Progressive::new(what.pacing),
             last_pass: Instant::now(),
             said_the_pace: false,
+            outbox: VecDeque::new(),
+            backlog_said: None,
+            dropped_before: 0,
         }
     }
 
@@ -260,6 +302,106 @@ impl Reading {
         self.progressive.should_trim(seconds_of(self.buffer.len()))
     }
 
+    /// A phrase for the composer, when it has room.
+    fn queue(&mut self, said: Said) {
+        self.outbox.push_back(said);
+    }
+
+    /// Hand the composer everything it has room for, without waiting.
+    ///
+    /// `NobodyLeft` when the composer has gone — the session is over — and
+    /// the caller returns. Afterwards the backlog line is brought up to date:
+    /// said when the outbox holds [`BACKLOG_WORTH_A_LINE`] or more, re-said
+    /// when the number changes, and withdrawn once it has drained.
+    fn flush(&mut self, out: &Sender<Said>, tell: &Reporter) -> Handed {
+        while let Some(next) = self.outbox.pop_front() {
+            match out.try_hand_on(next) {
+                Offered::Taken => {}
+                Offered::Full(back) => {
+                    self.outbox.push_front(back);
+                    break;
+                }
+                Offered::NobodyLeft(back) => {
+                    self.outbox.push_front(back);
+                    return Handed::NobodyLeft;
+                }
+            }
+        }
+        self.say_the_backlog(tell);
+        Handed::On
+    }
+
+    /// The line about how far behind the voice is, kept true.
+    fn say_the_backlog(&mut self, tell: &Reporter) {
+        let waiting = self.outbox.len();
+        if waiting >= BACKLOG_WORTH_A_LINE && self.backlog_said != Some(waiting) {
+            self.backlog_said = Some(waiting);
+            tell.say(Event::Commentary {
+                about: Commentary::StreamingBacklog,
+                line: Some(Advice::note(
+                    format!(
+                        "The voice is {waiting} phrases behind: you are talking faster than it \
+                         can speak. Nothing is dropped; it catches up when you pause."
+                    ),
+                    Where::Voice,
+                )),
+            });
+        } else if waiting == 0 && self.backlog_said.is_some() {
+            self.backlog_said = None;
+            tell.say(Event::Commentary {
+                about: Commentary::StreamingBacklog,
+                line: None,
+            });
+        }
+    }
+
+    /// Say, once per change, how much audio the microphone has dropped.
+    ///
+    /// The ring behind the microphone overflows when this thread is held too
+    /// long — a pass that outlasts it — and what it loses is words. A note on
+    /// the panel with the running total, rather than a missing word nobody can
+    /// explain; and the total, not each loss, because the line is one per
+    /// subject.
+    fn report_drops(&mut self, heard: &Capture, tell: &Reporter) {
+        let dropped = heard.dropped();
+        if dropped <= self.dropped_before {
+            return;
+        }
+        self.dropped_before = dropped;
+        let rate = u64::from(heard.rate().into_inner()).max(1);
+        let lost = Duration::from_millis(dropped.saturating_mul(1000) / rate);
+        tracing::warn!(samples = dropped, "the microphone dropped audio");
+        tell.say(Event::Commentary {
+            about: Commentary::AudioDropped,
+            line: Some(Advice::note(
+                format!(
+                    "The microphone has dropped {:.1} s of audio so far: the recogniser held \
+                     the listening thread for longer than the microphone's buffer. A smaller \
+                     model, or the graphics card, reads faster.",
+                    lost.as_secs_f32()
+                ),
+                Where::Recognition,
+            )),
+        });
+    }
+
+    /// The session is over: hand on what the composer can still take without
+    /// waiting, and say what it cannot.
+    ///
+    /// Not said as dropped quietly, and not waited for: the composer is
+    /// stopping too, and a stage that blocks on a stopping stage is a
+    /// shutdown that hangs.
+    fn close(mut self, out: &Sender<Said>, tell: &Reporter) {
+        let _handed = self.flush(out, tell);
+        for left in self.outbox.drain(..) {
+            tell.say(Event::NotSaid {
+                stage: "stream",
+                text: left.text().to_owned(),
+                why: "the app stopped before it could be said".to_owned(),
+            });
+        }
+    }
+
     /// Re-read the buffer if a pass is due, or if the stretch has ended.
     ///
     /// Due is decided by the measured pace, not the clock alone — see
@@ -272,28 +414,28 @@ impl Reading {
         model: &Recogniser,
         what: &Overlapping,
         tell: &Reporter,
-        out: &Sender<Said>,
-    ) -> Result<Handed, StreamFault> {
+    ) -> Result<(), StreamFault> {
         let due = self.last_pass.elapsed() >= self.progressive.next_pass_in();
         if self.buffer.is_empty() || !(due || ended) {
-            return Ok(Handed::On);
+            return Ok(());
         }
         self.last_pass = Instant::now();
-        let handed = one_pass(
+        if let Some(said) = one_pass(
             &self.buffer,
             model,
             &what.recognising,
             &mut self.progressive,
             tell,
-            out,
-        )?;
+        )? {
+            self.outbox.push_back(said);
+        }
         if !self.said_the_pace
             && let Some(pace) = self.progressive.lagging()
         {
             self.said_the_pace = true;
             say_the_pace(pace, &self.progressive, model, what, tell);
         }
-        Ok(handed)
+        Ok(())
     }
 
     /// Cut the buffer at the most recent pause, finishing the head as a
@@ -309,7 +451,6 @@ impl Reading {
         model: &Recogniser,
         what: &Overlapping,
         tell: &Reporter,
-        out: &Sender<Said>,
     ) -> Result<Outgrown, StreamFault> {
         let held = seconds_of(self.buffer.len());
         let Some(at) = self
@@ -331,18 +472,20 @@ impl Reading {
         let before_the_pause: Vec<f32> = self.buffer.drain(..at).collect();
         self.pauses.forget();
         self.last_pass = Instant::now();
-        let handed = one_pass(
+        if let Some(said) = one_pass(
             &before_the_pause,
             model,
             &what.recognising,
             &mut self.progressive,
             tell,
-            out,
-        )?;
-        if handed == Handed::On {
-            release(&mut self.progressive, what.recognising.language, tell, out);
+        )? {
+            self.outbox.push_back(said);
         }
-        Ok(Outgrown::Cut(handed))
+        if let Some(last) = release(&mut self.progressive, what.recognising.language, tell)
+        {
+            self.outbox.push_back(last);
+        }
+        Ok(Outgrown::Cut)
     }
 }
 
@@ -358,9 +501,9 @@ fn say_the_pace(
     what: &Overlapping,
     tell: &Reporter,
 ) {
-    tell.say(Event::Advises {
+    tell.say(Event::Commentary {
         about: Commentary::StreamingPace,
-        advice: Advice::note(
+        line: Some(Advice::note(
             format!(
                 "Streaming is re-reading every {:.1} s rather than every {:.1} s: {} takes \
                  about {} ms per pass on the {}. A smaller model re-reads faster.",
@@ -371,7 +514,7 @@ fn say_the_pace(
                 what.recognising.runs_on,
             ),
             Where::Recognition,
-        ),
+        )),
     });
 }
 
@@ -390,28 +533,26 @@ fn seconds_of(samples: usize) -> Duration {
     )
 }
 
-/// Hand over whatever a session was holding back.
+/// Whatever a stretch was holding back, as a phrase for the composer.
 ///
 /// The last words of an utterance are the ones most likely to be waiting for a
 /// full stop that never comes, so they are the ones that go missing without
 /// this. `finish` also forgets the utterance, so the callers that reach here
-/// without a fresh pass first (half duplex, loop exit) drop audio that
-/// arrived after the last pass — the same as before the reset moved inside,
-/// and the price of never speaking a word twice.
+/// without a fresh pass first (loop exit) drop audio that arrived after the
+/// last pass — the same as before the reset moved inside, and the price of
+/// never speaking a word twice.
 ///
-/// Said as [`Event::Recognised`] first, exactly as a pass says its words,
-/// because the history pairs what was heard with what was composed by that
-/// event: the tail of every stretch — which, translated, is every phrase
-/// whose heard line went missing — used to be handed on without it.
+/// Said as [`Event::Recognised`] first, exactly as a pass says its words: the
+/// terminal shows what was heard the moment it was heard. `None` when there
+/// was nothing held back.
 fn release(
     progressive: &mut voice2tts_core::streaming::Progressive,
     language: Heard,
     tell: &Reporter,
-    out: &Sender<Said>,
-) {
+) -> Option<Said> {
     let last = progressive.finish();
     if last.trim().is_empty() {
-        return;
+        return None;
     }
     tracing::debug!(text = %last, "releasing what was held back");
     tell.say(Event::Recognised {
@@ -420,12 +561,12 @@ fn release(
     });
     // Stamped here: a stretch has no single end, and the words are as
     // fresh as the last pass that settled them.
-    let _handed = out.hand_on(Said::new(
+    Some(Said::new(
         last,
         language,
         Source::Microphone,
         Instant::now(),
-    ));
+    ))
 }
 
 /// Feed whole windows to the detector and keep the audio that is speech.
@@ -485,7 +626,8 @@ where
     Ok(ended)
 }
 
-/// Re-read the buffer once and hand on whatever has settled.
+/// Re-read the buffer once; whatever has settled, as a phrase for the
+/// composer.
 ///
 /// The timing goes back into the measurement that decides how much audio can
 /// be kept: a slow model has to keep a shorter buffer, and that is measured
@@ -496,8 +638,7 @@ fn one_pass(
     what: &Recognising,
     progressive: &mut voice2tts_core::streaming::Progressive,
     tell: &Reporter,
-    out: &Sender<Said>,
-) -> Result<Handed, StreamFault> {
+) -> Result<Option<Said>, StreamFault> {
     let audio = Pcm::new(buffer.to_vec(), SampleRate::recognition());
     let started = Instant::now();
     // What was already handed on goes in as the prompt, so a new stretch does
@@ -517,18 +658,18 @@ fn one_pass(
     // exactly the words it exists to save.
     let heard = match said {
         Transcript::Words(text) => text,
-        Transcript::TooShort(_) | Transcript::Silence => return Ok(Handed::On),
+        Transcript::TooShort(_) | Transcript::Silence => return Ok(None),
     };
     let passed = progressive.push(&heard, took, audio.duration());
     if !passed.has_speech() {
-        return Ok(Handed::On);
+        return Ok(None);
     }
 
     tell.say(Event::Recognised {
         text: passed.speakable().to_owned(),
         language: what.language,
     });
-    Ok(out.hand_on(Said::new(
+    Ok(Some(Said::new(
         passed.speakable().to_owned(),
         what.language,
         Source::Microphone,
@@ -541,6 +682,7 @@ mod tests {
     use std::time::Duration;
 
     use voice2tts_core::endpoint::Endpointing;
+    use voice2tts_core::language::Language;
 
     use super::*;
 
@@ -562,6 +704,32 @@ mod tests {
             .min_speech(Duration::from_millis(64))
             .preroll(Duration::from_millis(64))
             .build()
+    }
+
+    fn phrase(text: &str) -> Said {
+        Said::new(
+            text.to_owned(),
+            Heard::new(Language::English),
+            Source::Microphone,
+            Instant::now(),
+        )
+    }
+
+    /// A `Reading` with no microphone behind it, for the outbox tests.
+    fn reading() -> Reading {
+        Reading {
+            pending: Vec::new(),
+            buffer: Vec::new(),
+            pauses: pauses(),
+            progressive: voice2tts_core::streaming::Progressive::new(
+                voice2tts_core::streaming::Streaming::default(),
+            ),
+            last_pass: Instant::now(),
+            said_the_pace: false,
+            outbox: VecDeque::new(),
+            backlog_said: None,
+            dropped_before: 0,
+        }
     }
 
     /// The bug this function shipped with: at the trigger, only the current
@@ -657,26 +825,26 @@ mod tests {
         );
     }
 
-    /// The tail of a stretch reaches the history with its heard line: release
-    /// says `Recognised` before it hands the words on, exactly as a pass does.
-    /// Without it the last phrase of every utterance -- and, translated,
-    /// every phrase whose heard text went missing -- arrived with nothing to
-    /// pair with.
+    /// The tail of a stretch is said as heard before it becomes a phrase:
+    /// the terminal shows it the moment it is known, exactly as a pass does.
     #[test]
-    fn releasing_says_what_was_heard_before_handing_it_on() {
-        use voice2tts_core::language::Language;
+    fn releasing_says_what_was_heard_and_returns_the_phrase() {
         use voice2tts_core::streaming::{Progressive, Streaming};
 
         let (to, news) = crate::link::news::<Event>();
         let tell = Reporter::new(to);
-        let (out, handed) = crate::link::link::<Said>();
         let mut progressive = Progressive::new(Streaming::default());
         let _first = progressive.push(
             "the last words",
             Duration::from_millis(50),
             Duration::from_secs(3),
         );
-        release(&mut progressive, Heard::new(Language::English), &tell, &out);
+        let last = release(&mut progressive, Heard::new(Language::English), &tell);
+        assert_eq!(
+            last.as_ref().map(Said::text),
+            Some("the last words"),
+            "the tail was not returned as a phrase"
+        );
         let said = news.take_ready();
         assert!(
             matches!(
@@ -685,7 +853,102 @@ mod tests {
             ),
             "{said:?}"
         );
-        assert!(handed.next().is_some(), "the words were not handed on");
+        assert!(
+            release(&mut progressive, Heard::new(Language::English), &tell).is_none(),
+            "a second release found words that were already released"
+        );
+    }
+
+    /// The stage never waits for the composer: phrases it has no room for
+    /// wait in the outbox, in order, and go when it has -- and the backlog
+    /// is said when it is worth saying, and withdrawn when it has drained.
+    #[test]
+    fn phrases_wait_in_the_outbox_rather_than_blocking_the_microphone() {
+        let (to, news) = crate::link::news::<Event>();
+        let tell = Reporter::new(to);
+        // A stage link holds two.
+        let (out, composer) = crate::link::link::<Said>();
+        let mut reading = reading();
+        for text in ["one", "two", "three", "four", "five"] {
+            reading.queue(phrase(text));
+        }
+
+        assert_eq!(reading.flush(&out, &tell), Handed::On);
+        assert_eq!(reading.outbox.len(), 3, "two went, three wait");
+        let lines = news.take_ready();
+        assert!(
+            lines.iter().any(|line| matches!(
+                line,
+                Event::Commentary {
+                    about: Commentary::StreamingBacklog,
+                    line: Some(_)
+                }
+            )),
+            "three waiting phrases were not worth a line: {lines:?}"
+        );
+
+        // The composer takes its two; the next two go, in order.
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("one".to_owned())
+        );
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("two".to_owned())
+        );
+        assert_eq!(reading.flush(&out, &tell), Handed::On);
+        assert_eq!(reading.outbox.len(), 1);
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("three".to_owned())
+        );
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("four".to_owned())
+        );
+        assert_eq!(reading.flush(&out, &tell), Handed::On);
+        assert!(reading.outbox.is_empty());
+        let later = news.take_ready();
+        assert!(
+            later.iter().any(|line| matches!(
+                line,
+                Event::Commentary {
+                    about: Commentary::StreamingBacklog,
+                    line: None
+                }
+            )),
+            "the backlog drained and the line was not withdrawn: {later:?}"
+        );
+    }
+
+    /// When the session ends, what the composer could not take is said as
+    /// not said -- never dropped quietly, and never waited for.
+    #[test]
+    fn closing_says_what_could_not_be_handed_on() {
+        let (to, news) = crate::link::news::<Event>();
+        let tell = Reporter::new(to);
+        let (out, composer) = crate::link::link::<Said>();
+        let mut reading = reading();
+        for text in ["one", "two", "three"] {
+            reading.queue(phrase(text));
+        }
+        reading.close(&out, &tell);
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("one".to_owned())
+        );
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("two".to_owned())
+        );
+        let lines = news.take_ready();
+        assert!(
+            lines.iter().any(|line| matches!(
+                line,
+                Event::NotSaid { stage: "stream", text, why: _ } if text == "three"
+            )),
+            "the third phrase vanished: {lines:?}"
+        );
     }
 
     /// Windows that are not speech never reach the buffer: the model re-reads
