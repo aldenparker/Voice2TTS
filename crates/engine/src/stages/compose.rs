@@ -5,7 +5,7 @@ use voice2tts_core::substitutions::Substituter;
 use voice2tts_models::translate::Chain;
 
 use super::{Reporter, Said, Shared, ToSpeak, wait_once};
-use crate::events::{Doing, Event};
+use crate::events::{Doing, Event, Stage};
 use crate::link::{Handed, Inbox, Sender, Waited};
 
 /// Everything the composing stage needs: the two substitution lists, the
@@ -63,7 +63,7 @@ pub fn compose(
         };
         if shared.is_discarded(said.since()) {
             tell.say(Event::NotSaid {
-                stage: "compose",
+                stage: Stage::Compose,
                 text: said.text().to_owned(),
                 why: "dropped at your request".to_owned(),
             });
@@ -82,12 +82,12 @@ pub fn compose(
             None => corrected,
             Some(chain) => {
                 tell.say(Event::Now {
-                    stage: "compose",
+                    stage: Stage::Compose,
                     doing: Doing::Thinking,
                 });
                 let translated = chain.translate(&corrected);
                 tell.say(Event::Now {
-                    stage: "compose",
+                    stage: Stage::Compose,
                     doing: Doing::Idle,
                 });
                 match translated {
@@ -101,7 +101,7 @@ pub fn compose(
                         // nothing is restarting, a sentence was lost.
                         tracing::warn!(%why, "nothing was translated");
                         tell.say(Event::NotSaid {
-                            stage: "compose",
+                            stage: Stage::Compose,
                             text: corrected,
                             why: format!("it could not be translated: {why}"),
                         });
@@ -136,5 +136,16 @@ pub fn compose(
         {
             break;
         }
+    }
+
+    // The session is over. What had reached this stage and not been composed
+    // is said so, not dropped: it never had a history row, and this is how
+    // it gets one.
+    for left in inbox.take_ready() {
+        tell.say(Event::NotSaid {
+            stage: Stage::Compose,
+            text: left.text().to_owned(),
+            why: "the app stopped before it could be composed".to_owned(),
+        });
     }
 }

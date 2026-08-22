@@ -173,6 +173,61 @@ impl fmt::Display for Commentary {
     }
 }
 
+/// Which stage of the graph an event is about.
+///
+/// A closed set, so an enum: the first version carried `&'static str` and the
+/// interface dispatched on `== "review"`, which is the string-typed branch the
+/// rewrite exists to remove. It is also where the graph's one piece of order
+/// that matters outside the engine is written down — [`Stage::after_composing`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Stage {
+    /// The microphone in, whole utterances out.
+    Listen,
+    /// Whole utterances in, words out.
+    Recognise,
+    /// Listening and recognising in one loop: the other recognition mode.
+    Stream,
+    /// Rules, translation, rules.
+    Compose,
+    /// Nothing unapproved reaches the voice.
+    Review,
+    /// Synthesis and playback.
+    Speak,
+}
+
+impl Stage {
+    /// Whether text this stage gives up on had already been announced as
+    /// [`Event::Composed`].
+    ///
+    /// What the history needs in order to file an [`Event::NotSaid`]: a row
+    /// exists from `Composed` on, so a `NotSaid` from the review or speak
+    /// stage fills the oldest waiting row, and one from any earlier stage
+    /// describes a sentence that never had a row and gets a new one. Filing
+    /// every `NotSaid` into the oldest waiting row was a shipped bug: the
+    /// translation failure of sentence two stamped "not said" on sentence
+    /// one, and sentence one's `Spoke` then found no row to fill.
+    #[must_use]
+    pub const fn after_composing(self) -> bool {
+        match self {
+            Self::Review | Self::Speak => true,
+            Self::Listen | Self::Recognise | Self::Stream | Self::Compose => false,
+        }
+    }
+}
+
+impl fmt::Display for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            Self::Listen => "listen",
+            Self::Recognise => "recognise",
+            Self::Stream => "stream",
+            Self::Compose => "compose",
+            Self::Review => "review",
+            Self::Speak => "speak",
+        })
+    }
+}
+
 /// Something worth telling the interface about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -185,7 +240,7 @@ pub enum Event {
     /// value *per stage* and presents the most active one.
     Now {
         /// Which stage this is about.
-        stage: &'static str,
+        stage: Stage,
         /// What it is doing now — including resting, which is a report like
         /// any other rather than something inferred from silence.
         doing: Doing,
@@ -228,7 +283,9 @@ pub enum Event {
         source: Source,
         /// From the end of the speech — or the typing — to the first sound
         /// out of the voice. The one number that says whether the app feels
-        /// like a conversation or a queue.
+        /// like a conversation or a queue. In streaming, from the pass that
+        /// released the words: a stretch has no single end, and the words
+        /// are as fresh as the last pass that settled them.
         latency: Duration,
     },
     /// Nothing was recognised, and this is which kind of nothing.
@@ -265,8 +322,10 @@ pub enum Event {
         /// For the interface, not the sentence: the review stage's `NotSaid`
         /// closes the review modal, and without the name a stop pressed
         /// during playback would close a modal about a *different*
-        /// utterance — one the review stage is still waiting on.
-        stage: &'static str,
+        /// utterance — one the review stage is still waiting on. And it says
+        /// whether the sentence had a history row to fill — see
+        /// [`Stage::after_composing`].
+        stage: Stage,
         /// What was not said.
         text: String,
         /// Discarded, or nobody answered in time.
@@ -306,14 +365,14 @@ pub enum Event {
     /// carrying on, and carrying on quietly is the bug.
     Recovering {
         /// Which stage.
-        stage: &'static str,
+        stage: Stage,
         /// What went wrong.
         why: String,
     },
     /// A stage failed and could not be restarted.
     Stopped {
         /// Which stage.
-        stage: &'static str,
+        stage: Stage,
         /// What went wrong.
         why: String,
     },
@@ -397,7 +456,7 @@ mod tests {
     fn every_event_reads_as_a_line_somebody_can_understand() {
         let events = [
             Event::Now {
-                stage: "speak",
+                stage: Stage::Speak,
                 doing: Doing::Speaking,
             },
             Event::Recognised {
@@ -428,11 +487,11 @@ mod tests {
                 line: None,
             },
             Event::Recovering {
-                stage: "listen",
+                stage: Stage::Listen,
                 why: "the microphone was unplugged".to_owned(),
             },
             Event::Stopped {
-                stage: "speak",
+                stage: Stage::Speak,
                 why: "no output device".to_owned(),
             },
         ];
@@ -448,11 +507,11 @@ mod tests {
     #[test]
     fn recovering_does_not_read_like_stopping() {
         let recovering = Event::Recovering {
-            stage: "listen",
+            stage: Stage::Listen,
             why: "unplugged".to_owned(),
         };
         let stopped = Event::Stopped {
-            stage: "listen",
+            stage: Stage::Listen,
             why: "unplugged".to_owned(),
         };
         assert_ne!(recovering.to_string(), stopped.to_string());

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use voice2tts_core::units::ReviewTimeout;
 
 use super::{Reporter, Shared, ToSpeak, wait_once};
-use crate::events::{Event, Ticket};
+use crate::events::{Event, Stage, Ticket};
 use crate::link::{Handed, Inbox, Sender, Waited};
 
 /// What a person decided about one utterance.
@@ -79,6 +79,27 @@ pub fn review(
     verdicts: &Inbox<Verdict>,
     out: &Sender<ToSpeak>,
 ) {
+    reviewing(patience, shared, tell, inbox, verdicts, out);
+    // The session is over. Every sentence still queued here has a history
+    // row saying "waiting", and the row is told, not left waiting for ever.
+    for left in inbox.take_ready() {
+        tell.say(Event::NotSaid {
+            stage: Stage::Review,
+            text: left.text().to_owned(),
+            why: "the app stopped before it could be reviewed".to_owned(),
+        });
+    }
+}
+
+/// The review loop, until the app stops or the composer has gone.
+fn reviewing(
+    patience: ReviewTimeout,
+    shared: &Shared,
+    tell: &Reporter,
+    inbox: &Inbox<ToSpeak>,
+    verdicts: &Inbox<Verdict>,
+    out: &Sender<ToSpeak>,
+) {
     let waiting = Duration::from_secs(u64::from(patience.into_inner()));
     let mut ticket = Ticket::first();
 
@@ -88,7 +109,7 @@ pub fn review(
         };
         if shared.is_discarded(wanted.since()) {
             tell.say(Event::NotSaid {
-                stage: "review",
+                stage: Stage::Review,
                 text: wanted.text().to_owned(),
                 why: "dropped at your request".to_owned(),
             });
@@ -151,7 +172,7 @@ pub fn review(
                 format!("nobody approved it within {} s", patience.into_inner())
             };
             tell.say(Event::NotSaid {
-                stage: "review",
+                stage: Stage::Review,
                 text: wanted.text().to_owned(),
                 why,
             });
@@ -159,6 +180,17 @@ pub fn review(
         };
 
         match decided {
+            // Approved, and then emptied: the person deleted the words rather
+            // than pressing discard. An empty sentence handed to the voice
+            // is a "could not say it" from the voice, about nothing -- the
+            // composer refuses the same emptiness, and so does this.
+            Verdict::Say { ticket: _, text } if text.trim().is_empty() => {
+                tell.say(Event::NotSaid {
+                    stage: Stage::Review,
+                    text: wanted.text().to_owned(),
+                    why: "approved with the text emptied".to_owned(),
+                });
+            }
             Verdict::Say { ticket: _, text } => {
                 let handed = out.hand_on(ToSpeak::new(
                     text,
@@ -172,7 +204,7 @@ pub fn review(
             }
             Verdict::Discard { ticket: _ } => {
                 tell.say(Event::NotSaid {
-                    stage: "review",
+                    stage: Stage::Review,
                     text: wanted.text().to_owned(),
                     why: "discarded".to_owned(),
                 });
@@ -187,7 +219,7 @@ pub fn review(
 /// message was a shipped bug: the utterance vanished without a word.
 fn stopped_over(tell: &Reporter, wanted: &ToSpeak) {
     tell.say(Event::NotSaid {
-        stage: "review",
+        stage: Stage::Review,
         text: wanted.text().to_owned(),
         why: "the app stopped before anybody answered".to_owned(),
     });

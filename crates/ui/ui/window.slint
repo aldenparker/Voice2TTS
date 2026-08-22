@@ -21,12 +21,12 @@ import {
     Palette, ScrollView, Slider, SpinBox, TabWidget, TextEdit, VerticalBox
 } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Fact, Line, ModelKind, ModelRow, RuleRow, Spoken } from "types.slint";
+import { Activity, Fact, Line, ModelKind, ModelRow, RuleRow, Spoken } from "types.slint";
 import { Field, ModelLine, RuleLine, Whatever } from "bits.slint";
 import { Tray } from "tray.slint";
 
 // Re-exported so one `slint_build::compile` reaches everything. See build.rs.
-export { Fact, Line, ModelKind, ModelRow, RuleRow, Spoken, Tray }
+export { Activity, Fact, Line, ModelKind, ModelRow, RuleRow, Spoken, Tray }
 
 export component MainWindow inherits Window {
     title: "Voice2TTS";
@@ -37,6 +37,7 @@ export component MainWindow inherits Window {
 
     // ----- what the engine is doing -------------------------------------
     in property <string> doing: "idle";
+    in property <Activity> activity: Activity.idle;
     in property <bool> running: false;
     // One short sentence about what just happened that is not an error:
     // "nothing is running", "wrote the report". Empty when there is nothing
@@ -194,9 +195,9 @@ export component MainWindow inherits Window {
                     height: 14px;
                     border-radius: 7px;
                     y: (parent.height - self.height) / 2;
-                    background: root.doing == "speaking" ? Theme.talking
-                        : root.doing == "hearing speech" ? Theme.hearing
-                        : root.doing == "idle" ? Theme.resting
+                    background: root.activity == Activity.speaking ? Theme.talking
+                        : root.activity == Activity.hearing ? Theme.hearing
+                        : root.activity == Activity.idle ? Theme.resting
                         : Theme.hearing;
                 }
             }

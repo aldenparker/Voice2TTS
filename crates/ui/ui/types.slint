@@ -66,6 +66,11 @@ export struct RuleRow {
 // error on both sides.
 export enum ModelKind { recogniser, voice, pair }
 
+// What the engine is doing, for the status dot. An enum across the boundary
+// rather than the `doing` text compared against itself: a rename on the Rust
+// side then fails to compile instead of quietly painting the fallback colour.
+export enum Activity { idle, listening, hearing, thinking, speaking }
+
 // One thing the Models page can fetch, as the engine described it.
 //
 // `size` is already a sentence ("63 MB", or "" when the source did not say)

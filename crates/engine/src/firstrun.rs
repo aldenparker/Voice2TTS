@@ -195,16 +195,33 @@ pub fn fetch_everything<S: Fn(Step)>(
         say(Step::Stopped(why.to_string()));
         return;
     }
+    // The same proof the Models page asks for, so the two ways of fetching a
+    // model cannot disagree about what "fetched" means.
+    if !crate::downloads::complete(&places.model(offered.key())) {
+        say(Step::Stopped(format!(
+            "{} downloaded and a file is still missing from {}",
+            offered.key(),
+            places.model(offered.key()).display()
+        )));
+        return;
+    }
 
-    let fetched_voice = match voice2tts_fetch::library::best_for(speaks) {
-        Some(voice) => match fetch_the_voice(places, speaks, voice, runtime, say) {
-            Ok(key) => Some(key),
-            Err(why) => {
-                say(Step::Stopped(why));
-                return;
-            }
-        },
-        None => None,
+    // No voice for the language is a stop with a sentence, not a "ready"
+    // with nothing to speak with: the first version said ready, the window
+    // then said "no voice is installed", and "set up again" went round.
+    let Some(voice) = voice2tts_fetch::library::best_for(speaks) else {
+        say(Step::Stopped(format!(
+            "no {} voice is offered by this build; choose one on the Models page",
+            speaks.name()
+        )));
+        return;
+    };
+    let fetched_voice = match fetch_the_voice(places, speaks, voice, runtime, say) {
+        Ok(key) => Some(key),
+        Err(why) => {
+            say(Step::Stopped(why));
+            return;
+        }
     };
 
     say(Step::Ready { fetched_voice });

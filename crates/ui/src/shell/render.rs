@@ -31,9 +31,11 @@ use voice2tts_core::plan::Plan;
 use voice2tts_engine::downloads::{Kind, Row};
 
 use super::state::Remedy;
+use crate::Activity;
 use crate::choices;
 use crate::form;
 use crate::{Fact, Line, MainWindow, ModelKind, ModelRow, Tray};
+use voice2tts_engine::events::Doing;
 
 impl super::Shell {
     /// Write everything the window shows, in one pass.
@@ -51,11 +53,13 @@ impl super::Shell {
             ));
         }
 
-        window.set_doing(if self.running.is_some() {
-            self.state.doing_now().to_string().into()
+        let doing = if self.running.is_some() {
+            self.state.doing_now()
         } else {
-            "idle".into()
-        });
+            Doing::Idle
+        };
+        window.set_doing(doing.to_string().into());
+        window.set_activity(activity_of(doing));
         window.set_running(self.running.is_some());
         window.set_notice(self.state.notice.as_str().into());
 
@@ -222,4 +226,17 @@ fn rows_of(rows: &[Row]) -> slint::ModelRc<ModelRow> {
         })
         .collect();
     slint::ModelRc::new(slint::VecModel::from(drawn))
+}
+
+/// The status dot's colour key, from what the engine says it is doing.
+///
+/// Exhaustive on purpose: a new `Doing` has to say what the dot shows.
+const fn activity_of(doing: Doing) -> Activity {
+    match doing {
+        Doing::Idle => Activity::Idle,
+        Doing::Listening => Activity::Listening,
+        Doing::Hearing => Activity::Hearing,
+        Doing::Thinking => Activity::Thinking,
+        Doing::Speaking => Activity::Speaking,
+    }
 }

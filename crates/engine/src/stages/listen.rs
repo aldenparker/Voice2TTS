@@ -49,7 +49,7 @@ use voice2tts_models::vad::Silero;
 use std::time::Instant;
 
 use super::{Captured, LISTEN_TICK, Reporter, Shared, keep_going};
-use crate::events::{Commentary, Delivering, Doing, Event};
+use crate::events::{Commentary, Delivering, Doing, Event, Stage};
 use crate::link::{Handed, Offered, Sender};
 
 /// How many utterances may wait for the recogniser before it is worth a line.
@@ -244,7 +244,7 @@ impl Outbox {
 /// a Tuesday.
 pub fn listen(what: &Listening, shared: &Shared, tell: &Reporter, out: &Sender<Captured>) {
     keep_going(
-        "listen",
+        Stage::Listen,
         shared,
         tell,
         || {
@@ -281,6 +281,7 @@ pub fn listen(what: &Listening, shared: &Shared, tell: &Reporter, out: &Sender<C
             });
             let mut pending: Vec<f32> = Vec::with_capacity(WINDOW * 4);
             let mut outbox = Outbox::new();
+            let mut drops = Drops::new();
             let mut saying = Doing::Listening;
             // A microphone delivering exact zeros looks, from in here, exactly
             // like a quiet room: the detector finds nothing, nothing is
@@ -288,75 +289,131 @@ pub fn listen(what: &Listening, shared: &Shared, tell: &Reporter, out: &Sender<C
             // somebody keeps talking. See `voice2tts_core::silence`.
             let mut watch = Watch::new();
             tell.say(Event::Now {
-                stage: "listen",
+                stage: Stage::Listen,
                 doing: Doing::Listening,
             });
 
-            while !shared.stopping() {
-                if let Some(why) = heard.stopped() {
-                    return Err(ListenFault::Capture(why));
-                }
+            // The loop in a closure, so that a fault inside it -- the device
+            // going away, the resampler refusing a block -- still falls
+            // through to the hand-over below. The first version returned the
+            // fault straight out, and the utterances already queued in the
+            // outbox went with it: captured, finished, and never recognised,
+            // with nothing said about them.
+            let mut lap = || -> Result<(), ListenFault> {
+                while !shared.stopping() {
+                    if let Some(why) = heard.stopped() {
+                        return Err(ListenFault::Capture(why));
+                    }
 
-                // First, and every lap: the backlog drains while the room is
-                // quiet, and nothing below this line ever waits for it.
-                if outbox.flush(out, shared, tell) == Handed::NobodyLeft {
-                    return Ok(());
-                }
+                    // First, and every lap: the backlog drains while the room is
+                    // quiet, and nothing below this line ever waits for it.
+                    if outbox.flush(out, shared, tell) == Handed::NobodyLeft {
+                        return Ok(());
+                    }
 
-                let arrived = heard.take();
-                if arrived.is_empty() {
-                    std::thread::sleep(LISTEN_TICK);
-                    continue;
-                }
-                report_the_line(&mut watch, &arrived, heard.device(), tell);
-                let mut at_recognition = converting.feed(arrived.samples())?;
-                // Before the detector sees it, not after: the voice's own
-                // speech starting an utterance is the failure this exists to
-                // stop, and the detector is what starts one.
-                if let Some(canceller) = cancelling.as_mut() {
-                    at_recognition = canceller.cancel(&at_recognition);
-                }
-                pending.extend_from_slice(&at_recognition);
+                    let arrived = heard.take();
+                    drops.report(&heard, tell);
+                    if arrived.is_empty() {
+                        std::thread::sleep(LISTEN_TICK);
+                        continue;
+                    }
+                    report_the_line(&mut watch, &arrived, heard.device(), tell);
+                    let mut at_recognition = converting.feed(arrived.samples())?;
+                    // Before the detector sees it, not after: the voice's own
+                    // speech starting an utterance is the failure this exists to
+                    // stop, and the detector is what starts one.
+                    if let Some(canceller) = cancelling.as_mut() {
+                        at_recognition = canceller.cancel(&at_recognition);
+                    }
+                    pending.extend_from_slice(&at_recognition);
 
-                // Push-to-talk is the same segmenter with the answer supplied.
-                // Held means certainly speech, released means certainly not,
-                // and the endpointing rules then do what they always do -- so
-                // the pre-roll, the hangover and the maximum length are the
-                // same code in both modes rather than two that drift.
-                let held = shared.is_holding();
-                while pending.len() >= WINDOW {
-                    let window: Vec<f32> = pending.drain(..WINDOW).collect();
-                    let speech = decide(what.trigger, held, &mut detector, &window)?;
-                    if let Some(utterance) = segmenter.push(&window, speech) {
-                        outbox.queue(Captured::new(utterance, Instant::now()));
+                    // Push-to-talk is the same segmenter with the answer supplied.
+                    // Held means certainly speech, released means certainly not,
+                    // and the endpointing rules then do what they always do -- so
+                    // the pre-roll, the hangover and the maximum length are the
+                    // same code in both modes rather than two that drift.
+                    let held = shared.is_holding();
+                    while pending.len() >= WINDOW {
+                        let window: Vec<f32> = pending.drain(..WINDOW).collect();
+                        let speech = decide(what.trigger, held, &mut detector, &window)?;
+                        if let Some(utterance) = segmenter.push(&window, speech) {
+                            outbox.queue(Captured::new(utterance, Instant::now()));
+                        }
+                    }
+
+                    // Reported rather than inferred. An interface that works this
+                    // out from a level meter is an interface that lights up for a
+                    // door slamming.
+                    let now = if segmenter.is_speaking() {
+                        Doing::Hearing
+                    } else {
+                        Doing::Listening
+                    };
+                    if now != saying {
+                        saying = now;
+                        tell.say(Event::Now {
+                            stage: Stage::Listen,
+                            doing: now,
+                        });
                     }
                 }
+                Ok(())
+            };
+            let outcome = lap();
 
-                // Reported rather than inferred. An interface that works this
-                // out from a level meter is an interface that lights up for a
-                // door slamming.
-                let now = if segmenter.is_speaking() {
-                    Doing::Hearing
-                } else {
-                    Doing::Listening
-                };
-                if now != saying {
-                    saying = now;
-                    tell.say(Event::Now {
-                        stage: "listen",
-                        doing: now,
-                    });
-                }
-            }
-
-            // Stopping is not a reason to throw away a half-finished sentence.
+            // Neither stopping nor a fault is a reason to throw away a
+            // half-finished sentence, or the finished ones waiting here.
             if let Some(last) = segmenter.flush() {
                 outbox.queue(Captured::new(last, Instant::now()));
             }
             outbox.close(out, shared, tell);
-            Ok(())
+            outcome
         },
     );
+}
+
+/// The microphone's dropped-sample count, watched for a climb.
+///
+/// The ring behind the microphone overflows when the listening thread is
+/// held too long, and what it loses is words. A note on the panel with the
+/// running total, rather than a missing word nobody can explain; the total,
+/// not each loss, because the line is one per subject. Shared with the
+/// streaming stage, which overflows the same ring for the same reason.
+#[derive(Debug, Default)]
+pub(super) struct Drops {
+    /// What the microphone had reported dropped at the last check.
+    before: u64,
+}
+
+impl Drops {
+    /// Nothing noticed yet.
+    pub(super) const fn new() -> Self {
+        Self { before: 0 }
+    }
+
+    /// Say, once per change, how much audio the microphone has dropped.
+    pub(super) fn report(&mut self, heard: &Capture, tell: &Reporter) {
+        let dropped = heard.dropped();
+        if dropped <= self.before {
+            return;
+        }
+        self.before = dropped;
+        let rate = u64::from(heard.rate().into_inner()).max(1);
+        let lost = std::time::Duration::from_millis(dropped.saturating_mul(1000) / rate);
+        tracing::warn!(samples = dropped, "the microphone dropped audio");
+        tell.say(Event::Commentary {
+            about: Commentary::AudioDropped,
+            line: Some(Advice::note(
+                format!(
+                    "The microphone has dropped {:.1} s of audio so far: the recogniser held \
+                     the listening thread for longer than the microphone's buffer. A smaller \
+                     model, or the graphics card, reads faster.",
+                    lost.as_secs_f32()
+                ),
+                Where::Recognition,
+            )),
+        });
+    }
 }
 
 /// Say when the microphone goes dead, and say when it comes back.
@@ -399,7 +456,7 @@ pub(super) fn report_the_line(
 /// a millisecond per window and it means the mode can be changed without
 /// reloading anything — and it is what makes `Both` a matter of an `||` rather
 /// than a second code path.
-fn decide(
+pub(super) fn decide(
     trigger: TriggerMode,
     held: bool,
     detector: &mut Silero,
