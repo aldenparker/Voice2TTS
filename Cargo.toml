@@ -381,3 +381,25 @@ opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 2
+
+[profile.dev.build-override]
+# Two CRTs in one process, and this is the switch that turns the second one
+# off. `espeak-rs-sys`'s build script says
+#
+#     if cfg!(all(debug_assertions, windows)) {
+#         println!("cargo:rustc-link-lib=dylib=msvcrtd");
+#     }
+#
+# and that `debug_assertions` is the *build script's own*, not ours. So a debug
+# build linked the dynamic debug CRT beside the static release CRT we ask for
+# in `.cargo/config.toml` -- `LNK4098: defaultlib 'libcmt' conflicts with use
+# of other libs`, and a binary importing `ucrtbased.dll`, `VCRUNTIME140D.dll`
+# and `VCRUNTIME140_1D.dll` while also carrying `libcmt` statically. Two heaps,
+# two locale states, and a debug build that needs the Visual Studio debug
+# runtime on the machine -- which a developer has and nobody else does.
+#
+# Compiling build scripts without debug assertions makes that branch false.
+# It is the only `debug_assertions` in any build script in the tree (checked),
+# so this is a switch with one visible consequence. Release builds never had
+# the problem: their build scripts are already compiled without it.
+debug-assertions = false
