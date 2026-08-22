@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use voice2tts_core::endpoint::Utterance;
 use voice2tts_core::language::{Heard, Spoken};
 use voice2tts_core::pcm::{Pcm, SampleRate};
 
@@ -69,6 +70,39 @@ const RECOVERED_AFTER: Duration = Duration::from_mins(1);
 /// an idle app is not a busy loop on somebody's laptop battery.
 const LISTEN_TICK: Duration = Duration::from_millis(16);
 
+/// An utterance and the moment it ended.
+///
+/// The stamp is taken where the listener hands the audio on, which is the
+/// closest the engine can get to "the person stopped talking" — and it is the
+/// start of the one latency anybody feels: from that moment to the voice.
+/// `core`'s [`Utterance`] cannot carry it, because `core` has no clock.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Captured {
+    utterance: Utterance,
+    since: Instant,
+}
+
+impl Captured {
+    /// An utterance, stamped with when it ended.
+    #[must_use]
+    pub const fn new(utterance: Utterance, since: Instant) -> Self {
+        Self { utterance, since }
+    }
+
+    /// The audio.
+    #[must_use]
+    pub const fn utterance(&self) -> &Utterance {
+        &self.utterance
+    }
+
+    /// When the speech ended.
+    #[must_use]
+    pub const fn since(&self) -> Instant {
+        self.since
+    }
+}
+
 /// Words that were recognised, on their way to being composed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -76,17 +110,34 @@ pub struct Said {
     text: String,
     language: Heard,
     source: Source,
+    /// When the speech ended, or the text was typed — the start of the
+    /// latency the voice is measured against. Carried, not re-stamped, so
+    /// every stage's wait is in the number.
+    since: Instant,
 }
 
 impl Said {
-    /// Words somebody said, in the language they said them in.
+    /// Words somebody said, in the language they said them in, stamped with
+    /// when they finished saying them.
     #[must_use]
-    pub const fn new(text: String, language: Heard, source: Source) -> Self {
+    pub const fn new(
+        text: String,
+        language: Heard,
+        source: Source,
+        since: Instant,
+    ) -> Self {
         Self {
             text,
             language,
             source,
+            since,
         }
+    }
+
+    /// When the speech ended, or the text was typed.
+    #[must_use]
+    pub const fn since(&self) -> Instant {
+        self.since
     }
 
     /// What was said.
@@ -121,17 +172,31 @@ pub struct ToSpeak {
     text: String,
     language: Spoken,
     source: Source,
+    /// Carried from the [`Said`] this was composed from — see there.
+    since: Instant,
 }
 
 impl ToSpeak {
-    /// Words ready to be spoken.
+    /// Words ready to be spoken, still carrying when they were asked for.
     #[must_use]
-    pub const fn new(text: String, language: Spoken, source: Source) -> Self {
+    pub const fn new(
+        text: String,
+        language: Spoken,
+        source: Source,
+        since: Instant,
+    ) -> Self {
         Self {
             text,
             language,
             source,
+            since,
         }
+    }
+
+    /// When the speech ended, or the text was typed.
+    #[must_use]
+    pub const fn since(&self) -> Instant {
+        self.since
     }
 
     /// What will be said.
@@ -440,11 +505,13 @@ mod tests {
             "hello".to_owned(),
             Heard::new(Language::English),
             Source::Microphone,
+            Instant::now(),
         );
         let ready = ToSpeak::new(
             said.text().to_owned(),
             Spoken::new(said.language().language()),
             said.source(),
+            said.since(),
         );
         assert_eq!(ready.language().language(), Language::English);
         assert_eq!(ready.source(), Source::Microphone);
@@ -460,6 +527,7 @@ mod tests {
             "hello".to_owned(),
             Heard::new(Language::English),
             Source::Typed,
+            Instant::now(),
         );
         assert_eq!(typed.text(), "hello");
         assert_eq!(typed.source(), Source::Typed);

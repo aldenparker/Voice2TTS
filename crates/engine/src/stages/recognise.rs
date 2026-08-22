@@ -5,7 +5,7 @@ use voice2tts_core::modes::WhisperTask;
 use voice2tts_core::units::BeamSize;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 
-use super::{Reporter, Said, Shared, keep_going, wait_once};
+use super::{Captured, Reporter, Said, Shared, keep_going, wait_once};
 use crate::events::{Doing, Event, Source};
 use crate::link::{Handed, Inbox, Sender, Waited};
 
@@ -39,7 +39,7 @@ pub fn recognise(
     what: &Recognising,
     shared: &Shared,
     tell: &Reporter,
-    inbox: &Inbox<crate::Utterance>,
+    inbox: &Inbox<Captured>,
     out: &Sender<Said>,
 ) {
     keep_going(
@@ -49,23 +49,31 @@ pub fn recognise(
         || Recogniser::load(&what.model, what.device, what.compute, what.threads),
         |model| {
             while !shared.stopping() {
-                let Waited::Got(utterance) = wait_once(inbox, shared) else {
+                let Waited::Got(captured) = wait_once(inbox, shared) else {
                     break;
                 };
                 tell.say(Event::Now {
                     stage: "recognise",
                     doing: Doing::Thinking,
                 });
-                let heard =
-                    model.hear(utterance.audio(), what.language, what.task, what.beam)?;
+                let heard = model.hear(
+                    captured.utterance().audio(),
+                    what.language,
+                    what.task,
+                    what.beam,
+                )?;
                 match heard {
                     Transcript::Words(text) => {
                         tell.say(Event::Recognised {
                             text: text.clone(),
                             language: what.language,
                         });
-                        if out.hand_on(Said::new(text, what.language, Source::Microphone))
-                            == Handed::NobodyLeft
+                        if out.hand_on(Said::new(
+                            text,
+                            what.language,
+                            Source::Microphone,
+                            captured.since(),
+                        )) == Handed::NobodyLeft
                         {
                             return Ok(());
                         }

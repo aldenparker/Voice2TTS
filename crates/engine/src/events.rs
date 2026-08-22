@@ -20,6 +20,7 @@
 //! to say "speaking" while the output device had been unplugged for a minute.
 
 use std::fmt;
+use std::time::Duration;
 
 use voice2tts_core::advice::Advice;
 use voice2tts_core::language::{Heard, Spoken};
@@ -158,6 +159,19 @@ pub enum Event {
         /// The language it was heard in.
         language: Heard,
     },
+    /// Words are ready to be spoken: recognised, corrected, translated.
+    ///
+    /// The moment the history can show them. Waiting for [`Event::Spoke`]
+    /// meant a sentence appeared only after the voice had finished with it,
+    /// which for a long sentence is seconds of a history that says nothing.
+    Composed {
+        /// What will be said.
+        text: String,
+        /// The language it will come out in.
+        language: Spoken,
+        /// Where it came from.
+        source: Source,
+    },
     /// Words were spoken.
     Spoke {
         /// What was said.
@@ -166,6 +180,10 @@ pub enum Event {
         language: Spoken,
         /// Where it came from.
         source: Source,
+        /// From the end of the speech — or the typing — to the first sound
+        /// out of the voice. The one number that says whether the app feels
+        /// like a conversation or a queue.
+        latency: Duration,
     },
     /// Nothing was recognised, and this is which kind of nothing.
     ///
@@ -250,12 +268,23 @@ impl fmt::Display for Event {
             Self::Recognised { ref text, language } => {
                 write!(f, "heard ({}): {text}", language.language())
             }
+            Self::Composed {
+                ref text,
+                language,
+                source,
+            } => write!(f, "ready ({}, from {source}): {text}", language.language()),
             Self::Spoke {
                 ref text,
                 language,
                 source,
+                latency,
             } => {
-                write!(f, "spoke ({}, from {source}): {text}", language.language())
+                write!(
+                    f,
+                    "spoke ({}, from {source}, {:.1} s to voice): {text}",
+                    language.language(),
+                    latency.as_secs_f32()
+                )
             }
             Self::HeardNothing { ref why } => write!(f, "nothing: {why}"),
             Self::Reviewing {
@@ -301,10 +330,16 @@ mod tests {
                 text: "hello there".to_owned(),
                 language: Heard::new(Language::English),
             },
+            Event::Composed {
+                text: "hallo".to_owned(),
+                language: Spoken::new(Language::German),
+                source: Source::Microphone,
+            },
             Event::Spoke {
                 text: "hallo".to_owned(),
                 language: Spoken::new(Language::German),
                 source: Source::Microphone,
+                latency: Duration::from_millis(1_200),
             },
             Event::HeardNothing {
                 why: "the recording was 40 ms long".to_owned(),

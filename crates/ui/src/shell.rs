@@ -29,6 +29,7 @@
 #![warn(clippy::pedantic, clippy::nursery)]
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -732,7 +733,7 @@ impl Shell {
         let plan_advice: &[Advice] = self.state.plan.as_ref().map_or(&[], Plan::advice);
         for one in self.state.advice.all().chain(plan_advice) {
             let tag = if one.is_serious() { "problem" } else { "note" };
-            report.push_str(&format!("{tag}: {one}\n"));
+            let _written = writeln!(report, "{tag}: {one}");
             said_anything = true;
         }
         if !said_anything {
@@ -745,7 +746,8 @@ impl Shell {
         report.push('\n');
 
         report.push_str("This machine\n------------\n");
-        report.push_str(&format!(
+        let _written = write!(
+            report,
             "microphones: {}\noutputs: {}\nvoices that load: {}\nrecognition models: {}\n\
              threads available: {}\nutterances this session: {}\n",
             self.state.found.microphones.len(),
@@ -754,7 +756,7 @@ impl Shell {
             self.state.found.models.len(),
             std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
             self.state.history.len(),
-        ));
+        );
 
         let at = self.places.root().join("report.txt");
         match std::fs::write(&at, report) {
