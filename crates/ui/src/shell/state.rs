@@ -15,7 +15,7 @@ use voice2tts_engine::events::Doing;
 use voice2tts_core::advice::Advice;
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
-use voice2tts_engine::events::{Event, Ticket};
+use voice2tts_engine::events::{Event, Source, Ticket};
 
 use crate::Spoken;
 use crate::form::Found;
@@ -235,7 +235,13 @@ impl ShellState {
                 language,
                 source,
             } => {
-                let heard = self.heard.take().unwrap_or_else(|| text.clone());
+                // Only speech consumes the pending recognition: typed or
+                // pasted text spoken while somebody talks nearby must not
+                // pair with whatever the microphone happened to hear.
+                let heard = match source {
+                    Source::Microphone => self.heard.take().unwrap_or_else(|| text.clone()),
+                    Source::Typed | Source::Clipboard | Source::Repeated => text.clone(),
+                };
                 self.history.insert(
                     0,
                     Spoken {
@@ -343,7 +349,6 @@ const fn activity(doing: Doing) -> u8 {
 #[cfg(test)]
 mod tests {
     use voice2tts_core::language::{Heard, Language, Spoken as SpokenLanguage};
-    use voice2tts_engine::events::Source;
 
     use super::*;
 
