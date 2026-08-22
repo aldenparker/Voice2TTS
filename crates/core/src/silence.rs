@@ -57,6 +57,12 @@ pub enum Hearing {
     NothingAtAll,
     /// Still nothing, and it has already been said once.
     StillNothing,
+    /// Sound is arriving again after [`Hearing::NothingAtAll`] was said.
+    ///
+    /// Said once, like the warning it retracts. A dead-microphone warning
+    /// that cannot be withdrawn is a warning that stays on screen after the
+    /// person has fixed the device — which teaches them the panel lies.
+    SomethingAgain,
 }
 
 impl Watch {
@@ -80,8 +86,13 @@ impl Watch {
         // people learn to ignore.
         if samples.iter().any(|one| *one != 0.0) {
             self.dead_for = Duration::ZERO;
-            self.said = false;
-            return Hearing::Something;
+            // The retraction is owed exactly when the warning was given.
+            let was_said = std::mem::take(&mut self.said);
+            return if was_said {
+                Hearing::SomethingAgain
+            } else {
+                Hearing::Something
+            };
         }
 
         self.dead_for = self.dead_for.saturating_add(length);
@@ -140,6 +151,36 @@ mod tests {
             );
         }
         assert_eq!(watch.dead_for(), Duration::ZERO);
+    }
+
+    /// The retraction. A microphone that comes back must be reported back,
+    /// once — a warning nobody can withdraw outlives the fault it describes.
+    #[test]
+    fn sound_returning_after_silence_is_reported_once() {
+        let mut watch = Watch::new();
+        let dead = [0.0_f32; 512];
+        let mut reported = false;
+        for _window in 0_u32..400 {
+            if watch.heard(&dead, WINDOW) == Hearing::NothingAtAll {
+                reported = true;
+                break;
+            }
+        }
+        assert!(reported, "the silence was never reported");
+
+        assert_eq!(
+            watch.heard(&quiet_room(), WINDOW),
+            Hearing::SomethingAgain,
+            "the warning was not withdrawn when sound returned"
+        );
+        assert_eq!(
+            watch.heard(&quiet_room(), WINDOW),
+            Hearing::Something,
+            "withdrawn twice"
+        );
+        // And silence without a prior warning withdraws nothing.
+        let mut fresh = Watch::new();
+        assert_eq!(fresh.heard(&quiet_room(), WINDOW), Hearing::Something);
     }
 
     /// The finding this module exists for, as a test.

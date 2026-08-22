@@ -16,7 +16,7 @@ use voice2tts_core::advice::Advice;
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
 use voice2tts_engine::downloads::{self, Have, Row};
-use voice2tts_engine::events::{Event, Source, Ticket};
+use voice2tts_engine::events::{Delivering, Event, Source, Ticket};
 use voice2tts_engine::places::Places;
 use voice2tts_models::translate::Available;
 
@@ -60,6 +60,13 @@ pub(super) struct AdviceBoard {
     devices: Vec<Advice>,
     /// From applying the autostart choice. Replaced on each Save.
     startup: Vec<Advice>,
+    /// The dead-microphone warning, while it holds.
+    ///
+    /// One slot, not a ring entry: it is a *condition*, set when the
+    /// microphone goes silent and cleared when sound returns or the session
+    /// ends. As a ring entry it stayed on screen after the person had fixed
+    /// the device — which teaches them the panel lies.
+    microphone: Option<Advice>,
     /// What the engine said while running, newest kept, bounded.
     engine: VecDeque<Advice>,
 }
@@ -75,6 +82,7 @@ impl AdviceBoard {
             .chain(&self.scan)
             .chain(&self.devices)
             .chain(&self.startup)
+            .chain(self.microphone.as_slice())
             .chain(&self.engine)
     }
 
@@ -111,6 +119,11 @@ impl AdviceBoard {
     /// Replace what applying the autostart choice said.
     pub(super) fn startup_applied(&mut self, advice: Vec<Advice>) {
         self.startup = advice;
+    }
+
+    /// The microphone went silent, or came back.
+    fn microphone(&mut self, warning: Option<Advice>) {
+        self.microphone = warning;
     }
 
     /// Keep something the engine said while running.
@@ -326,6 +339,13 @@ impl ShellState {
                 self.trouble = format!("{why}: {text}");
             }
             Event::Advises(advice) => self.advice.advised(advice),
+            Event::Microphone { device, delivering } => match delivering {
+                Delivering::Silence => self.advice.microphone(Some(Advice::serious(
+                    voice2tts_core::silence::Watch::describe(&device),
+                    voice2tts_core::advice::Where::Audio,
+                ))),
+                Delivering::Sound => self.advice.microphone(None),
+            },
             Event::Recovering { stage, why } => {
                 self.trouble = format!("{stage} is restarting: {why}");
             }
@@ -357,6 +377,10 @@ impl ShellState {
     /// board instead of whatever the last one was doing when it ended.
     pub(super) fn rested(&mut self) {
         self.doing.clear();
+        // The next session watches its own microphone afresh; a warning
+        // about the last one's would stand in front of a device that has
+        // since been changed in the settings.
+        self.advice.microphone(None);
     }
 
     /// Whether the window should be brought to the front, once.
@@ -506,6 +530,45 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(state.doing_now(), Doing::Listening);
+    }
+
+    /// The sticky-warning bug: a dead microphone was reported as advice
+    /// that nothing could take back, so fixing the device left the sentence
+    /// on screen. It is a level now — it goes when sound returns, and when
+    /// the session that watched that device ends.
+    #[test]
+    fn the_dead_microphone_warning_goes_when_sound_returns() {
+        let mut state = fresh();
+        let silent = Event::Microphone {
+            device: "VBMatrix Out 0".to_owned(),
+            delivering: Delivering::Silence,
+        };
+        state.saw(silent.clone(), Instant::now());
+        let shown: Vec<String> = state.advice.all().map(ToString::to_string).collect();
+        assert!(
+            shown.iter().any(|one| one.contains("VBMatrix Out 0")),
+            "{shown:?}"
+        );
+
+        state.saw(
+            Event::Microphone {
+                device: "VBMatrix Out 0".to_owned(),
+                delivering: Delivering::Sound,
+            },
+            Instant::now(),
+        );
+        assert!(
+            state.advice.all().next().is_none(),
+            "the warning outlived the fault"
+        );
+
+        // And a session ending takes it with it: the next one watches afresh.
+        state.saw(silent, Instant::now());
+        state.rested();
+        assert!(
+            state.advice.all().next().is_none(),
+            "it survived the session"
+        );
     }
 
     /// The wipe that motivated the board: rebuilding the plan replaces the

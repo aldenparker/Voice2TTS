@@ -5,11 +5,10 @@ use std::time::{Duration, Instant};
 use voice2tts_audio::capture::Capture;
 use voice2tts_audio::devices::{Devices, Direction};
 use voice2tts_audio::resample;
-use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::{Probability, Segmenter, WINDOW};
 use voice2tts_core::language::Heard;
 use voice2tts_core::pcm::{Pcm, SampleRate};
-use voice2tts_core::silence::{Hearing, Watch};
+use voice2tts_core::silence::Watch;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::vad::Silero;
 
@@ -161,7 +160,7 @@ fn streaming_loop(
             std::thread::sleep(LISTEN_TICK);
             continue;
         }
-        warn_if_dead(&mut watch, &arrived, heard.device(), tell);
+        super::listen::report_the_line(&mut watch, &arrived, heard.device(), tell);
         pending.extend_from_slice(
             &converting
                 .feed(arrived.samples())
@@ -232,19 +231,6 @@ fn streaming_loop(
 
     release(&mut progressive, language, out);
     Ok(())
-}
-
-/// Say so when the microphone is delivering exact zeros.
-///
-/// The same watch `listen` keeps, split out only because the loop above is
-/// at the length where clippy is right that it hides things.
-fn warn_if_dead(watch: &mut Watch, arrived: &Pcm, device: &str, tell: &Reporter) {
-    if watch.heard(arrived.samples(), arrived.duration()) == Hearing::NothingAtAll {
-        tell.say(Event::Advises(Advice::serious(
-            Watch::describe(device),
-            Where::Audio,
-        )));
-    }
 }
 
 /// Report the stage back at rest, listening for the next stretch.

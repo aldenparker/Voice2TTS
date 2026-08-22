@@ -23,6 +23,7 @@ use std::fmt;
 
 use voice2tts_core::advice::Advice;
 use voice2tts_core::language::{Heard, Spoken};
+use voice2tts_core::silence::Watch;
 
 /// Which review an answer is about.
 ///
@@ -122,6 +123,17 @@ impl fmt::Display for Source {
     }
 }
 
+/// What a microphone is delivering, as far as the dead-device watch can
+/// tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Delivering {
+    /// Exact zeros, for long enough to mean a muted or taken device — not a
+    /// quiet room. See [`voice2tts_core::silence`].
+    Silence,
+    /// Sound again, after silence was reported.
+    Sound,
+}
+
 /// Something worth telling the interface about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -198,6 +210,18 @@ pub enum Event {
     },
     /// Something is wrong with the settings, not with the app.
     Advises(Advice),
+    /// Whether the microphone is delivering anything at all.
+    ///
+    /// A *level*, reported when it changes, rather than an [`Event::Advises`]
+    /// that could never be taken back: the interface keeps one sentence for
+    /// it and clears the sentence when sound returns — or when the session
+    /// stops, because a new session watches afresh.
+    Microphone {
+        /// Which device.
+        device: String,
+        /// What it is delivering.
+        delivering: Delivering,
+    },
     /// A stage failed and is being restarted.
     ///
     /// Reported *and* recovered from. Principle 8: recovery is not the same as
@@ -245,6 +269,13 @@ impl fmt::Display for Event {
                 ref why,
             } => write!(f, "not said ({why}): {text}"),
             Self::Advises(ref advice) => write!(f, "problem: {advice}"),
+            Self::Microphone {
+                ref device,
+                delivering,
+            } => match delivering {
+                Delivering::Silence => write!(f, "problem: {}", Watch::describe(device)),
+                Delivering::Sound => write!(f, "{device} is delivering sound again"),
+            },
             Self::Recovering { stage, ref why } => {
                 write!(f, "{stage} failed and is restarting: {why}")
             }
