@@ -34,6 +34,13 @@
     reason = "a binary crate exports nothing, so this lint and `unreachable_pub` \
               contradict each other for every item shared between its modules"
 )]
+// A release build on Windows is a windowed program: no console of its own, so
+// double-clicking it -- or the autostart entry -- opens the window and nothing
+// else. Without this every launch from Explorer came with a black console
+// window behind it. The subcommands still print when run from a terminal,
+// because `console::attach_parent` borrows the terminal's console; see there.
+// Debug builds keep the console, which is where panics and `--verbose` go.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(
     test,
     allow(
@@ -47,6 +54,7 @@
 )]
 
 pub(crate) mod commands;
+pub(crate) mod console;
 pub(crate) mod logging;
 pub(crate) mod report;
 
@@ -162,16 +170,6 @@ fn interface() -> clap::Command {
              a directory beside the binary.",
         );
 
-    let hidden = Arg::new("hidden")
-        .long("hidden")
-        .global(true)
-        .action(ArgAction::SetTrue)
-        .help("Start listening in the notification area, with no window")
-        .long_help(
-            "What the autostart entry passes. The tray icon is there either \
-             way, so there is always a way back to the window.",
-        );
-
     let verbose = Arg::new("verbose")
         .long("verbose")
         .short('v')
@@ -188,7 +186,7 @@ fn interface() -> clap::Command {
         .arg_required_else_help(false)
         .subcommand_required(false)
         .arg(where_to_live)
-        .arg(hidden)
+        .arg(hidden())
         .arg(verbose)
         .subcommand(transcribing())
         .subcommand(saying())
@@ -251,7 +249,22 @@ fn interface() -> clap::Command {
         )
         .subcommand(
             clap::Command::new("window")
-                .about("Open the settings window (the default when nothing is asked for)"),
+                .about("Open the settings window (the default when nothing is asked for)")
+                .arg(hidden()),
+        )
+}
+
+/// `--hidden`, on the bare command and on `window` -- the two spellings of
+/// "open the app" -- and nowhere else. It was `global` once, which let
+/// `voice2tts run --hidden` parse and then ignore it.
+fn hidden() -> Arg {
+    Arg::new("hidden")
+        .long("hidden")
+        .action(ArgAction::SetTrue)
+        .help("Start listening in the notification area, with no window")
+        .long_help(
+            "What the autostart entry passes. The tray icon is there either \
+             way, so there is always a way back to the window.",
         )
 }
 
@@ -417,6 +430,7 @@ const fn hiding(asked: bool) -> voice2tts_ui::Hidden {
 }
 
 fn main() -> ExitCode {
+    console::attach_parent();
     let matches = interface().get_matches();
 
     let root = matches.get_one::<PathBuf>("data").cloned();

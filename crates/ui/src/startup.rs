@@ -22,7 +22,16 @@
 
 // The crate-level lints are relaxed for the generated Slint module alone --
 // see this crate's Cargo.toml. Hand-written code holds the workspace line.
-#![warn(clippy::pedantic, clippy::nursery)]
+#![warn(clippy::pedantic, clippy::nursery, clippy::wildcard_enum_match_arm)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable
+    )
+)]
 
 use voice2tts_core::advice::{Advice, Where};
 
@@ -173,8 +182,11 @@ mod tests {
 
     /// Asking the system is the whole point: a remembered answer would go
     /// stale the moment somebody edited the registry or the autostart folder.
-    /// This only checks that asking does not panic on this machine.
+    /// This only checks that asking does not panic -- on whatever machine it
+    /// is run on, which is why it is run by hand: a unit test must not read
+    /// this machine's registry.
     #[test]
+    #[ignore = "reads the machine's autostart registry; run by hand"]
     fn asking_the_desktop_is_safe_to_do() {
         let _answer = starts_with_desktop();
     }

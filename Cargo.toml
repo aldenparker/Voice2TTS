@@ -158,7 +158,7 @@ md-5 = "0.10"
 percent-encoding = "2"
 # 0.61 because it is already in the tree (tokio, mio, socket2); a newer one
 # would be a second copy of the bindings for one function.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # The Linux ONNX Runtime is a .tgz where the Windows one is a .zip. Two small
