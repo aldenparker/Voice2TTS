@@ -41,8 +41,11 @@ use crate::voices::Phonemiser;
 /// Serialises access to espeak-ng's single global voice.
 ///
 /// Guards nothing of ours; the data it protects lives in a C library. See the
-/// module documentation for what happens without it.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+/// module documentation for what happens without it. `pub(crate)` because
+/// the data-path question in [`crate::espeak`] touches the same globals, and
+/// the one place that bit was the test runner: a probe of espeak's path
+/// buffer landing mid-phonemisation on another thread.
+pub(crate) static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The Japanese dictionary, loaded once.
 ///

@@ -397,7 +397,7 @@ impl Segmenter {
 /// At least one because every one of these is a "wait for N of something"
 /// counter, and zero would mean the condition is already met — a `min_speech`
 /// of zero would make every click an utterance.
-fn windows_in(how_long: Duration) -> usize {
+pub(crate) fn windows_in(how_long: Duration) -> usize {
     let millis = usize::try_from(how_long.as_millis()).unwrap_or(usize::MAX);
     (millis / usize::try_from(WINDOW_TIME.as_millis()).unwrap_or(32)).max(1)
 }
