@@ -337,10 +337,15 @@ impl Segmenter {
 
     /// End any utterance in progress, because listening is stopping.
     ///
-    /// Used when the mode changes and when the app starts speaking — those
-    /// windows would be its own voice coming back. What was captured *before*
-    /// that is real speech somebody meant to say, and 0.7 threw it away by
-    /// calling `reset()` here.
+    /// For a listener that pauses for a reason which is not the end of a
+    /// sentence — a mode change, say. What was captured *before* the pause is
+    /// real speech somebody meant to say, and 0.7 threw it away by calling
+    /// `reset()` here; this hands it back.
+    ///
+    /// The app starting to speak used to be such a reason, and is not any
+    /// more: the echo canceller takes the voice back out of what the
+    /// microphone hears, so those windows are the room rather than the app,
+    /// and both modes now listen straight through their own speech.
     pub fn suspend(&mut self) -> Option<Utterance> {
         let pending = self.finish(EndedBecause::Stopped);
         self.before.clear();

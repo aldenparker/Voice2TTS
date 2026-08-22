@@ -150,6 +150,14 @@ pub enum Commentary {
     StreamingPace,
     /// How many phrases are waiting for the voice, when that is worth saying.
     StreamingBacklog,
+    /// How many utterances are waiting for the recogniser, when that is worth
+    /// saying.
+    ///
+    /// Separate from [`Commentary::StreamingBacklog`], which is text waiting
+    /// for the voice: this is audio waiting to be read, in sentence mode, and
+    /// a person seeing it should reach for a smaller model rather than for
+    /// the volume.
+    RecognitionBacklog,
     /// How much audio the microphone has dropped, when it has dropped any.
     AudioDropped,
 }
@@ -159,6 +167,7 @@ impl fmt::Display for Commentary {
         f.write_str(match *self {
             Self::StreamingPace => "the streaming pace",
             Self::StreamingBacklog => "the voice's backlog",
+            Self::RecognitionBacklog => "the recogniser's backlog",
             Self::AudioDropped => "dropped audio",
         })
     }
