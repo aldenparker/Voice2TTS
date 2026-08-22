@@ -41,6 +41,7 @@
 
 use std::num::NonZeroUsize;
 
+use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::units::Threads;
 
 /// The most threads [`Threads::Automatic`] will ever ask for.
@@ -60,9 +61,10 @@ pub fn resolve(threads: Threads) -> NonZeroUsize {
     match threads {
         Threads::Automatic => {
             // A machine that cannot say how parallel it is gets one thread
-            // rather than a guess. Reported, because "we could not tell" is a
-            // different situation from "this machine has one core" and the two
-            // want different advice.
+            // rather than a guess. Reported by [`unknown_parallelism`], which
+            // the session assembler shows -- "we could not tell" is a
+            // different situation from "this machine has one core", and this
+            // function has nowhere to say so itself.
             let available = std::thread::available_parallelism().unwrap_or_else(|why| {
                 tracing::warn!(%why, "this machine will not say how many threads it has");
                 NonZeroUsize::MIN
@@ -74,6 +76,29 @@ pub fn resolve(threads: Threads) -> NonZeroUsize {
             let asked = usize::from(count.into_inner());
             NonZeroUsize::new(asked).unwrap_or(NonZeroUsize::MIN)
         }
+    }
+}
+
+/// Advice when the machine will not say how parallel it is.
+///
+/// `None` on machines where the question answers, and always `None` when the
+/// count was set by hand. This is the "reported" half of [`resolve`]'s
+/// `Automatic` arm: `resolve` runs deep inside model loading with nowhere to
+/// report to, so whoever assembles a session asks this and shows the answer.
+#[must_use]
+pub fn unknown_parallelism(threads: Threads) -> Option<Advice> {
+    match threads {
+        Threads::Exactly(_) => None,
+        Threads::Automatic => std::thread::available_parallelism()
+            .err()
+            .map(|why| {
+                Advice::note(
+                    format!(
+                        "This machine will not say how many processor threads it                          has ({why}), so recognition runs on one. Set the thread                          count by hand on the Advanced page if you know better."
+                    ),
+                    Where::Advanced,
+                )
+            }),
     }
 }
 
@@ -107,5 +132,18 @@ mod tests {
     fn asking_for_one_gives_one() {
         let asked = ThreadCount::try_new(1).expect("one is in range");
         assert_eq!(resolve(Threads::Exactly(asked)).get(), 1);
+    }
+
+    /// A hand-set count never earns advice, and a machine that answers the
+    /// parallelism question does not either. (The error path cannot be forced
+    /// from a test; what CAN be pinned is that the advice never fires when
+    /// nothing is wrong.)
+    #[test]
+    fn advice_only_when_the_machine_will_not_say() {
+        let asked = voice2tts_core::units::ThreadCount::try_new(4).expect("legal");
+        assert!(unknown_parallelism(Threads::Exactly(asked)).is_none());
+        if std::thread::available_parallelism().is_ok() {
+            assert!(unknown_parallelism(Threads::Automatic).is_none());
+        }
     }
 }

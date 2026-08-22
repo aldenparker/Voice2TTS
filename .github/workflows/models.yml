@@ -6,7 +6,8 @@ name: Translation models
 # build), they take far longer to produce, and a failure converting Japanese
 # should not be able to hold up an application release.
 #
-# The tag the app reads is pinned in voice2tts/translate.py (MODELS_TAG), so
+# The tag the app reads is pinned in crates/models/src/translate.rs (MANIFEST
+# and ASSET), so
 # publishing a newer set does not change what an already-shipped build
 # downloads. Bump both together when the format changes.
 #

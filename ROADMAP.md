@@ -74,8 +74,11 @@ What this buys, concretely:
   ownership, which is checked.
 - A stage is testable alone: give it an input channel and read the output.
 
-A supervisor owns only the channel ends and the thread handles. It restarts a
-stage that dies and reports one that stops.
+There is no supervisor, deliberately: one would have to own the channel ends,
+which means the ends outlive the stage and "is this stage running" gets two
+answers. Each stage carries its own restart loop (`keep_going`: build, run,
+report, wait, build again), and a stage that gives up drops its outbox — which
+is how everything after it learns to finish.
 
 **Backpressure is designed per link, not assumed.** 0.7 had one bounded queue
 and one unbounded one, and the reasoning lived in a comment. Each link here
@@ -94,7 +97,8 @@ Those are two different things:
 - **Lifecycle is linear**, so it is typestate. `Session` builds; `Running` has
   `speak()` and `stop()`. Submitting to a stopped session does not compile.
 - **Working state genuinely varies** — idle, listening, thinking, speaking — so
-  it stays a runtime enum, owned by the supervisor and published to observers.
+  it stays a runtime enum, reported per stage on the news channel and folded
+  by whoever is watching.
 
 ### `Fault` and `Advice` are different types
 
