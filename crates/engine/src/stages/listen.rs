@@ -3,16 +3,15 @@
 use voice2tts_audio::capture::Capture;
 use voice2tts_audio::devices::{Chosen, Devices, Direction};
 use voice2tts_audio::resample;
-use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::{Endpointing, Probability, Segmenter, WINDOW};
 use voice2tts_core::modes::TriggerMode;
-use voice2tts_core::pcm::SampleRate;
+use voice2tts_core::pcm::{Pcm, SampleRate};
 use voice2tts_core::silence::{Hearing, Watch};
 use voice2tts_models::runtime::Onnx;
 use voice2tts_models::vad::Silero;
 
 use super::{LISTEN_TICK, Reporter, Shared, keep_going};
-use crate::events::{Doing, Event};
+use crate::events::{Delivering, Doing, Event};
 use crate::link::{Handed, Sender};
 
 /// Everything the listening stage needs to rebuild itself.
@@ -144,14 +143,7 @@ pub fn listen(
                     std::thread::sleep(LISTEN_TICK);
                     continue;
                 }
-                if watch.heard(arrived.samples(), arrived.duration())
-                    == Hearing::NothingAtAll
-                {
-                    tell.say(Event::Advises(Advice::serious(
-                        Watch::describe(heard.device()),
-                        Where::Audio,
-                    )));
-                }
+                report_the_line(&mut watch, &arrived, heard.device(), tell);
                 pending.extend_from_slice(&converting.feed(arrived.samples())?);
 
                 // Push-to-talk is the same segmenter with the answer supplied.
@@ -194,6 +186,29 @@ pub fn listen(
             Ok(())
         },
     );
+}
+
+/// Say when the microphone goes dead, and say when it comes back.
+///
+/// Both halves, because the first without the second is a warning that
+/// outlives the fault: somebody who fixes the mute switch should watch the
+/// sentence go away. Shared with the streaming stage, which keeps the same
+/// watch.
+pub(super) fn report_the_line(
+    watch: &mut Watch,
+    arrived: &Pcm,
+    device: &str,
+    tell: &Reporter,
+) {
+    let delivering = match watch.heard(arrived.samples(), arrived.duration()) {
+        Hearing::NothingAtAll => Delivering::Silence,
+        Hearing::SomethingAgain => Delivering::Sound,
+        Hearing::Something | Hearing::StillNothing => return,
+    };
+    tell.say(Event::Microphone {
+        device: device.to_owned(),
+        delivering,
+    });
 }
 
 /// Whether this window is speech, according to whatever gets to say so.
