@@ -27,6 +27,7 @@ use voice2tts_core::pcm::{Pcm, SampleRate};
 use voice2tts_core::units::Gain;
 
 use crate::devices::Present;
+use crate::echo::Tap;
 use crate::resample::{self, ResampleFault};
 
 /// How much audio the ring holds.
@@ -147,21 +148,44 @@ impl Sink {
     ///
     /// [`PlaybackFault`] naming the device.
     pub fn open(device: &Present, gain: Gain) -> Result<Self, PlaybackFault> {
-        let name = device.name().to_owned();
-        let format = device.handle().default_output_config().map_err(|why| {
-            PlaybackFault::NoFormat {
-                device: name.clone(),
-                why: why.to_string(),
-            }
-        })?;
+        Self::open_with(device, gain, None)
+    }
 
-        let rate = SampleRate::try_new(format.sample_rate()).map_err(|_ignored| {
-            PlaybackFault::ImpossibleRate {
-                device: name.clone(),
-                rate: format.sample_rate(),
-            }
-        })?;
-        let channels = usize::from(format.channels()).max(1);
+    /// Open a device for playback, and tap what it plays.
+    ///
+    /// The tap is fed from the real-time callback, one sample per frame the
+    /// device asks for, including the zeros of a frame nothing filled -- so
+    /// what comes out of it is a continuous record of what the speakers
+    /// played, in real time. That is the reference an echo canceller needs
+    /// and the only place it can honestly be taken: this ring holds four
+    /// seconds, so tapping where audio is handed *in* would be four seconds
+    /// early. See [`crate::echo`].
+    ///
+    /// # Errors
+    ///
+    /// [`PlaybackFault`] naming the device, exactly as [`Sink::open`].
+    pub fn open_tapped(
+        device: &Present,
+        gain: Gain,
+        tap: Tap,
+    ) -> Result<Self, PlaybackFault> {
+        Self::open_with(device, gain, Some(tap))
+    }
+
+    /// The one body behind [`Sink::open`] and [`Sink::open_tapped`].
+    fn open_with(
+        device: &Present,
+        gain: Gain,
+        tap: Option<Tap>,
+    ) -> Result<Self, PlaybackFault> {
+        let name = device.name().to_owned();
+        let (rate, speakers) = wanted_format(device, &name)?;
+        let channels = usize::from(speakers).max(1);
+        // Before the stream is built, so every sample the callback pushes is
+        // already described by a rate.
+        if let Some(tap) = tap.as_ref() {
+            tap.opened_at(rate);
+        }
 
         let capacity = usize::try_from(rate.into_inner().saturating_mul(RING_SECONDS))
             .unwrap_or(192_000);
@@ -185,10 +209,11 @@ impl Sink {
         let broke = Arc::clone(&failed);
         let why_it_broke = Arc::clone(&fault);
         let told = name.clone();
+        let tapping = tap;
 
         let config = cpal::StreamConfig {
-            channels: format.channels(),
-            sample_rate: format.sample_rate(),
+            channels: speakers,
+            sample_rate: rate.into_inner(),
             buffer_size: cpal::BufferSize::Default,
         };
 
@@ -200,16 +225,35 @@ impl Sink {
                     // THE REAL-TIME PATH. No allocation, no locks, no logging.
                     // The buffer arrives pre-filled with silence, so a frame we
                     // cannot fill is a gap rather than the previous one again.
+                    //
+                    // One lock try for the whole callback, not one per sample.
+                    // A miss is a sink being rebuilt underneath us; the
+                    // samples are counted as lost so the canceller's drift
+                    // has a number beside it.
+                    let mut writing = tapping.as_ref().and_then(Tap::begin);
+                    if let Some(held) = tapping.as_ref().filter(|_taken| writing.is_none())
+                    {
+                        let frames = wanted.len() / channels;
+                        held.missed_by(u64::try_from(frames).unwrap_or(u64::MAX));
+                    }
                     // Asked to stop mid-sentence. Everything already handed to
                     // the device is thrown away here, on the real-time thread,
                     // because that is the only side of the ring that can.
                     if quiet.load(Ordering::Relaxed) {
                         while from_us.pop().is_ok() {}
                         quiet.store(false, Ordering::Relaxed);
+                        // The device still plays this buffer -- as the silence
+                        // it arrived as. The reference has to say so, or it
+                        // drifts from the microphone by the length of the hush.
+                        if let Some(writing) = writing.as_mut() {
+                            for _frame in wanted.chunks(channels) {
+                                writing.played(0.0_f32);
+                            }
+                        }
                         return;
                     }
                     for frame in wanted.chunks_mut(channels) {
-                        match from_us.pop() {
+                        let leaving = match from_us.pop() {
                             Ok(sample) => {
                                 // Mono out to however many channels the device
                                 // has: the same sample everywhere, which is
@@ -218,25 +262,19 @@ impl Sink {
                                     *slot = sample;
                                 }
                                 counting.fetch_add(1, Ordering::Relaxed);
+                                sample
                             }
                             Err(_empty) => {
                                 hungry.fetch_add(1, Ordering::Relaxed);
+                                0.0_f32
                             }
+                        };
+                        if let Some(writing) = writing.as_mut() {
+                            writing.played(leaving);
                         }
                     }
                 },
-                move |why: cpal::Error| {
-                    // A glitch is not a dead device. See
-                    // `crate::capture::is_fatal` for why the two must not be
-                    // treated alike.
-                    if !crate::capture::is_fatal(why.kind()) {
-                        return;
-                    }
-                    if let Ok(mut held) = why_it_broke.lock() {
-                        *held = Some(format!("{told}: {why}"));
-                    }
-                    broke.store(true, Ordering::Relaxed);
-                },
+                note_faults(told, broke, why_it_broke),
                 None,
             )
             .map_err(|why| PlaybackFault::WillNotOpen {
@@ -454,6 +492,55 @@ impl Sink {
     #[must_use]
     pub fn starved(&self) -> u64 {
         self.starved.load(Ordering::Relaxed)
+    }
+}
+
+/// What the device says it wants: its rate, and how many channels.
+///
+/// Split out of [`Sink::open_with`] because "ask the device what it can do"
+/// is its own step with its own two failures, and because the body it came
+/// from had grown past the point where it read as one thing.
+fn wanted_format(
+    device: &Present,
+    name: &str,
+) -> Result<(SampleRate, cpal::ChannelCount), PlaybackFault> {
+    let format =
+        device
+            .handle()
+            .default_output_config()
+            .map_err(|why| PlaybackFault::NoFormat {
+                device: name.to_owned(),
+                why: why.to_string(),
+            })?;
+    let rate = SampleRate::try_new(format.sample_rate()).map_err(|_ignored| {
+        PlaybackFault::ImpossibleRate {
+            device: name.to_owned(),
+            rate: format.sample_rate(),
+        }
+    })?;
+    Ok((rate, format.channels()))
+}
+
+/// The stream's error callback: record a fatal fault, ignore a glitch.
+///
+/// A function returning the closure rather than the closure inline, so that
+/// what it captures is written down once and [`Sink::open_with`] stays
+/// readable as a sequence of steps.
+fn note_faults(
+    device: String,
+    failed: Arc<AtomicBool>,
+    fault: Arc<std::sync::Mutex<Option<String>>>,
+) -> impl FnMut(cpal::Error) + Send + 'static {
+    move |why: cpal::Error| {
+        // A glitch is not a dead device. See `crate::capture::is_fatal` for
+        // why the two must not be treated alike.
+        if !crate::capture::is_fatal(why.kind()) {
+            return;
+        }
+        if let Ok(mut held) = fault.lock() {
+            *held = Some(format!("{device}: {why}"));
+        }
+        failed.store(true, Ordering::Relaxed);
     }
 }
 

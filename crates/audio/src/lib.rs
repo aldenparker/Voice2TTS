@@ -39,6 +39,7 @@
 
 pub mod capture;
 pub mod devices;
+pub mod echo;
 pub mod loopback;
 pub mod playback;
 pub mod resample;

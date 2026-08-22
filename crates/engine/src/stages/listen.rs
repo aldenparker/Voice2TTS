@@ -29,6 +29,10 @@ pub struct Listening {
     pub(super) runtime: Onnx,
     /// What starts an utterance: a held key, the detector, or either.
     pub(super) trigger: TriggerMode,
+    /// What the voice is playing, for taking back out of what the microphone
+    /// hears. `None` when nothing is playing into the same room -- the
+    /// canceller is then not built at all rather than fed silence.
+    pub(super) echo: Option<voice2tts_audio::echo::Reference>,
 }
 
 impl Listening {
@@ -48,7 +52,19 @@ impl Listening {
             detector,
             runtime,
             trigger,
+            echo: None,
         }
+    }
+
+    /// Subtract what the voice plays from what this microphone hears.
+    ///
+    /// Consuming, for the same reason as
+    /// [`super::Speaking::tapped`]: the wiring happens once, where both ends
+    /// are in scope.
+    #[must_use]
+    pub fn cancelling_echo(mut self, reference: voice2tts_audio::echo::Reference) -> Self {
+        self.echo = Some(reference);
+        self
     }
 }
 
