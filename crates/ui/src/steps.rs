@@ -5,10 +5,14 @@
 //! [`voice2tts_engine::firstrun`]; the wording is presentation, and lives
 //! here.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 use voice2tts_engine::firstrun::Step;
 
 /// A sentence for the window.
-pub(crate) fn describe(step: &Step) -> String {
+pub fn describe(step: &Step) -> String {
     match *step {
         Step::Fetching(ref what) => format!("Fetching {what}…"),
         Step::Ready { .. } => "Everything is here. Press Start.".to_owned(),

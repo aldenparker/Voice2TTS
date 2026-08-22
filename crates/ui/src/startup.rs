@@ -20,6 +20,10 @@
 //! matters is what the desktop will actually do, and somebody who removed the
 //! entry by hand should see it unticked.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 use voice2tts_core::advice::{Advice, Where};
 
 /// The name the running copy is known by.
@@ -31,7 +35,7 @@ const ONE_OF_US: &str = "voice2tts-8f3a1c";
 /// The lock that says this is the only copy running.
 ///
 /// Held for the life of the process; dropping it releases the name.
-pub(crate) struct OnlyOne {
+pub struct OnlyOne {
     _lock: single_instance::SingleInstance,
 }
 
@@ -43,19 +47,35 @@ impl std::fmt::Debug for OnlyOne {
     }
 }
 
-impl OnlyOne {
-    /// Take the lock, or say why there is nothing to take.
+/// What claiming the lock found.
+///
+/// Three answers, because two were a lie: the lock *API failing* used to be
+/// reported as "already running", which stopped the app entirely on exactly
+/// the machines where the locking machinery is broken.
+#[derive(Debug)]
+pub enum Claimed {
+    /// This is the only copy, and here is the lock to keep it that way.
+    Ours(OnlyOne),
+    /// Another copy holds the name.
+    SomebodyElses,
+    /// The lock machinery itself failed, and this is what it said.
     ///
-    /// `None` means another copy already has it. The caller's job is to say so
-    /// and stop — not to try to talk to the other copy, which would need a
-    /// channel the app does not otherwise have and would fail on exactly the
-    /// machines where it matters.
-    pub(crate) fn claim() -> Option<Self> {
-        let lock = single_instance::SingleInstance::new(ONE_OF_US).ok()?;
-        if lock.is_single() {
-            Some(Self { _lock: lock })
-        } else {
-            None
+    /// The caller carries on *without* the guarantee — one copy that might
+    /// be joined by a second beats no copy at all — and says so in the log.
+    Unknowable(String),
+}
+
+impl OnlyOne {
+    /// Take the lock, or say what stood in the way.
+    ///
+    /// A second copy's job is to say so and stop — not to try to talk to the
+    /// first, which would need a channel the app does not otherwise have and
+    /// would fail on exactly the machines where it matters.
+    pub(crate) fn claim() -> Claimed {
+        match single_instance::SingleInstance::new(ONE_OF_US) {
+            Ok(lock) if lock.is_single() => Claimed::Ours(Self { _lock: lock }),
+            Ok(_taken) => Claimed::SomebodyElses,
+            Err(why) => Claimed::Unknowable(why.to_string()),
         }
     }
 }
@@ -74,8 +94,16 @@ pub fn already_running() -> String {
 /// Asked of the system rather than remembered, so a user who removed the entry
 /// by hand sees it unticked rather than seeing a setting that lies.
 #[must_use]
-pub(crate) fn starts_with_desktop() -> bool {
-    launcher().is_some_and(|launcher| launcher.is_enabled().unwrap_or(false))
+pub fn starts_with_desktop() -> bool {
+    launcher().is_some_and(|launcher| {
+        launcher.is_enabled().unwrap_or_else(|why| {
+            // The checkbox has to show something; false is the answer that
+            // cannot start anything by surprise. But an unanswerable desktop
+            // is worth a line in the log, not silence.
+            tracing::warn!(%why, "the desktop would not say whether autostart is set");
+            false
+        })
+    })
 }
 
 /// Ask the desktop to start this app at login, or to stop.
@@ -83,7 +111,7 @@ pub(crate) fn starts_with_desktop() -> bool {
 /// Returns advice when it could not be done: this writes to the registry or to
 /// `~/.config/autostart`, and either can be locked down by policy on a machine
 /// somebody does not own.
-pub(crate) fn start_with_desktop(wanted: bool) -> Option<Advice> {
+pub fn start_with_desktop(wanted: bool) -> Option<Advice> {
     let Some(launcher) = launcher() else {
         return Some(Advice::note(
             "Starting with the desktop is not supported on this system.",
@@ -108,7 +136,13 @@ pub(crate) fn start_with_desktop(wanted: bool) -> Option<Advice> {
 /// Built from the running executable's own path, so a portable copy registers
 /// itself rather than whatever an installer once put in the registry.
 fn launcher() -> Option<auto_launch::AutoLaunch> {
-    let binary = std::env::current_exe().ok()?;
+    let binary = match std::env::current_exe() {
+        Ok(binary) => binary,
+        Err(why) => {
+            tracing::warn!(%why, "this executable will not say where it is");
+            return None;
+        }
+    };
     auto_launch::AutoLaunchBuilder::new()
         .set_app_name("Voice2TTS")
         .set_app_path(&binary.to_string_lossy())
@@ -117,6 +151,10 @@ fn launcher() -> Option<auto_launch::AutoLaunch> {
         // their machine to do.
         .set_args(&["--hidden"])
         .build()
+        .map_err(|why| {
+            tracing::warn!(%why, "no autostart entry could be built");
+            why
+        })
         .ok()
 }
 

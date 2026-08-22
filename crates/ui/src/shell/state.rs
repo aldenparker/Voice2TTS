@@ -53,6 +53,8 @@ pub(super) struct AdviceBoard {
     session: Vec<Advice>,
     /// From scanning the voices directory. Replaced with each plan.
     scan: Vec<Advice>,
+    /// From listing the audio devices. Replaced with each look.
+    devices: Vec<Advice>,
     /// From applying the autostart choice. Replaced on each Save.
     startup: Vec<Advice>,
     /// What the engine said while running, newest kept, bounded.
@@ -68,6 +70,7 @@ impl AdviceBoard {
             .chain(&self.bind)
             .chain(&self.session)
             .chain(&self.scan)
+            .chain(&self.devices)
             .chain(&self.startup)
             .chain(&self.engine)
     }
@@ -95,6 +98,11 @@ impl AdviceBoard {
     /// Replace what the voice scan said.
     pub(super) fn scanned(&mut self, advice: Vec<Advice>) {
         self.scan = advice;
+    }
+
+    /// Replace what listing the audio devices said.
+    pub(super) fn devices_listed(&mut self, advice: Vec<Advice>) {
+        self.devices = advice;
     }
 
     /// Replace what applying the autostart choice said.
@@ -232,7 +240,7 @@ impl ShellState {
                     0,
                     Spoken {
                         heard: heard.into(),
-                        said: text.clone().into(),
+                        said: text.into(),
                         source: source.to_string().into(),
                         language: language.language().name().into(),
                     },

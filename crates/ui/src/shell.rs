@@ -24,6 +24,10 @@
 //! because the third hand-rolled copy of that pattern was the one that
 //! forgot to handle its thread dying.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -154,7 +158,7 @@ impl Shell {
         // not a failure, and the window is where somebody finds that out.
         let (booted, boot_advice) = assemble::boot(&places);
         let runtime = booted.as_ref().ok().copied();
-        let found = look(&places, runtime, &saved);
+        let (found, device_advice) = look(&places, runtime, &saved);
         let mut scan_advice = Vec::new();
         let plan = runtime.map(|held| {
             let (planned, scanned) = assemble::plan_for(&places, &settings, held, None);
@@ -173,6 +177,7 @@ impl Shell {
             ShellState::new(saved, settings, parse_advice, found, plan, missing);
         state.advice.booted(boot_advice);
         state.advice.scanned(scan_advice);
+        state.advice.devices_listed(device_advice);
         Ok(Self {
             state,
             places,
@@ -311,11 +316,11 @@ impl Shell {
         let started = self.setting_up.start(move |told| {
             firstrun::fetch_everything(&places, speaks, &model, &|step| {
                 // Nobody left to tell is not a failure: the window closed.
-                let _said = told.send(step.clone());
+                let _said = told.send(step);
             });
         });
         match started {
-            Ok(()) => self.state.progress = "Starting…".to_owned(),
+            Ok(()) => self.state.progress = String::from("Starting…"),
             Err(why) => self.state.progress = format!("Setting up could not start: {why}"),
         }
     }
@@ -346,7 +351,7 @@ impl Shell {
                 // said "Fetching…" with the button disabled, forever.
                 Polled::Died => {
                     self.state.progress =
-                        "Setting up stopped without an answer.".to_owned();
+                        String::from("Setting up stopped without an answer.");
                     moved = true;
                     break;
                 }
@@ -358,7 +363,10 @@ impl Shell {
             // and the plan can be worked out. One reload rather than a special
             // case in each of them.
             self.runtime = Onnx::load(Some(self.places.root())).ok();
-            self.state.found = look(&self.places, self.runtime, &self.state.editing);
+            let (found, device_advice) =
+                look(&self.places, self.runtime, &self.state.editing);
+            self.state.found = found;
+            self.state.advice.devices_listed(device_advice);
             self.state.cables = cables_among(&self.state.found);
             self.chose_the_voice_it_fetched(fetched_voice);
             self.replan();
@@ -374,7 +382,7 @@ impl Shell {
         }
         let (Some(runtime), Some(plan)) = (self.runtime, self.state.plan.as_ref()) else {
             self.state.trouble =
-                "There is nothing installed to run yet — see below.".to_owned();
+                String::from("There is nothing installed to run yet — see below.");
             return;
         };
         match assemble::session_for(&self.places, &self.state.settings, plan, runtime) {
@@ -488,7 +496,7 @@ impl Shell {
             return;
         }
         let Some(running) = self.running.as_ref() else {
-            self.state.trouble = "Nothing is running — press Start first.".to_owned();
+            self.state.trouble = String::from("Nothing is running — press Start first.");
             return;
         };
         let language: Heard = self.state.settings.heard();
@@ -526,7 +534,7 @@ impl Shell {
             return;
         };
         if running.decide(make(ticket)) == voice2tts_engine::link::Handed::NobodyLeft {
-            self.state.trouble = "That review had already closed.".to_owned();
+            self.state.trouble = String::from("That review had already closed.");
         }
     }
 
@@ -589,7 +597,8 @@ impl Shell {
         match std::fs::write(&at, report) {
             Ok(()) => self.state.trouble = format!("Wrote {}", at.display()),
             Err(why) => {
-                self.state.trouble = format!("{} could not be written: {why}", at.display())
+                self.state.trouble =
+                    format!("{} could not be written: {why}", at.display());
             }
         }
     }
@@ -648,7 +657,7 @@ impl Shell {
         match started {
             Ok(()) => self.state.release = String::new(),
             Err(why) => {
-                self.state.release = format!("The check could not be started: {why}")
+                self.state.release = format!("The check could not be started: {why}");
             }
         }
     }
@@ -663,7 +672,7 @@ impl Shell {
                 true
             }
             Polled::Died => {
-                self.state.release = "The check stopped without an answer.".to_owned();
+                self.state.release = String::from("The check stopped without an answer.");
                 true
             }
         }
@@ -684,7 +693,7 @@ impl Shell {
             // The thread died without answering. Said out loud rather than
             // leaving the button disabled for ever.
             Polled::Died => {
-                self.state.proof = "The test stopped without an answer.".to_owned();
+                self.state.proof = String::from("The test stopped without an answer.");
                 true
             }
         }
@@ -700,7 +709,12 @@ impl Shell {
 /// machine does not have is added to the list, marked. See
 /// [`crate::form::Offered`] — dropping it instead would silently replace
 /// somebody's microphone with whichever one sorted first.
-fn look(places: &Places, runtime: Option<Onnx>, chosen: &RawSettings) -> Found {
+fn look(
+    places: &Places,
+    runtime: Option<Onnx>,
+    chosen: &RawSettings,
+) -> (Found, Vec<Advice>) {
+    let mut advice = Vec::new();
     let mut present: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for (direction, into) in [
         (voice2tts_audio::devices::Direction::Input, 0_usize),
@@ -714,8 +728,16 @@ fn look(places: &Places, runtime: Option<Onnx>, chosen: &RawSettings) -> Found {
                 }
             }
             // A machine with no sound card is a machine somebody can still
-            // configure. Reported, and the list stays empty.
-            Err(why) => tracing::warn!(%why, ?direction, "no devices could be listed"),
+            // configure. The list stays empty -- and the window says why,
+            // because an empty device picker with no explanation reads as a
+            // broken app rather than a broken driver.
+            Err(why) => {
+                tracing::warn!(%why, ?direction, "no devices could be listed");
+                advice.push(Advice::serious(
+                    format!("No {direction} devices could be listed: {why}"),
+                    voice2tts_core::advice::Where::Audio,
+                ));
+            }
         }
     }
     let [microphones, speakers] = present;
@@ -747,11 +769,14 @@ fn look(places: &Places, runtime: Option<Onnx>, chosen: &RawSettings) -> Found {
         .collect();
     models.sort();
 
-    Found::new(
-        form::including(microphones, chosen.microphone.as_deref()),
-        form::including(speakers, chosen.speaker.as_deref()),
-        form::including(voices, chosen.voice.as_deref()),
-        form::including(models, chosen.model.as_deref()),
+    (
+        Found::new(
+            form::including(microphones, chosen.microphone.as_deref()),
+            form::including(speakers, chosen.speaker.as_deref()),
+            form::including(voices, chosen.voice.as_deref()),
+            form::including(models, chosen.model.as_deref()),
+        ),
+        advice,
     )
 }
 
@@ -789,8 +814,16 @@ pub fn run(places: Places, hidden: Hidden) -> Result<(), UiFault> {
     // Claimed before anything is opened. Two copies would fight over the
     // global keys, the microphone and the cable, and none of that fails
     // loudly. See `crate::startup`.
-    let Some(_only) = crate::startup::OnlyOne::claim() else {
-        return Err(UiFault::AlreadyRunning);
+    let _only = match crate::startup::OnlyOne::claim() {
+        crate::startup::Claimed::Ours(lock) => Some(lock),
+        crate::startup::Claimed::SomebodyElses => return Err(UiFault::AlreadyRunning),
+        // A broken lock API used to be reported as "already running", which
+        // stopped the app entirely on exactly the machines where the locking
+        // machinery is broken. Running unguarded is the lesser wrong.
+        crate::startup::Claimed::Unknowable(why) => {
+            tracing::warn!(%why, "cannot tell whether another copy is running");
+            None
+        }
     };
 
     let shell = Rc::new(RefCell::new(Shell::open(places)?));
@@ -1056,7 +1089,10 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        shell.state.found = look(&shell.places, shell.runtime, &shell.state.editing);
+        let (found, device_advice) =
+            look(&shell.places, shell.runtime, &shell.state.editing);
+        shell.state.found = found;
+        shell.state.advice.devices_listed(device_advice);
         shell.state.cables = cables_among(&shell.state.found);
         shell.look_again();
         form::show(&window, &shell.state.editing, &shell.state.found);
