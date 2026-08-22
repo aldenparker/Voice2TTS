@@ -99,21 +99,34 @@
 //! no longer a cliff to stay behind; it is the dial that sets how long a pass
 //! takes, and [`Progressive::target_buffer`] turns it from the measured cost.
 //!
-//! ## What that means for the interval, and what it costs to get wrong
+//! ## What that means for the interval
 //!
-//! A pass has to finish inside the interval or the buffer wins. The interval
-//! is **one second**: `small` at the seven-second floor costs about 600 ms on
-//! a processor, and an interval a pass cannot fit inside is an interval that
-//! makes every such machine declare itself [behind](Progressive::is_behind).
+//! The interval is a **floor of half a second**, not a promise every machine
+//! has to keep. Each pass is timed, and the next is due after the interval or
+//! after the pass's own time divided by `Streaming::target`, whichever is
+//! longer ([`Progressive::next_pass_in`]). So `base.en` over seven seconds
+//! (~250 ms) re-reads every half second, `small` over the same (~600 ms)
+//! every second, and a processor that is busy re-reads less often rather than
+//! falling behind. The buffer is bounded by [`Progressive::target_buffer`],
+//! so "falling behind" is bounded too: the lag is a pass or two, and it stays
+//! there.
 //!
-//! One interval for both devices, and that is a deliberate choice rather than
-//! an oversight. A card could stream at 250 ms and be twice as prompt; making
-//! the interval depend on the device would mean two latencies to reason about,
-//! two sets of numbers to keep true, and a mode that behaves differently on the
-//! machine somebody is describing to you than on the one you are testing. The
+//! The first version stopped the stage after three over-budget passes and
+//! told the person to choose sentence mode. That was a collapse where a
+//! degrade was available — and the machine it was reached on was a 32-thread
+//! processor running `small`, which could not stream only because the encoder
+//! was being fed thirty seconds. Now the stage says once, in one line, what
+//! pace it is managing and on what device ([`Progressive::lagging`]), and
+//! carries on.
+//!
+//! One floor for both devices, and that is a deliberate choice rather than an
+//! oversight. A card could re-read at a quarter second; making the floor
+//! depend on the device would mean two latencies to reason about, two sets of
+//! numbers to keep true, and a mode that behaves differently on the machine
+//! somebody is describing to you than on the one you are testing. The
 //! adaptive trim in [`Progressive::target_buffer`] already spends the card's
-//! speed the useful way: it keeps a longer buffer, so more context settles the
-//! words, rather than re-reading a short one more often.
+//! speed the useful way: it keeps a longer buffer, so more context settles
+//! the words, rather than re-reading a short one more often.
 //!
 //! ## The finding that was not about this module at all
 //!
@@ -198,7 +211,7 @@ fn break_at(words: &[&str], on: &[char]) -> usize {
 #[derive(Debug, Clone, Copy, PartialEq, bon::Builder)]
 #[non_exhaustive]
 pub struct Streaming {
-    /// How often to re-read the buffer.
+    /// How often to re-read the buffer, at the fastest.
     ///
     /// A word needs two agreeing passes before it can be spoken, so this is
     /// paid **twice** on every phrase — it is the single biggest lever on how
@@ -206,14 +219,13 @@ pub struct Streaming {
     /// after the sentence ended at a 1 s interval, and 0.5 s after at half
     /// that, for 27% of one core rather than 13%.
     ///
-    /// So half a second would be better, and it is not what this is set to.
-    /// The module documentation has the measurement: a pass over the shortest
-    /// buffer worth keeping costs about 600 ms with `small` on a processor,
-    /// and an interval a pass cannot fit inside is an interval that makes
-    /// every such machine declare itself behind. One second is what the
-    /// numbers allow, and a promise the app can keep is worth more than a
-    /// better one it cannot.
-    #[builder(default = Duration::from_secs(1))]
+    /// Half a second, and a **floor** rather than a promise: the time a pass
+    /// actually takes sets the real pace ([`Progressive::next_pass_in`]), so
+    /// a machine whose passes do not fit re-reads less often instead of being
+    /// declared unable. The first version made this one second because, with
+    /// the encoder padded to thirty seconds, no processor could fit a pass
+    /// inside half of one; the module documentation has both tables.
+    #[builder(default = Duration::from_millis(500))]
     interval: Duration,
     /// The longest buffer ever kept, whatever the measured cost says.
     ///
@@ -231,7 +243,9 @@ pub struct Streaming {
     ///
     /// The slack absorbs the variation between passes: decode time depends on
     /// how much was *said*, not only on how long the buffer is, and identical
-    /// buffers differ by about a third.
+    /// buffers differ by about a third. It sets the pace the other way too:
+    /// when a pass takes longer than its share, the next is due after
+    /// pass-time divided by this ([`Progressive::next_pass_in`]).
     #[builder(default = 0.6)]
     target: f32,
     /// How many words must pile up before a clause break counts.
@@ -248,7 +262,7 @@ impl Default for Streaming {
 }
 
 impl Streaming {
-    /// How often to re-read the buffer.
+    /// How often to re-read the buffer, at the fastest.
     #[must_use]
     pub const fn interval(&self) -> Duration {
         self.interval
@@ -328,16 +342,12 @@ pub struct Progressive {
     /// could cover: 0.7 found `base.en` at ~35 ms per second and `small.en` at
     /// ~100 ms. A fixed trim point that suits one starves the other.
     cost_per_second: f32,
-    /// How many passes in a row have taken longer than the interval.
-    slow_in_a_row: u32,
+    /// How long a pass typically takes, in seconds, smoothed.
+    ///
+    /// Zero until the first pass is measured. What [`Progressive::next_pass_in`]
+    /// paces from.
+    pass_time: f32,
 }
-
-/// How many consecutive over-budget passes mean this machine cannot stream.
-///
-/// Three. One slow pass is a machine that was busy; three in a row is a machine
-/// that is going to keep being busy, and carrying on means falling further
-/// behind on every phrase until the mode is worse than the one it replaced.
-const TOO_SLOW: u32 = 3;
 
 impl Progressive {
     /// A session following these rules.
@@ -350,7 +360,7 @@ impl Progressive {
             spoken: 0,
             // Seeded pessimistically, so the first few passes are cautious.
             cost_per_second: 0.10,
-            slow_in_a_row: 0,
+            pass_time: 0.0,
         }
     }
 
@@ -485,26 +495,48 @@ impl Progressive {
         let observed = took.as_secs_f32() / seconds;
         self.cost_per_second = self.cost_per_second.mul_add(0.7, observed * 0.3);
 
-        if took > self.rules.interval {
-            self.slow_in_a_row = self.slow_in_a_row.saturating_add(1);
+        let pass = took.as_secs_f32();
+        self.pass_time = if self.pass_time <= 0.0 {
+            pass
         } else {
-            self.slow_in_a_row = 0;
-        }
+            self.pass_time.mul_add(0.7, pass * 0.3)
+        };
     }
 
-    /// Whether this machine cannot keep up with streaming.
-    ///
-    /// Three over-budget passes in a row -- `TOO_SLOW`, above. One is a machine
-    /// that was busy; three is a machine that will keep being busy, and carrying
-    /// on means falling further behind on every phrase until the mode is worse
-    /// than the one it replaced.
-    ///
-    /// The caller's job is to fall back to sentence mode **and say so**.
-    /// Degrading quietly would leave somebody wondering why the app they chose
-    /// for its low latency does not have any.
+    /// How long a pass typically takes, as measured.
     #[must_use]
-    pub const fn is_behind(&self) -> bool {
-        self.slow_in_a_row >= TOO_SLOW
+    pub fn typical_pass(&self) -> Duration {
+        Duration::from_secs_f32(self.pass_time.max(0.0))
+    }
+
+    /// When to read the buffer again: the interval, or longer when passes
+    /// take longer than their share of it.
+    ///
+    /// This is what replaced "three slow passes and give up". The buffer is
+    /// bounded by [`Progressive::target_buffer`], so a slow machine does not
+    /// fall further behind on every phrase — its lag is a pass or two and it
+    /// stays there — and the honest response is to re-read at the pace it can
+    /// manage and say so, not to stop. A pass that takes longer than
+    /// `Streaming::target` of the interval pushes the next one out to
+    /// pass-time divided by that fraction; a quick pass brings it back to the
+    /// floor.
+    #[must_use]
+    pub fn next_pass_in(&self) -> Duration {
+        let floor = self.rules.interval.as_secs_f32();
+        let paced = self.pass_time / self.rules.target.max(0.05);
+        Duration::from_secs_f32(paced.max(floor))
+    }
+
+    /// The pace, when it has had to slow past the interval by half again.
+    ///
+    /// Worth one sentence to the person, once — the stage's job is to say it
+    /// and carry on. `None` while the machine is keeping the floor or near it,
+    /// because a pace that wobbles between 500 and 600 ms is not news.
+    #[must_use]
+    pub fn lagging(&self) -> Option<Duration> {
+        let pace = self.next_pass_in();
+        let floor = self.rules.interval.as_secs_f32();
+        (pace.as_secs_f32() > floor * 1.5).then_some(pace)
     }
 }
 
@@ -788,33 +820,51 @@ mod tests {
         assert!(session.should_trim(Duration::from_mins(2)));
     }
 
-    /// Degrading has to be visible. An app chosen for its low latency that
-    /// quietly has none is worse than one that says it cannot manage.
+    /// A machine whose passes do not fit re-reads less often and says so,
+    /// rather than being declared unable: degrade, never collapse. The pace
+    /// is the pass time over the target fraction, and it is "lagging" once
+    /// it has left the floor by half again.
     #[test]
-    fn a_machine_that_cannot_keep_up_says_so() {
+    fn a_slow_machine_paces_itself_and_says_so() {
         let rules = Streaming::builder()
             .interval(Duration::from_millis(500))
+            .target(0.5)
             .build();
         let mut session = Progressive::new(rules);
-        assert!(!session.is_behind());
+        assert_eq!(session.next_pass_in(), Duration::from_millis(500));
+        assert!(
+            session.lagging().is_none(),
+            "nothing measured, nothing to say"
+        );
 
-        for _pass in 0..TOO_SLOW {
-            let _ignored =
-                session.push("x", Duration::from_secs(2), Duration::from_secs(10));
-        }
-        assert!(session.is_behind(), "three slow passes went unnoticed");
+        let _slow = session.push("x", Duration::from_secs(2), Duration::from_secs(10));
+        assert_eq!(session.typical_pass(), Duration::from_secs(2));
+        assert_eq!(
+            session.next_pass_in(),
+            Duration::from_secs(4),
+            "2 s over 0.5"
+        );
+        assert_eq!(session.lagging(), Some(Duration::from_secs(4)));
     }
 
-    /// And one slow pass is a busy machine, not a verdict about it.
+    /// And a machine that keeps up reads at the floor, with nothing to say.
+    /// A slow moment is smoothed away rather than remembered for ever.
     #[test]
-    fn one_slow_pass_is_not_a_verdict() {
+    fn a_fast_machine_reads_at_the_floor() {
         let rules = Streaming::builder()
             .interval(Duration::from_millis(500))
             .build();
         let mut session = Progressive::new(rules);
         let _slow = session.push("x", Duration::from_secs(2), Duration::from_secs(10));
-        let _quick = session.push("x", Duration::from_millis(50), Duration::from_secs(10));
-        assert!(!session.is_behind(), "it gave up after one bad moment");
+        for _quick in 0_u32..20 {
+            let _ignored =
+                session.push("x", Duration::from_millis(50), Duration::from_secs(10));
+        }
+        assert_eq!(session.next_pass_in(), Duration::from_millis(500));
+        assert!(
+            session.lagging().is_none(),
+            "one bad moment became a verdict"
+        );
     }
 
     /// Finishing forgets the words and keeps the measurement: the cost is a

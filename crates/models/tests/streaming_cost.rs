@@ -13,11 +13,9 @@
 //! # What the numbers mean
 //!
 //! Streaming re-reads the whole buffer every interval, so the cost of a pass
-//! grows with how much has been said. Past the point where a pass takes longer
-//! than the interval, the buffer grows faster than it can be read and the lag
-//! comes back worse than it started — which is why
-//! [`voice2tts_core::streaming`] trims, and why the trim point is derived from
-//! a *measured* cost rather than a constant.
+//! grows with how much has been said. [`voice2tts_core::streaming`] bounds the
+//! buffer from a measured cost per second and paces the passes from a measured
+//! pass time; both measurements start life as the numbers this prints.
 
 // A measurement, not a library. `println!` IS its output -- it is run by hand
 // from a terminal and read there -- and `expect` is how it reports that the

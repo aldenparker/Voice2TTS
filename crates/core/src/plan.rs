@@ -414,6 +414,53 @@ pub fn route(
     None
 }
 
+/// Where the models run, for the plan to say out loud.
+///
+/// An input, not a discovery: `core` cannot open a CUDA library, so whoever
+/// builds the plan answers this and the plan carries it. It is here because
+/// the bug report that brought it here read "stream has stopped: this machine
+/// cannot re-read the buffer" — about a machine with an RTX 5080, running a
+/// build with no CUDA in it, which nothing on the screen or in the report
+/// said. A plan that names the device is a report that answers itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunsOn {
+    /// The graphics card, through CUDA.
+    GraphicsCard,
+    /// The processor, and why.
+    Processor(WhyProcessor),
+}
+
+/// Why the processor, when it is the processor.
+///
+/// Three different sentences, because three different things follow from
+/// them: change a setting, get a different build, or fetch the libraries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyProcessor {
+    /// The settings say so.
+    Chosen,
+    /// This build has no CUDA code in it at all.
+    NotBuiltIn,
+    /// The build has CUDA and its runtime libraries would not open.
+    LibrariesMissing,
+}
+
+impl fmt::Display for RunsOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::GraphicsCard => f.write_str("graphics card"),
+            Self::Processor(WhyProcessor::Chosen) => {
+                f.write_str("processor (chosen in the settings)")
+            }
+            Self::Processor(WhyProcessor::NotBuiltIn) => {
+                f.write_str("processor (this build was compiled without CUDA)")
+            }
+            Self::Processor(WhyProcessor::LibrariesMissing) => {
+                f.write_str("processor (the CUDA libraries could not be opened)")
+            }
+        }
+    }
+}
+
 /// The whole picture: what goes in, what comes out, and everything wrong.
 ///
 /// The settings window, the line written to the log at startup and the bug
@@ -435,10 +482,18 @@ pub struct Plan {
     requested: Option<Language>,
     voice: Option<String>,
     route: Option<Route>,
+    /// Where the recogniser and the translation chain run. See [`RunsOn`].
+    runs_on: RunsOn,
     advice: Vec<Advice>,
 }
 
 impl Plan {
+    /// Where the models run.
+    #[must_use]
+    pub const fn runs_on(&self) -> RunsOn {
+        self.runs_on
+    }
+
     /// How speech is translated, if at all.
     #[must_use]
     pub const fn translation(&self) -> Translation {
@@ -555,6 +610,7 @@ impl Plan {
                 "recognition",
                 format!("{} ({})", self.recognition, self.task()),
             ),
+            ("runs on", self.runs_on.to_string()),
             ("heard", self.heard.language().to_string()),
             ("spoken", self.spoken.language().to_string()),
             ("voice", self.voice().unwrap_or("(none chosen)").to_owned()),
@@ -609,8 +665,9 @@ pub fn build(
     recogniser: &Recogniser,
     library: &[Voice],
     route: Option<Route>,
+    runs_on: RunsOn,
 ) -> Plan {
-    with_voice(settings, recogniser, library, route, None)
+    with_voice(settings, recogniser, library, route, runs_on, None)
 }
 
 /// Work out what would happen if a *different* voice were chosen.
@@ -628,6 +685,7 @@ pub fn with_voice(
     recogniser: &Recogniser,
     library: &[Voice],
     route: Option<Route>,
+    runs_on: RunsOn,
     instead: Option<&str>,
 ) -> Plan {
     let mut advice = Vec::new();
@@ -671,6 +729,7 @@ pub fn with_voice(
         requested,
         voice,
         route,
+        runs_on,
         advice,
     }
 }
@@ -856,6 +915,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &english_library(),
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert!(plan.is_clean(), "{:?}", plan.advice());
         assert_eq!(plan.heard().language(), Language::English);
@@ -881,6 +941,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &english_library(),
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(
             plan.spoken().language(),
@@ -915,6 +976,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &english_library(),
             Some(Route::direct(Language::English, Language::German)),
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(plan.spoken().language(), Language::German);
         assert!(
@@ -944,6 +1006,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &library,
             Some(Route::direct(Language::English, Language::Japanese)),
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert!(plan.is_clean(), "{:?}", plan.advice());
     }
@@ -966,6 +1029,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &library,
             Some(Route::direct(Language::English, Language::German)),
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert!(
             plan.advice()
@@ -980,6 +1044,38 @@ mod tests {
     /// speaking. Without an override the plan reads the settings, and a
     /// `--voice` on the command line would preview a voice that was not going
     /// to be used — 0.7's settings window did exactly that.
+    /// The plan names the device, and says why when it is the processor: a
+    /// report that reads "streaming stopped on this machine" about a machine
+    /// with a graphics card needs that line, and it was not there.
+    #[test]
+    fn the_plan_says_where_it_runs_and_why() {
+        let (settings, _advice) = RawSettings::default().parse();
+        let recogniser = Recogniser::from_name("base.en");
+        let not_built = build(
+            &settings,
+            &recogniser,
+            &[],
+            None,
+            RunsOn::Processor(WhyProcessor::NotBuiltIn),
+        );
+        let said: Vec<String> = not_built
+            .facts()
+            .into_iter()
+            .filter(|(name, _)| *name == "runs on")
+            .map(|(_, value)| value)
+            .collect();
+        assert_eq!(
+            said,
+            vec!["processor (this build was compiled without CUDA)".to_owned()]
+        );
+        let card = build(&settings, &recogniser, &[], None, RunsOn::GraphicsCard);
+        assert!(
+            card.describe()
+                .iter()
+                .any(|line| line.contains("graphics card"))
+        );
+    }
+
     #[test]
     fn an_overridden_voice_is_the_one_the_plan_talks_about() {
         let library = vec![
@@ -989,12 +1085,19 @@ mod tests {
         let settings = settings(r#"voice = "en_amy""#);
         let recogniser = Recogniser::from_name("small");
 
-        let as_configured = build(&settings, &recogniser, &library, None);
+        let on = RunsOn::Processor(WhyProcessor::Chosen);
+        let as_configured = build(&settings, &recogniser, &library, None, on);
         assert_eq!(as_configured.voice(), Some("en_amy"));
         assert!(as_configured.is_clean(), "{:?}", as_configured.advice());
 
-        let previewed =
-            with_voice(&settings, &recogniser, &library, None, Some("de_thorsten"));
+        let previewed = with_voice(
+            &settings,
+            &recogniser,
+            &library,
+            None,
+            on,
+            Some("de_thorsten"),
+        );
         assert_eq!(previewed.voice(), Some("de_thorsten"));
         assert!(
             previewed.is_serious(),
@@ -1012,6 +1115,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &library,
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert!(plan.is_clean(), "{:?}", plan.advice());
     }
@@ -1030,6 +1134,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &library,
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(
             plan.advice().len(),
@@ -1049,6 +1154,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &english_library(),
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(plan.voice(), None);
         assert!(plan.is_serious());
@@ -1066,6 +1172,7 @@ mod tests {
             &Recogniser::from_name("small.en"),
             &english_library(),
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert!(
             plan.advice()
@@ -1089,6 +1196,7 @@ mod tests {
             &Recogniser::from_name("base"),
             &english_library(),
             None,
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(plan.task(), WhisperTask::Translate);
         assert_eq!(plan.spoken().language(), Language::English);
@@ -1119,6 +1227,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &library,
             Some(route),
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(plan.spoken().language(), Language::German);
         assert!(
@@ -1145,6 +1254,7 @@ mod tests {
             &Recogniser::from_name("small"),
             &english_library(),
             Some(Route::direct(Language::English, Language::French)),
+            RunsOn::Processor(WhyProcessor::Chosen),
         );
         assert_eq!(plan.spoken().language(), Language::English);
         assert!(plan.is_serious());
@@ -1335,6 +1445,7 @@ mod tests {
                                             &Recogniser::from_name(model),
                                             &library,
                                             found,
+                                            RunsOn::Processor(WhyProcessor::Chosen),
                                         );
                                         assert_coherent(&plan, speaks);
                                         checked = checked.saturating_add(1);
