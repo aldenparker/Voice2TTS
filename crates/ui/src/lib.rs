@@ -32,11 +32,11 @@ pub use generated::{Fact, Line, MainWindow, RuleRow, Spoken, Tray};
 
 mod choices;
 mod clipboard;
-mod firstrun;
 mod form;
 mod keys;
 mod shell;
 mod startup;
+mod steps;
 
 pub use shell::{Hidden, UiFault, run};
 pub use startup::already_running;

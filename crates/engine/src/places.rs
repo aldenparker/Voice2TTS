@@ -125,6 +125,16 @@ impl Places {
         self.root.join("models")
     }
 
+    /// The speech detector's file.
+    ///
+    /// Built on the name `models::vad` exports, so the file the first run
+    /// fetches and the file the graph loads cannot be spelled differently —
+    /// three hand-spelled copies of this string existed before this.
+    #[must_use]
+    pub fn detector(&self) -> PathBuf {
+        self.root.join(voice2tts_models::vad::SILERO_FILE)
+    }
+
     /// One directory per translation model.
     #[must_use]
     pub fn translations(&self) -> PathBuf {

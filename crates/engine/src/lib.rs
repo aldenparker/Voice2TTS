@@ -56,6 +56,7 @@
 pub mod assemble;
 pub mod configuration;
 pub mod events;
+pub mod firstrun;
 pub mod link;
 pub mod places;
 pub mod session;
