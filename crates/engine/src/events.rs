@@ -149,7 +149,7 @@ pub enum Event {
     /// Something is waiting to be approved before it is spoken.
     ///
     /// The interface's cue to show it. The *deadline* is not the interface's
-    /// business: [`crate::stages::review`] holds it, so a window that is
+    /// business: [`crate::stages::review()`] holds it, so a window that is
     /// closed, hidden or wedged cannot leave the graph waiting for ever —
     /// which is precisely what 0.7 did.
     Reviewing {

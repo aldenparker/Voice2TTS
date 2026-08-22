@@ -1,0 +1,81 @@
+//! The recognition stage: whole utterances in, words out.
+
+use voice2tts_core::language::Heard;
+use voice2tts_core::modes::WhisperTask;
+use voice2tts_core::units::BeamSize;
+use voice2tts_models::recognise::{Recogniser, Transcript};
+
+use super::{Reporter, Said, Shared, keep_going, wait_once};
+use crate::events::{Doing, Event, Source};
+use crate::link::{Handed, Inbox, Sender, Waited};
+
+/// Everything the recognition stage needs to rebuild itself.
+///
+/// Six parts, so a builder rather than a constructor nobody can read at the
+/// call site. `bon`'s is typestate: a missing one is a compile error.
+#[derive(Debug, Clone, bon::Builder)]
+#[non_exhaustive]
+pub struct Recognising {
+    /// The model's directory.
+    pub(super) model: std::path::PathBuf,
+    /// Where it runs.
+    pub(super) device: ct2rs::Device,
+    /// At what precision.
+    pub(super) compute: voice2tts_core::modes::ComputeType,
+    /// The language being spoken. `Heard`, not `Spoken` -- Whisper is told
+    /// what is going IN.
+    pub(super) language: Heard,
+    /// What the recogniser is asked for.
+    pub(super) task: WhisperTask,
+    /// How many candidates it carries.
+    pub(super) beam: BeamSize,
+    /// How many threads the model may use.
+    #[builder(default)]
+    pub(super) threads: voice2tts_core::units::Threads,
+}
+
+/// Recognise utterances and hand on what was said.
+pub fn recognise(
+    what: &Recognising,
+    shared: &Shared,
+    tell: &Reporter,
+    inbox: &Inbox<crate::Utterance>,
+    out: &Sender<Said>,
+) {
+    keep_going(
+        "recognise",
+        shared,
+        tell,
+        || Recogniser::load(&what.model, what.device, what.compute, what.threads),
+        |model| {
+            while !shared.stopping() {
+                let Waited::Got(utterance) = wait_once(inbox, shared) else {
+                    break;
+                };
+                tell.say(Event::Now(Doing::Thinking));
+                let heard =
+                    model.hear(utterance.audio(), what.language, what.task, what.beam)?;
+                match heard {
+                    Transcript::Words(text) => {
+                        tell.say(Event::Recognised {
+                            text: text.clone(),
+                            language: what.language,
+                        });
+                        if out.hand_on(Said::new(text, what.language, Source::Microphone))
+                            == Handed::NobodyLeft
+                        {
+                            return Ok(());
+                        }
+                    }
+                    // Not an empty string. Three outcomes, three messages.
+                    Transcript::TooShort(_) | Transcript::Silence => {
+                        tell.say(Event::HeardNothing {
+                            why: heard.describe(),
+                        });
+                    }
+                }
+            }
+            Ok(())
+        },
+    );
+}
