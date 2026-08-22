@@ -38,9 +38,11 @@ const RING_SECONDS: u32 = 4;
 
 /// How long to wait when the ring is full before offering more.
 ///
-/// A quarter of the ring. Long enough that this is not a spin, short enough
-/// that the device never runs dry between offers.
-const BETWEEN_FEEDS: Duration = Duration::from_millis(250);
+/// Sixteen milliseconds, not a quarter of the ring: this wait is also how
+/// often `play_while` rechecks its predicate, and a stop key that answers a
+/// quarter of a second late on a long sentence feels broken. Sixty sleeps a
+/// second on a thread that is otherwise idle is not a spin.
+const BETWEEN_FEEDS: Duration = Duration::from_millis(16);
 
 /// Why playback could not start, or has stopped.
 #[derive(Debug, thiserror::Error)]
@@ -361,9 +363,10 @@ impl Sink {
     /// part on the real-time thread, because that is the only side of the ring
     /// that can pop.
     ///
-    /// `keep_going` is checked between feeds rather than per sample: a
-    /// predicate on the audio thread would be a lock or an allocation in the
-    /// one place neither is allowed.
+    /// `keep_going` is checked between feeds — every sixteen milliseconds while
+    /// the ring is full — rather than per sample: a predicate on the audio
+    /// thread would be a lock or an allocation in the one place neither is
+    /// allowed.
     ///
     /// # Errors
     ///

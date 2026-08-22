@@ -132,6 +132,7 @@ pub fn review(
 
         let Some(decided) = decided else {
             tell.say(Event::NotSaid {
+                stage: "review",
                 text: wanted.text().to_owned(),
                 why: format!("nobody approved it within {} s", patience.into_inner()),
             });
@@ -148,6 +149,7 @@ pub fn review(
             }
             Verdict::Discard { ticket: _ } => {
                 tell.say(Event::NotSaid {
+                    stage: "review",
                     text: wanted.text().to_owned(),
                     why: "discarded".to_owned(),
                 });
@@ -162,6 +164,7 @@ pub fn review(
 /// message was a shipped bug: the utterance vanished without a word.
 fn stopped_over(tell: &Reporter, wanted: &ToSpeak) {
     tell.say(Event::NotSaid {
+        stage: "review",
         text: wanted.text().to_owned(),
         why: "the app stopped before anybody answered".to_owned(),
     });
