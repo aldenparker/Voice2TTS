@@ -151,15 +151,22 @@ export component MainWindow inherits Window {
             spacing: Theme.gap;
             vertical-stretch: 0;
 
+            // A column the layout stretches to the row's height, with the
+            // dot centred inside it. A `y:` on a direct child of a layout is
+            // overridden by the layout, which left the dot pinned to the top
+            // of a row the Start button makes taller than the dot.
             Rectangle {
                 width: 14px;
-                height: 14px;
-                border-radius: 7px;
-                y: (parent.height - self.height) / 2;
-                background: root.doing == "speaking" ? Theme.talking
-                    : root.doing == "hearing speech" ? Theme.hearing
-                    : root.doing == "idle" ? Theme.resting
-                    : Theme.hearing;
+                Rectangle {
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    y: (parent.height - self.height) / 2;
+                    background: root.doing == "speaking" ? Theme.talking
+                        : root.doing == "hearing speech" ? Theme.hearing
+                        : root.doing == "idle" ? Theme.resting
+                        : Theme.hearing;
+                }
             }
             Text {
                 text: root.doing;
