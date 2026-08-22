@@ -149,6 +149,12 @@ struct Shell {
     /// On a thread because it opens two devices and plays for a second, and a
     /// window that freezes while it does is a window nobody presses twice.
     checking: Option<std::sync::mpsc::Receiver<voice2tts_audio::loopback::Proof>>,
+    /// What a fresh install is still missing, as a sentence.
+    ///
+    /// Worked out when something could have changed it, not on every render:
+    /// answering it means asking ONNX Runtime to load, and doing that ten times
+    /// a second would be ten library loads a second and a log line for each.
+    missing: Option<String>,
     /// What the last update check found, as a sentence.
     release: String,
     /// An update check running on a worker thread.
@@ -175,6 +181,12 @@ impl Shell {
         let found = look(&places, runtime, &saved);
         let cables = cables_among(&found);
         let plan = runtime.map(|held| assemble::plan_for(&places, &settings, held, None));
+        let missing = firstrun::missing(
+            places.root(),
+            found.voices.len(),
+            found.models.len(),
+            settings.model(),
+        );
 
         Ok(Self {
             editing: saved.clone(),
@@ -190,6 +202,7 @@ impl Shell {
             heard: None,
             review: None,
             trouble: String::new(),
+            missing,
             release: String::new(),
             asking: None,
             setting_up: None,
@@ -286,7 +299,7 @@ impl Shell {
             .collect();
         window.set_plan_facts(slint::ModelRc::new(slint::VecModel::from(facts)));
 
-        window.set_missing(self.still_missing().unwrap_or_default().as_str().into());
+        window.set_missing(self.missing.clone().unwrap_or_default().as_str().into());
         window.set_progress(self.progress.as_str().into());
         window.set_setting_up(self.setting_up.is_some());
 
@@ -364,14 +377,18 @@ impl Shell {
         }
     }
 
-    /// What a fresh install is still missing, if anything.
-    fn still_missing(&self) -> Option<String> {
-        firstrun::missing(
+    /// Work out again what a fresh install is still missing.
+    ///
+    /// Called where the answer can have changed: after a download, after a
+    /// refresh, and after Save. Not from `render`, which runs ten times a
+    /// second — see the field.
+    fn look_again(&mut self) {
+        self.missing = firstrun::missing(
             self.places.root(),
             self.found.voices.len(),
             self.found.models.len(),
             self.settings.model(),
-        )
+        );
     }
 
     /// Fetch everything a fresh install needs, on a worker thread.
@@ -424,6 +441,7 @@ impl Shell {
             self.cables = cables_among(&self.found);
             self.chose_the_voice_it_fetched();
             self.replan();
+            self.look_again();
         }
         moved
     }
@@ -566,6 +584,7 @@ impl Shell {
             self.start();
         }
 
+        self.look_again();
         form::show(window, &self.editing, &self.found);
         self.render(window);
     }
@@ -1181,6 +1200,7 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         let mut shell = held.borrow_mut();
         shell.found = look(&shell.places, shell.runtime, &shell.editing);
         shell.cables = cables_among(&shell.found);
+        shell.look_again();
         form::show(&window, &shell.editing, &shell.found);
         shell.render(&window);
     });

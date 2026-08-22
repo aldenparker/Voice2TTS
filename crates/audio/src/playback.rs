@@ -377,6 +377,10 @@ impl Sink {
         if audio.is_empty() {
             return Ok(Played::Whole);
         }
+        // A stop belongs to the sentence it stopped. Left set, it would eat the
+        // first few milliseconds of the next one -- the callback clears it on
+        // its next run, and the next run is whenever the device asks.
+        self.hushing.store(false, Ordering::Relaxed);
         let at_rate = resample::to(audio, self.rate)?;
         let loudness = self.gain.into_inner();
 
