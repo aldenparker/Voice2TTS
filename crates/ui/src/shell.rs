@@ -147,18 +147,18 @@ struct Shell {
 impl Shell {
     /// Read everything off the disk and work out what the app would do.
     fn open(places: Places) -> Result<Self, UiFault> {
-        let (saved, settings, mut advice) = configuration::read(&places.settings())?;
+        let (saved, settings, parse_advice) = configuration::read(&places.settings())?;
         // The startup ceremony -- espeak's data, then the runtime -- happens
         // before any stage thread exists, which is the whole requirement.
         // Not `?` on the runtime: one that is not here yet is a first run,
         // not a failure, and the window is where somebody finds that out.
         let (booted, boot_advice) = assemble::boot(&places);
-        advice.extend(boot_advice);
         let runtime = booted.as_ref().ok().copied();
         let found = look(&places, runtime, &saved);
+        let mut scan_advice = Vec::new();
         let plan = runtime.map(|held| {
-            let (planned, scan_advice) = assemble::plan_for(&places, &settings, held, None);
-            advice.extend(scan_advice);
+            let (planned, scanned) = assemble::plan_for(&places, &settings, held, None);
+            scan_advice = scanned;
             planned
         });
         let missing = firstrun::missing(
@@ -169,8 +169,12 @@ impl Shell {
             settings.model(),
         );
 
+        let mut state =
+            ShellState::new(saved, settings, parse_advice, found, plan, missing);
+        state.advice.booted(boot_advice);
+        state.advice.scanned(scan_advice);
         Ok(Self {
-            state: ShellState::new(saved, settings, advice, found, plan, missing),
+            state,
             places,
             runtime,
             running: None,
@@ -196,7 +200,7 @@ impl Shell {
             self.state.settings.stop_key(),
         );
         self.keys = keys;
-        self.state.advice.extend(advice);
+        self.state.advice.bound(advice);
     }
 
     /// Act on whatever the global keys have done.
@@ -232,17 +236,17 @@ impl Shell {
 
     /// Rebuild the plan from whatever is on disk now.
     fn replan(&mut self) {
-        let (settings, advice) = self.state.saved.clone().parse();
+        let (settings, parse_advice) = self.state.saved.clone().parse();
         self.state.settings = settings;
-        self.state.advice = advice;
+        self.state.advice.parsed(parse_advice);
+        let mut scan_advice = Vec::new();
         self.state.plan = self.runtime.map(|held| {
-            let (planned, scan_advice) =
+            let (planned, scanned) =
                 assemble::plan_for(&self.places, &self.state.settings, held, None);
-            // Until the advice board learns per-source slots, the scan's
-            // findings ride the same list the parse fills.
-            self.state.advice.extend(scan_advice);
+            scan_advice = scanned;
             planned
         });
+        self.state.advice.scanned(scan_advice);
     }
 
     /// Choose the voice the first run just downloaded.
@@ -375,7 +379,7 @@ impl Shell {
         };
         match assemble::session_for(&self.places, &self.state.settings, plan, runtime) {
             Ok((session, advice)) => {
-                self.state.advice.extend(advice);
+                self.state.advice.session_built(advice);
                 self.state.trouble.clear();
                 self.running = Some(session.start());
             }
@@ -445,9 +449,11 @@ impl Shell {
         // answer the system already has. Applied here, on Save, like the rest.
         let wanted = window.get_start_with_desktop();
         if wanted != crate::startup::starts_with_desktop() {
-            self.state
-                .advice
-                .extend(crate::startup::start_with_desktop(wanted));
+            self.state.advice.startup_applied(
+                crate::startup::start_with_desktop(wanted)
+                    .into_iter()
+                    .collect(),
+            );
         }
 
         self.state.saved = self.state.editing.clone();
@@ -552,7 +558,7 @@ impl Shell {
         report.push_str("What is wrong with it\n---------------------\n");
         let mut said_anything = false;
         let plan_advice: &[Advice] = self.state.plan.as_ref().map_or(&[], Plan::advice);
-        for one in self.state.advice.iter().chain(plan_advice) {
+        for one in self.state.advice.all().chain(plan_advice) {
             let tag = if one.is_serious() { "problem" } else { "note" };
             report.push_str(&format!("{tag}: {one}\n"));
             said_anything = true;
