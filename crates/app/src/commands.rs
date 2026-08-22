@@ -483,7 +483,12 @@ pub(crate) fn run(
             break;
         }
     }
-    running.stop();
+    // What the stages said while stopping -- the review reporting the
+    // utterance that was on screen, most importantly -- arrives after the
+    // loop above stops reading, so it is printed from here.
+    for last in running.stop() {
+        report::line(&last.to_string());
+    }
     Ok(())
 }
 
