@@ -1582,8 +1582,19 @@ fn remove_rule(rules: Option<&mut Vec<Rule>>, at: i32) {
 
 /// Open a directory or a URL in whatever the desktop uses for the job.
 ///
-/// `explorer` and `xdg-open` both take either, which is why one function
-/// serves the data folder and the issue form.
+/// One function serves the data folder and the issue form, because the
+/// desktop's own "open" verb takes either.
+///
+/// # Why not `explorer <url>`
+///
+/// That was the first version, and it opened the Documents folder. Explorer
+/// does hand a bare `https://…` to the browser, but a URL with a query
+/// string — which an issue form pre-filled with a report is — it reads as a
+/// path it cannot find, and falls back to the default folder. And `cmd /C
+/// start` would run the URL through cmd's parser, where `&` ends a command
+/// and `%` begins a variable; a percent-encoded report is made of both.
+/// `ShellExecuteW` is what both of those call in the end, without the
+/// parsing in between.
 ///
 /// # Errors
 ///
@@ -1591,15 +1602,51 @@ fn remove_rule(rules: Option<&mut Vec<Rule>>, at: i32) {
 /// logged here, because a button that does nothing is exactly the thing the
 /// caller has a sentence for.
 fn open(target: &std::ffi::OsStr) -> std::io::Result<()> {
-    let opener = if cfg!(target_os = "windows") {
-        "explorer"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(opener)
-        .arg(target)
-        .spawn()
-        .map(|_child| ())
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let wide: Vec<u16> = target.encode_wide().chain(std::iter::once(0)).collect();
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        #[expect(
+            unsafe_code,
+            reason = "the one Win32 call that opens a URL or a folder without a \
+                      command-line parser in between; both strings are \
+                      NUL-terminated and outlive the call"
+        )]
+        // SAFETY: `wide` and `verb` are NUL-terminated UTF-16 buffers that live
+        // until after the call returns; the other arguments are null, which
+        // the API documents as "use the default".
+        let returned = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // The documented contract: a value above 32 is success, and anything
+        // else is one of a handful of error codes.
+        let code = returned as isize;
+        if code > 32 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "ShellExecuteW returned {code}"
+            )))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map(|_child| ())
+    }
 }
 
 /// The timer that keeps the window in step with the engine.
