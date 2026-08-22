@@ -149,6 +149,10 @@ struct Shell {
     /// On a thread because it opens two devices and plays for a second, and a
     /// window that freezes while it does is a window nobody presses twice.
     checking: Option<std::sync::mpsc::Receiver<voice2tts_audio::loopback::Proof>>,
+    /// What the last update check found, as a sentence.
+    release: String,
+    /// An update check running on a worker thread.
+    asking: Option<std::sync::mpsc::Receiver<String>>,
     /// A first-run download running on a worker thread.
     setting_up: Option<std::sync::mpsc::Receiver<Step>>,
     /// What the first run last said.
@@ -186,6 +190,8 @@ impl Shell {
             heard: None,
             review: None,
             trouble: String::new(),
+            release: String::new(),
+            asking: None,
             setting_up: None,
             progress: String::new(),
             cables,
@@ -306,6 +312,19 @@ impl Shell {
             .first()
             .map(voice2tts_core::cable::Cable::describe)
             .unwrap_or_default();
+        window.set_release(self.release.as_str().into());
+        window.set_checking_updates(self.asking.is_some());
+        // Says nothing at all on a processor-only build: somebody running one
+        // was never promised a GPU, and a permanent notice about a feature
+        // that is not in their copy is noise.
+        window.set_graphics(
+            voice2tts_models::cuda::usable()
+                .describe()
+                .unwrap_or_default()
+                .as_str()
+                .into(),
+        );
+
         window.set_cable(cable.as_str().into());
         window.set_cable_proof(self.proof.as_str().into());
         window.set_checking(self.checking.is_some());
@@ -701,6 +720,58 @@ impl Shell {
                 self.checking = Some(waiting);
             }
             Err(why) => self.proof = format!("The test could not be started: {why}"),
+        }
+    }
+
+    /// Ask whether there is a newer release, on a worker thread.
+    ///
+    /// Only when asked. An app that phones home on its own, on a machine
+    /// somebody uses to talk to other people, is an app that should have asked
+    /// first — and the answer is never urgent.
+    fn check_updates(&mut self) {
+        if self.asking.is_some() {
+            return;
+        }
+        let running = match voice2tts_core::version::Version::running() {
+            Ok(running) => running,
+            Err(why) => {
+                self.release = why.to_string();
+                return;
+            }
+        };
+        let (told, waiting) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("voice2tts-update".to_owned())
+            .spawn(move || {
+                let found = voice2tts_models::update::check(running);
+                let _said = told.send(found.describe());
+            });
+        match started {
+            Ok(_thread) => {
+                self.release = String::new();
+                self.asking = Some(waiting);
+            }
+            Err(why) => self.release = format!("The check could not be started: {why}"),
+        }
+    }
+
+    /// Take the update answer, if it has arrived.
+    fn update_answered(&mut self) -> bool {
+        let Some(waiting) = self.asking.as_ref() else {
+            return false;
+        };
+        match waiting.try_recv() {
+            Ok(said) => {
+                self.release = said;
+                self.asking = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.release = "The check stopped without an answer.".to_owned();
+                self.asking = None;
+                true
+            }
         }
     }
 
@@ -1127,6 +1198,17 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
 
     let held = Rc::clone(shell);
     let watching = window.as_weak();
+    window.on_check_updates(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.check_updates();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
     window.on_check_cable(move || {
         let Some(window) = watching.upgrade() else {
             return;
@@ -1278,7 +1360,8 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         shell.keys_since();
         let answered = shell.check_finished();
         let fetched = shell.setup_moved();
-        let moved = shell.catch_up(&window) || answered || fetched;
+        let told = shell.update_answered();
+        let moved = shell.catch_up(&window) || answered || fetched || told;
         window.set_review_countdown(shell.countdown().as_str().into());
         tray.set_doing(window.get_doing());
         tray.set_running(shell.running.is_some());

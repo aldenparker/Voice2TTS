@@ -56,6 +56,11 @@ export component MainWindow inherits Window {
     in property <string> progress: "";
     in property <bool> setting-up: false;
 
+    // What the last update check found, and what the graphics card can do.
+    in property <string> release: "";
+    in property <bool> checking-updates: false;
+    in property <string> graphics: "";
+
     in property <string> cable: "";
     in property <string> cable-proof: "";
     in property <bool> checking: false;
@@ -120,6 +125,7 @@ export component MainWindow inherits Window {
     callback refresh-devices();
     callback check-cable();
     callback set-up();
+    callback check-updates();
     callback open-data-folder();
     callback write-report();
     callback fix(string);
@@ -548,6 +554,37 @@ export component MainWindow inherits Window {
                                 clicked => { root.write-report(); }
                             }
                             Rectangle { horizontal-stretch: 1; }
+                        }
+
+                        Field {
+                            label: "Updates";
+                            because: "Checked when you ask, never on its own. A release that publishes no checksum is not offered — this app will not download something it cannot verify.";
+                            HorizontalBox {
+                                padding: 0;
+                                spacing: Theme.gap;
+                                Button {
+                                    text: root.checking-updates ? "Asking…" : "Check for a newer version";
+                                    enabled: !root.checking-updates;
+                                    clicked => { root.check-updates(); }
+                                }
+                                Text {
+                                    text: root.release;
+                                    color: Theme.quiet;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+
+                        if root.graphics != "": Field {
+                            label: "Graphics card";
+                            because: "Asked of the loader at startup, which is the same question CTranslate2 asks when it puts a model on the device.";
+                            Text {
+                                text: root.graphics;
+                                color: Theme.alarm;
+                                wrap: word-wrap;
+                            }
                         }
                         Rectangle { vertical-stretch: 1; }
                     }
