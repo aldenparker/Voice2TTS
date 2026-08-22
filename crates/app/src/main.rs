@@ -110,6 +110,11 @@ enum Command {
     Setup,
     /// Show what the app would do with the current settings.
     Plan,
+    /// Say whether the graphics card can be used, and fetch what it needs.
+    Cuda {
+        /// Download NVIDIA's runtime libraries as well as reporting.
+        fetch: bool,
+    },
     /// See whether there is a newer release.
     Update {
         /// Download it as well as reporting it.
@@ -223,6 +228,16 @@ fn interface() -> clap::Command {
         .subcommand(
             clap::Command::new("plan")
                 .about("Show what the app would do with the current settings"),
+        )
+        .subcommand(
+            clap::Command::new("cuda")
+                .about("Say whether the graphics card can be used, and fetch what it needs")
+                .arg(
+                    Arg::new("get")
+                        .long("get")
+                        .action(ArgAction::SetTrue)
+                        .help("Fetch NVIDIA's runtime libraries (about 1.3 GB)"),
+                ),
         )
         .subcommand(
             clap::Command::new("update")
@@ -367,6 +382,9 @@ fn understand(matches: &ArgMatches) -> Result<Command, ArgumentFault> {
             wanted: args.get_one::<String>("key").cloned(),
         }),
         Some(("plan", _args)) => Ok(Command::Plan),
+        Some(("cuda", args)) => Ok(Command::Cuda {
+            fetch: args.get_flag("get"),
+        }),
         Some(("update", args)) => Ok(Command::Update {
             fetch: args.get_flag("get"),
         }),
@@ -451,6 +469,7 @@ fn run(asked: Command, places: &Places) -> Result<(), commands::Fault> {
         Command::Setup => commands::setup(places),
         Command::Voices { wanted } => commands::voices(places, wanted),
         Command::Plan => commands::show_plan(places),
+        Command::Cuda { fetch } => commands::cuda(fetch),
         Command::Update { fetch } => commands::update(places, fetch),
         Command::Window { hidden } => commands::window(places, hidden),
     }

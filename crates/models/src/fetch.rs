@@ -325,6 +325,80 @@ pub fn from_zip(archive: &Path, name: &str, to: &Path) -> Result<(), FetchFault>
     Ok(())
 }
 
+/// Pull every member a rule accepts out of a zip archive, keeping their names.
+///
+/// For NVIDIA's runtime wheels, which ship a directory of shared libraries
+/// whose exact names change with every CUDA release. Naming them here would be
+/// guessing, and a guess that is wrong produces a missing library at the moment
+/// somebody puts a model on the GPU — which is the worst possible place to find
+/// out.
+///
+/// Returns what was written, in the order it appeared.
+///
+/// # Errors
+///
+/// [`FetchFault`] when the archive cannot be read or a member cannot be
+/// written. An archive that matched nothing is **not** an error here: the
+/// caller knows what it was looking for and can say so better than this can.
+pub fn from_zip_all<W: Fn(&str) -> bool>(
+    archive: &Path,
+    wanted: W,
+    into: &Path,
+) -> Result<Vec<PathBuf>, FetchFault> {
+    let complain = |why: &dyn std::fmt::Display| FetchFault::Storage {
+        path: archive.display().to_string(),
+        why: why.to_string(),
+    };
+    let file = fs::File::open(archive).map_err(|why| complain(&why))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|why| complain(&why))?;
+
+    fs::create_dir_all(into).map_err(|why| FetchFault::Storage {
+        path: into.display().to_string(),
+        why: why.to_string(),
+    })?;
+
+    let mut written = Vec::new();
+    for at in 0..zip.len() {
+        let mut member = zip.by_index(at).map_err(|why| complain(&why))?;
+        // `enclosed_name` is what refuses `../` members. A zip that tries to
+        // write outside the directory it was extracted into is a zip nobody
+        // should be extracting.
+        let Some(name) = member.enclosed_name().and_then(|path| {
+            path.file_name()
+                .map(|found| found.to_string_lossy().into_owned())
+        }) else {
+            continue;
+        };
+        if !wanted(&name) {
+            continue;
+        }
+
+        // Same rule as a download: whole, then named.
+        let to = into.join(&name);
+        let partial = to.with_extension("part");
+        let mut out = fs::File::create(&partial).map_err(|why| FetchFault::Storage {
+            path: partial.display().to_string(),
+            why: why.to_string(),
+        })?;
+        std::io::copy(&mut member, &mut out).map_err(|why| FetchFault::Storage {
+            path: partial.display().to_string(),
+            why: why.to_string(),
+        })?;
+        out.flush().map_err(|why| FetchFault::Storage {
+            path: partial.display().to_string(),
+            why: why.to_string(),
+        })?;
+        drop(out);
+        fs::rename(&partial, &to).map_err(|why| FetchFault::Storage {
+            path: to.display().to_string(),
+            why: why.to_string(),
+        })?;
+        tracing::debug!(file = %to.display(), "extracted");
+        written.push(to);
+    }
+    Ok(written)
+}
+
 /// Pull one named member out of a gzipped tar archive.
 ///
 /// The Linux counterpart of [`from_zip`]. Matched by file name for the same
