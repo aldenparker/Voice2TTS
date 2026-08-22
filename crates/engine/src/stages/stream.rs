@@ -5,15 +5,18 @@
 //! Two things this stage must never do, because each one is audio lost from
 //! somebody who is still talking:
 //!
-//! - **Stop listening while the voice speaks.** Sentence mode mutes the
-//!   microphone while the app is speaking, because those windows are its own
-//!   voice coming back and the utterance that follows would be its own words.
-//!   Streaming cannot afford that: with translation on, the voice is speaking
-//!   the previous phrase for most of the time the person is saying the next
-//!   one, and a microphone muted for that is a stream with holes in it. So it
-//!   keeps listening. The cost is honest and stated on the monitor-volume
-//!   setting: if the monitor reaches the microphone, turn it down or wear
-//!   headphones, because the recogniser will otherwise hear the voice.
+//! - **Stop listening while the voice speaks.** Both modes used to mute the
+//!   microphone while the app was speaking, because those windows are its own
+//!   voice coming back and the utterance that follows would be its own words;
+//!   streaming could not afford it — with translation on, the voice is
+//!   speaking the previous phrase for most of the time the person is saying
+//!   the next one, and a microphone muted for that is a stream with holes in
+//!   it — so it kept listening and paid for it, and the cost was stated on
+//!   the monitor-volume setting. [`voice2tts_audio::echo`] pays it properly
+//!   now: the voice is taken back out of what the microphone hears, in both
+//!   modes, and neither one mutes. What is left is the room, so headphones or
+//!   a turned-down monitor are still the better arrangement, not the
+//!   load-bearing one.
 //! - **Block on the composer.** The links between stages are bounded at two
 //!   and blocking, and for sentence mode that is right. For a stream it is
 //!   not: the voice speaks at talking speed, so somebody who talks for ten

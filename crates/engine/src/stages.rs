@@ -269,7 +269,8 @@ impl Shared {
     /// every item carries when it entered the graph (`since`), and every
     /// stage that takes one from its inbox checks it against the mark and
     /// reports it as not said instead of working on it. That covers the
-    /// links, the streaming stage's outbox and the review on screen with one
+    /// links, the outboxes the listening and streaming stages keep, and the
+    /// review on screen with one
     /// rule, and it cannot miss an item that was in flight between two stages
     /// at the moment the button was pressed. Pair it with [`Shared::hush`]
     /// for the sentence being spoken right now — this is about what is
@@ -305,9 +306,11 @@ impl Shared {
 
     /// Whether the app is speaking right now.
     ///
-    /// The listening stage reads this and stops feeding the detector: those
-    /// windows are its own voice coming back, and without this the app talks to
-    /// itself in a loop.
+    /// For the interface to show, and nothing else. The listening stage used
+    /// to read it and stop feeding the detector — those windows are its own
+    /// voice coming back, and without that the app talked to itself in a
+    /// loop — but that is [`voice2tts_audio::echo`]'s job now, and no stage
+    /// changes what it does because this is true.
     #[must_use]
     pub fn is_speaking(&self) -> bool {
         self.speaking.load(Ordering::Relaxed)
