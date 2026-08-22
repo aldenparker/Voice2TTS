@@ -42,6 +42,10 @@
 //! the processor, float16 on the card — because that is what the app actually
 //! runs. Re-runnable: `crates/models/tests/streaming_cost.rs`.
 //!
+//! First as it was when the encoder was fed thirty seconds whatever the buffer
+//! held, because that table decided the first shape of this module and the
+//! reasoning is worth keeping:
+//!
 //! | buffer | `base.en` CPU | `base.en` CUDA | `small` CUDA |
 //! |---|---|---|---|
 //! | 2 s | 349 ms | 21 ms | 46 ms |
@@ -58,37 +62,49 @@
 //! about half a second more than the rest while cuBLAS warms up; every one
 //! after it is the number above.
 //!
-//! `small` on the processor is the fourth column that is not there: 1226 ms at
-//! two seconds, 2794 ms at thirty. It cannot stream, and the app says so
-//! instead of pretending — see [`Progressive::is_behind`].
+//! Read as a line, that table is **a fixed cost plus a marginal one** — about
+//! 400 ms + 19 ms per second of buffer for `base.en`, about 1200 ms + 56 ms
+//! for `small` — and `small` on the processor, at 1226 ms for two seconds of
+//! buffer, could not stream at all. The fixed part was the encoder: Whisper's
+//! encoder is trained on thirty seconds, every reference implementation pads
+//! to thirty, and so did this one, so a two-second buffer cost almost as much
+//! as a twenty-second one.
 //!
-//! Read as a line, that is **a fixed cost plus a marginal one**:
+//! It does not have to be padded. `CTranslate2` takes a shorter input and
+//! slices its position table to fit; what the decoder needs is a couple of
+//! seconds of silence after the words, not thirty (`voice2tts_models::whisper`
+//! has the why and the runaway that too little tail produces, and
+//! `crates/models/tests/short_input.rs` is the proof the words survive). Fed
+//! the audio plus two seconds, the same machine, the same recording, the
+//! processor:
 //!
-//! | | fixed | per second of buffer |
+//! | buffer | `base.en` CPU | `small` CPU |
 //! |---|---|---|
-//! | `base.en` | ~400 ms | ~19 ms |
-//! | `small` | ~1200 ms | ~56 ms |
+//! | 2 s | 77 ms | 201 ms |
+//! | 5 s | 189 ms | 434 ms |
+//! | 10 s | 334 ms | 1019 ms |
+//! | 15 s | 569 ms | 1568 ms |
+//! | 20 s | 902 ms | 2257 ms |
 //!
-//! The fixed part is not overhead to be optimised away. Whisper's encoder is
-//! trained on exactly thirty seconds, so every buffer — two seconds or thirty —
-//! is padded to thirty and encoded in full. **A pass over a two-second buffer
-//! costs almost as much as a pass over a twenty-second one.** That single fact
-//! decides the shape of this module: re-reading often is nearly free once the
-//! buffer is short, and keeping the buffer short is worth almost anything.
+//! **About 40 ms per second of buffer for `base.en`, 100 ms for `small`, and
+//! almost nothing fixed.** `small` streams on a processor now — a seven-second
+//! buffer costs about 600 ms — which is the sentence the first table said
+//! could not be written. The card was not re-measured for the second table:
+//! this build has no CUDA in it, and the card paid the same padding, so the
+//! ratio should be no worse. Both tables carry `cargo test`'s debug profile
+//! on the Rust side (the spectrogram) and `CTranslate2`'s release build for
+//! the model; a shipped binary's Rust side is quicker.
 //!
-//! The marginal figure lands within a few milliseconds of 0.7's, on a machine
-//! whose fixed cost is worse. Nothing was inherited and the answer came out the
-//! same, which is the outcome that makes a re-measurement worth the day.
+//! A cost that is linear in the buffer changes what trimming is *for*. It is
+//! no longer a cliff to stay behind; it is the dial that sets how long a pass
+//! takes, and [`Progressive::target_buffer`] turns it from the measured cost.
 //!
 //! ## What that means for the interval, and what it costs to get wrong
 //!
-//! A pass has to finish inside the interval or the buffer wins. On a processor,
-//! `base.en` cannot finish inside 500 ms at any useful buffer length — the
-//! floor on the buffer is seven seconds, and seven seconds costs about 450 ms
-//! with nothing to spare — so a 500 ms interval would have every processor-only
-//! machine declaring itself [behind](Progressive::is_behind) and falling back
-//! to sentence mode. The interval is therefore **one second**, where `base.en`
-//! runs at about half its budget and has room for a machine that is busy.
+//! A pass has to finish inside the interval or the buffer wins. The interval
+//! is **one second**: `small` at the seven-second floor costs about 600 ms on
+//! a processor, and an interval a pass cannot fit inside is an interval that
+//! makes every such machine declare itself [behind](Progressive::is_behind).
 //!
 //! One interval for both devices, and that is a deliberate choice rather than
 //! an oversight. A card could stream at 250 ms and be twice as prompt; making
@@ -192,10 +208,11 @@ pub struct Streaming {
     ///
     /// So half a second would be better, and it is not what this is set to.
     /// The module documentation has the measurement: a pass over the shortest
-    /// buffer worth keeping costs about 510 ms with the *fastest* model, and an
-    /// interval a pass cannot fit inside is an interval that makes every
-    /// machine declare itself behind. One second is what the numbers allow, and
-    /// a promise the app can keep is worth more than a better one it cannot.
+    /// buffer worth keeping costs about 600 ms with `small` on a processor,
+    /// and an interval a pass cannot fit inside is an interval that makes
+    /// every such machine declare itself behind. One second is what the
+    /// numbers allow, and a promise the app can keep is worth more than a
+    /// better one it cannot.
     #[builder(default = Duration::from_secs(1))]
     interval: Duration,
     /// The longest buffer ever kept, whatever the measured cost says.

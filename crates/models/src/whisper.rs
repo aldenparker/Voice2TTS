@@ -24,6 +24,27 @@
 //! `ct2rs::sys` exposes them. What we add is the mel spectrogram (which the
 //! high-level wrapper computes privately) and the seven tokens of prompt.
 //!
+//! # Thirty seconds is the ceiling, not the size
+//!
+//! Whisper's encoder was trained on thirty-second windows, and every reference
+//! implementation pads shorter audio up to thirty before encoding. For a long
+//! time this one did too, and that padding was the whole "fixed cost" of a
+//! pass: a two-second buffer cost almost exactly what a twenty-second one did,
+//! because the encoder ran over thirty seconds of mostly silence either way.
+//!
+//! It does not have to. `CTranslate2` slices its position table to whatever
+//! length it is given and only refuses an input *longer* than the table — the
+//! same observation behind whisper.cpp's `--audio-ctx` and the slicing trick in
+//! Hugging Face's encoder. What the decoder needs is not thirty seconds; it is
+//! **a stretch of silence after the words**, which is what tells it to stop.
+//! Fed the audio and nothing else it repeats the last word until the length
+//! cap. So the encoder is given the audio plus two seconds (`TAIL_FRAMES`) of silence,
+//! rounded up to a whole second, and never more than thirty. Measured on real
+//! speech on this machine, sixteen threads: `small` over five seconds went
+//! from 1337 ms to 403 ms, `base.en` from 382 ms to 130 ms, same words. That
+//! is the difference between a model that can stream on a processor and one
+//! that cannot. `tests/short_input.rs` re-checks both the words and the cost.
+//!
 //! # The file the models do not ship
 //!
 //! `preprocessor_config.json` describes the spectrogram, and the Systran
@@ -64,6 +85,40 @@ const CHUNK_SAMPLES: usize = 480_000;
 
 /// Frames in one chunk. `CHUNK_SAMPLES / HOP`.
 const CHUNK_FRAMES: usize = 3_000;
+
+/// Silence after the audio in the encoder input: two seconds, as frames.
+///
+/// The decoder was trained to find end-of-text after silence. With no tail it
+/// carries the last word on until the length cap ("five five five five…");
+/// with one second of tail it did that once in twenty-four passes on real
+/// speech; with two it never did, across two models and six lengths. Two, and
+/// a measured number rather than a guess — `tests/short_input.rs` is the
+/// re-check.
+const TAIL_FRAMES: usize = 200;
+
+/// Encoder inputs are rounded up to whole seconds.
+///
+/// A handful of shapes rather than one per utterance: the allocator and the
+/// kernels see the same sizes over and over, which keeps the per-pass timing
+/// something the streaming policy can measure rather than noise.
+const ROUND_FRAMES: usize = 100;
+
+/// How many frames the encoder is given for this much audio.
+///
+/// The audio's own frames, plus two seconds (`TAIL_FRAMES`) of silence, rounded up to a
+/// whole second, and never more than a chunk. Audio longer than a chunk is
+/// cut into thirty-second chunks that are all full size — see
+/// [`Driver::spectrogram`].
+#[must_use]
+pub(crate) const fn frames_for(samples: usize) -> usize {
+    let audio = samples.div_ceil(HOP);
+    let wanted = audio.saturating_add(TAIL_FRAMES).div_ceil(ROUND_FRAMES) * ROUND_FRAMES;
+    if wanted > CHUNK_FRAMES {
+        CHUNK_FRAMES
+    } else {
+        wanted
+    }
+}
 
 /// A Whisper model we drive ourselves.
 ///
@@ -192,7 +247,8 @@ impl Driver {
         // that goes nowhere. That is why the prompt is built from what the
         // model IS rather than from what was asked for.
         let prompt = self.prompt(language, task);
-        let shape = vec![chunks, MELS, CHUNK_FRAMES];
+        let frames = features.shape().get(2).copied().unwrap_or(CHUNK_FRAMES);
+        let shape = vec![chunks, MELS, frames];
 
         let flat = features.as_slice_mut().ok_or_else(|| {
             RecogniseFault::Failed("the spectrogram is not contiguous".to_owned())
@@ -254,20 +310,28 @@ impl Driver {
 
     /// The log-mel spectrogram Whisper's encoder takes.
     ///
-    /// Thirty-second chunks, 80 bands, 3000 frames each, padded with silence.
-    /// The shape is what the encoder was trained on; a different one is not an
-    /// error, it is a transcript of nothing.
+    /// 80 bands; the frame count is [`frames_for`] the audio — its own length
+    /// plus two seconds of silence — when it fits in one thirty-second chunk,
+    /// which is every utterance and every streaming buffer. Audio longer than
+    /// that is cut into thirty-second chunks, every one full size: one
+    /// `generate` call takes one shape, and a long recording is sentence
+    /// mode's problem once in a while, not the cost this module is tuned for.
     fn spectrogram(
         &self,
         samples: &[f32],
     ) -> Result<(ndarray::Array3<f32>, usize), RecogniseFault> {
         let mut stft = Spectrogram::new(N_FFT, HOP);
         let mut chunks: Vec<Array2<f32>> = Vec::new();
+        let frames_each = if samples.len() <= CHUNK_SAMPLES {
+            frames_for(samples.len())
+        } else {
+            CHUNK_FRAMES
+        };
 
         for chunk in samples.chunks(CHUNK_SAMPLES) {
-            let mut frames = Array2::<f32>::zeros((MELS, CHUNK_FRAMES));
+            let mut frames = Array2::<f32>::zeros((MELS, frames_each));
             for (at, window) in chunk.chunks(HOP).enumerate() {
-                if at >= CHUNK_FRAMES {
+                if at >= frames_each {
                     break;
                 }
                 if let Some(spectrum) = stft.add(window) {
@@ -322,6 +386,21 @@ mod tests {
             CHUNK_FRAMES,
             "3000 frames of 10 ms is 30 s"
         );
+    }
+
+    /// The encoder input is the audio plus two seconds of silence, rounded up
+    /// to a whole second, and capped at the thirty-second chunk. Three seconds
+    /// of speech is five seconds of input, not thirty -- that is the whole
+    /// saving -- and a full chunk is still a full chunk.
+    #[test]
+    fn the_encoder_input_is_the_audio_plus_a_tail_of_silence() {
+        let second = HOP * 100;
+        assert_eq!(frames_for(3 * second), 500, "3 s + 2 s tail");
+        assert_eq!(frames_for(7 * second), 900, "7 s + 2 s tail");
+        assert_eq!(frames_for(7 * second + 1), 1000, "a sample over rounds up");
+        assert_eq!(frames_for(28 * second), CHUNK_FRAMES, "capped at the chunk");
+        assert_eq!(frames_for(CHUNK_SAMPLES), CHUNK_FRAMES);
+        assert_eq!(frames_for(0), 200, "nothing but the tail");
     }
 
     /// The whole point. Two tasks, two prompts, and the difference is a token
