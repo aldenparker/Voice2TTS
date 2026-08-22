@@ -27,9 +27,11 @@ use slint::ComponentHandle as _;
 use voice2tts_core::advice::Advice;
 use voice2tts_core::plan::Plan;
 
+use voice2tts_engine::downloads::{Kind, Row};
+
 use crate::choices;
 use crate::form;
-use crate::{Fact, Line, MainWindow, Tray};
+use crate::{Fact, Line, MainWindow, ModelRow, Tray};
 
 impl super::Shell {
     /// Write everything the window shows, in one pass.
@@ -127,6 +129,17 @@ impl super::Shell {
         window.set_cable(cable.as_str().into());
         window.set_cable_proof(self.state.proof.as_str().into());
         window.set_checking(self.checking.is_running());
+
+        // The Models page: three lists off one inventory, all the engine's
+        // words. Nothing here decides what is installed.
+        window.set_recognisers(rows_of(&self.state.rows, Kind::Recogniser));
+        window.set_voices_offered(rows_of(&self.state.rows, Kind::Voice));
+        window.set_pairs(rows_of(&self.state.rows, Kind::Translation));
+        window.set_pairs_status(self.state.pairs_status.as_str().into());
+        window.set_checking_pairs(self.asking_pairs.is_running());
+        window.set_fetching(self.fetching.is_running());
+        window.set_fetch_progress(self.state.fetch_progress.as_str().into());
+
         window.set_unsaved(self.unsaved(window));
     }
 
@@ -162,4 +175,24 @@ impl super::Shell {
         form::read(window, &self.state.found, &mut asked);
         asked.parse().0 != self.state.settings
     }
+}
+
+/// One list of the Models page, as the window draws it.
+fn rows_of(rows: &[Row], kind: Kind) -> slint::ModelRc<ModelRow> {
+    let drawn: Vec<ModelRow> = rows
+        .iter()
+        .filter(|row| row.kind() == kind)
+        .map(|row| ModelRow {
+            key: row.key().into(),
+            label: row.label().into(),
+            detail: row.detail().into(),
+            size: if row.megabytes() == 0 {
+                String::new().into()
+            } else {
+                format!("{} MB", row.megabytes()).into()
+            },
+            installed: row.is_installed(),
+        })
+        .collect();
+    slint::ModelRc::new(slint::VecModel::from(drawn))
 }

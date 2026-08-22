@@ -26,3 +26,8 @@ tracing = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The downloads tests build a published translation pair the way the manifest
+# writes one, which is JSON; the engine itself never parses any.
+serde_json = { workspace = true }

@@ -2,7 +2,7 @@
 
 import { Palette, ComboBox, LineEdit, CheckBox, Button, HorizontalBox, VerticalBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Fact, Line, RuleRow } from "types.slint";
+import { Fact, Line, ModelRow, RuleRow } from "types.slint";
 
 // A labelled row, so every setting on every page lines up the same way.
 //
@@ -162,6 +162,55 @@ export component RuleLine {
         Button {
             text: "Remove";
             clicked => { root.removed(); }
+        }
+    }
+}
+
+// One row of the Models page: what it is, what it is for, and Fetch.
+//
+// The row carries no opinion of its own. "Installed" is the engine's word,
+// and the button is disabled while any fetch runs because the app downloads
+// one thing at a time -- the engine's rule, rendered.
+export component ModelLine inherits Rectangle {
+    in property <ModelRow> entry;
+    in property <bool> striped: false;
+    in property <bool> enabled: true;
+    callback fetch();
+
+    height: line.preferred-height;
+    background: root.striped ? Theme.panel : transparent;
+    line := HorizontalBox {
+        padding: Theme.gap;
+        spacing: Theme.gap;
+        VerticalBox {
+            padding: 0;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: root.entry.label; }
+            if root.entry.detail != "": Text {
+                text: root.entry.detail;
+                color: Theme.quiet;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        Text {
+            text: root.entry.size;
+            color: Theme.quiet;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+        if root.entry.installed: Text {
+            text: "Installed";
+            vertical-alignment: center;
+            width: 90px;
+            horizontal-alignment: center;
+        }
+        if !root.entry.installed: Button {
+            text: "Fetch";
+            width: 90px;
+            enabled: root.enabled;
+            clicked => { root.fetch(); }
         }
     }
 }
