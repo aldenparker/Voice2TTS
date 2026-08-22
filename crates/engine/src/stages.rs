@@ -20,7 +20,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use voice2tts_core::language::{Heard, Spoken};
 use voice2tts_core::pcm::{Pcm, SampleRate};
@@ -54,6 +54,14 @@ const BEFORE_RETRYING: Duration = Duration::from_secs(2);
 /// Not unlimited. A microphone that has genuinely gone needs somebody told, and
 /// a stage retrying for ever is a stage that never says so.
 const RETRIES: u32 = 5;
+
+/// How long a stage has to run before its earlier failures are forgiven.
+///
+/// A minute. The retry budget exists to stop a stage that can *never* build
+/// itself from looping for ever — not to bill a laptop's nightly sleep/wake
+/// glitch against a lifetime allowance of five. A stint that ran this long
+/// means the resource genuinely worked, so the next failure counts from one.
+const RECOVERED_AFTER: Duration = Duration::from_secs(60);
 
 /// How long the listening stage waits between checks when nothing is arriving.
 ///
@@ -272,12 +280,36 @@ impl Reporter {
     }
 }
 
+/// How a stage retries: the wait between attempts, and the stint length that
+/// forgives earlier failures.
+///
+/// One value rather than two adjacent `Duration` parameters, because those
+/// are swappable at every call site and the compiler would never notice.
+#[derive(Debug, Clone, Copy)]
+struct Retrying {
+    /// How long to wait between attempts.
+    wait: Duration,
+    /// A stint that ran at least this long resets the count.
+    forgiven_after: Duration,
+}
+
+impl Retrying {
+    /// A retry policy: wait this long between attempts, forgive after that.
+    const fn new(wait: Duration, forgiven_after: Duration) -> Self {
+        Self {
+            wait,
+            forgiven_after,
+        }
+    }
+}
+
 /// Run something that owns a resource, rebuilding it when it fails.
 ///
 /// `build` makes the resource, `work` uses it until it returns. A `work` that
 /// returns `Ok` has finished on purpose and is not restarted; one that returns
 /// `Err` is a failure, and the stage tries again up to [`RETRIES`] times before
-/// saying so and stopping.
+/// saying so and stopping. A stint that ran [`RECOVERED_AFTER`] first gets a
+/// fresh budget — see that constant for why.
 ///
 /// This is principle 8 with a function signature: recover, and say so loudly.
 fn keep_going<R, B, W, E>(
@@ -291,16 +323,24 @@ fn keep_going<R, B, W, E>(
     W: FnMut(R) -> Result<(), E>,
     E: std::fmt::Display,
 {
-    keep_going_every(name, shared, tell, BEFORE_RETRYING, build, work);
+    keep_going_every(
+        name,
+        shared,
+        tell,
+        Retrying::new(BEFORE_RETRYING, RECOVERED_AFTER),
+        build,
+        work,
+    );
 }
 
-/// [`keep_going`] with the wait between attempts given, so a test does not
-/// have to spend ten seconds proving a stage gives up.
+/// [`keep_going`] with the retry policy given, so a test does not have to
+/// spend ten seconds proving a stage gives up, or a minute proving one is
+/// forgiven.
 fn keep_going_every<R, B, W, E>(
     name: &'static str,
     shared: &Shared,
     tell: &Reporter,
-    patience: Duration,
+    retrying: Retrying,
     build: B,
     mut work: W,
 ) where
@@ -310,6 +350,7 @@ fn keep_going_every<R, B, W, E>(
 {
     let mut tries = 0_u32;
     while !shared.stopping() {
+        let stint = Instant::now();
         let outcome = build().and_then(&mut work);
         match outcome {
             Ok(()) => {
@@ -317,6 +358,9 @@ fn keep_going_every<R, B, W, E>(
                 return;
             }
             Err(why) => {
+                if stint.elapsed() >= retrying.forgiven_after {
+                    tries = 0;
+                }
                 tries = tries.saturating_add(1);
                 if tries > RETRIES || shared.stopping() {
                     tracing::error!(stage = name, %why, "giving up");
@@ -331,7 +375,7 @@ fn keep_going_every<R, B, W, E>(
                     stage: name,
                     why: why.to_string(),
                 });
-                std::thread::sleep(patience);
+                std::thread::sleep(retrying.wait);
             }
         }
     }
@@ -450,7 +494,7 @@ mod tests {
             "test",
             &shared,
             &tell,
-            Duration::ZERO,
+            Retrying::new(Duration::ZERO, Duration::from_secs(60)),
             move || {
                 counting.fetch_add(1, Ordering::Relaxed);
                 Ok::<u32, String>(counting.load(Ordering::Relaxed))
@@ -488,7 +532,7 @@ mod tests {
             "test",
             &shared,
             &tell,
-            Duration::ZERO,
+            Retrying::new(Duration::ZERO, Duration::from_secs(60)),
             || Ok::<(), String>(()),
             |()| Err("the device is gone".to_owned()),
         );
@@ -497,6 +541,51 @@ mod tests {
         assert!(
             said.iter().any(|one| matches!(*one, Event::Stopped { .. })),
             "it gave up in silence: {said:?}"
+        );
+    }
+
+    /// A stage that runs healthily between failures gets its budget back.
+    /// Without this the count was cumulative for the life of the process, and
+    /// five sleep/wake glitches across a month added up to a permanent stop.
+    #[test]
+    fn a_long_stint_forgives_the_earlier_failures() {
+        use std::sync::atomic::AtomicU32;
+
+        let shared = Shared::new();
+        let (to, events) = crate::link::news::<Event>();
+        let tell = Reporter::new(to);
+
+        // Every stint runs longer than the forgiveness threshold and then
+        // fails -- twice the budget's worth of times -- before finishing.
+        // If failures accumulated, it would give up half way.
+        let stints = Arc::new(AtomicU32::new(0));
+        let counting = Arc::clone(&stints);
+        keep_going_every(
+            "test",
+            &shared,
+            &tell,
+            Retrying::new(Duration::ZERO, Duration::from_millis(5)),
+            || Ok::<(), String>(()),
+            move |()| {
+                std::thread::sleep(Duration::from_millis(10));
+                let so_far = counting.fetch_add(1, Ordering::Relaxed) + 1;
+                if so_far <= RETRIES * 2 {
+                    Err("a nightly glitch".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+
+        assert_eq!(
+            stints.load(Ordering::Relaxed),
+            RETRIES * 2 + 1,
+            "healthy stints were billed against the lifetime budget"
+        );
+        let said = events.take_ready();
+        assert!(
+            !said.iter().any(|one| matches!(*one, Event::Stopped { .. })),
+            "it gave up despite recovering every time: {said:?}"
         );
     }
 }
