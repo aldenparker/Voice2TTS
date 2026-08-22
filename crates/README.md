@@ -6,10 +6,18 @@ The 0.8 rewrite. `RUST_REWRITE.md` at the repository root says *why*; this says
 ## Layout
 
 ```
-crates/core     modes, settings, the speech plan, substitution rules
-crates/audio    capture, playback, resampling, device enumeration
-crates/models   Whisper, translation, Piper, VAD, Japanese phonemisation
+crates/core     modes, settings, the speech plan, substitution rules,
+                hotkeys, cable names, versions -- and no I/O at all
+crates/audio    capture, playback, resampling, device enumeration, the
+                loopback tone that proves a cable carries audio
+crates/models   Whisper, translation, Piper, VAD, Japanese phonemisation,
+                everything downloadable, and the CUDA question
+crates/engine   the stage graph, where things live on disk, and the one
+                function that turns settings into running threads
+crates/ui       the window and the tray. Its lints are RELAXED, and that
+                is the reason it is a crate -- see below.
 crates/app      the binary: wiring, logging, command line
+packaging/      the Windows installer script and the Linux desktop entry
 legacy/         the 0.7 Python app. A catalogue of features and measured
                 facts -- not a specification, and not run. Deleted before
                 this branch merges back.
@@ -19,8 +27,19 @@ legacy/         the 0.7 Python app. A catalogue of features and measured
 what was actually measured; treat *how* it does it as one answer among several,
 and usually one shaped by what Python made easy.
 
-`engine`, `platform` and `ui` get created when there is something to put in
-them. An empty crate is a file you have to read past.
+### Why `ui` has its own lints
+
+`slint::include_modules!()` pastes tens of thousands of lines of generated code
+into whichever crate calls it: indexing, casts, wildcard matches, `pub` items
+with no documentation. No generator is going to satisfy three tenets it has
+never heard of, and `wildcard_enum_match_arm` is `forbid` at the workspace root,
+which by design has no exception.
+
+The choice was to weaken the tenets everywhere or to draw a line the compiler
+enforces. `crates/ui/Cargo.toml` is that line. Nothing in there is allowed to
+hold a decision — it renders `Plan` and hands every choice back to `engine` —
+so the relaxed lints cover code that cannot be wrong about anything the rest of
+the app cares about.
 
 ## The one rule
 
@@ -44,6 +63,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps --open             # the docs are half the point
 cargo check -p voice2tts-core -p voice2tts-audio --target x86_64-unknown-linux-gnu
+```
+
+Two more that are run by hand, because they need hardware or a download:
+
+```bash
+# What a pass over a growing buffer costs, on this machine. The measurement
+# M5's interval comes from; re-run it when the backend or the model changes.
+V2T_MODEL=<a converted whisper directory> V2T_SPEECH=<a wav of speech, 30 s or more> cargo test -p voice2tts-models --test streaming_cost -- --ignored --nocapture
+
+# Whether the virtual cable on this machine actually carries audio. Lists what
+# is here and tries every cable it recognises.
+cargo test -p voice2tts-audio --test loopback_check -- --ignored --nocapture
 ```
 
 Both targets are installed by `rust-toolchain.toml`, so the Linux check runs
@@ -76,8 +107,12 @@ pub fn parse(_text: &str) -> Result<Self, UnknownValue> {
 
 A `todo!()` with a red test beside it is a specification. An empty function with
 a green test is a lie. `cargo test` is therefore **expected to fail** while a
-milestone is open, and `rust.yml` marks those runs with a warning rather than
-failing the branch.
+milestone is open.
+
+That was true through M0–M8 and `rust.yml` carried a `continue-on-error` for it.
+Every milestone is written now, so the flag is gone and the suite is enforced. A
+new milestone that needs it back should put it back deliberately, and take it
+off again on the way out.
 
 **The order still holds now that bodies get written in the same pass.** Types,
 doc comment and failing test first; body second, and only once the test says

@@ -478,7 +478,8 @@ pub(crate) fn run(
 
 /// `voice2tts plan` — what the app would do with the current settings.
 ///
-/// The same [`Plan`] the settings window renders and the bug report carries.
+/// The same [`voice2tts_core::plan::Plan`] the settings window renders and the
+/// bug report carries.
 /// One value, three readers, which is why they can no longer disagree.
 ///
 /// # Errors

@@ -48,13 +48,21 @@ Instead: **each stage is a thread that exclusively owns its resource, and the
 channels between them are typed.**
 
 ```
-Capture ──Window──▶ Segmenter ──Utterance──▶ Recogniser ──Heard──▶
-                                                   │
-    Composer ◀────────────────────────────────────┘
-       │ substitutions, translation, review
-       ▼
-   Spoken ──▶ Synth ──Pcm──▶ Sink ──▶ devices
+Listen ──Utterance──▶ Recognise ──Said──▶ Compose ──ToSpeak──▶ Speak
+                                             │                   ▲
+                                             └──▶ Review ────────┘
+                                                  (only when it is on)
 ```
+
+Four threads, or five when something is being checked before it is spoken.
+Streaming replaces the first two with one: the growing buffer and the model
+reading it are in a tight loop, and a channel between them would carry the same
+audio back and forth twice a second for nothing.
+
+Review is a **stage**, not a callback into a window, and the deadline lives in
+it. 0.7 put the wait in the interface, where `review_timeout_s = 0` meant no
+timeout at all and a dialogue lost behind a game held the pipeline open until
+the app was killed.
 
 What this buys, concretely:
 
@@ -259,110 +267,190 @@ CMake output can be cached in CI. That is the real friction on this axis.
 **Prerequisites on this machine:** CMake, Ninja, the Desktop development with
 C++ workload, and the CUDA toolkit. None are installed yet.
 
-### M1 — `core`
+### M1 — `core` ✅ **DONE**
 
 Everything that decides what the app will do, with no I/O and no threads.
 
-- settings: `RawConfig` → `parse()` → `(Config, Vec<Advice>)`
-- the modes, finished, and the translation enum whose variants carry their data
-- `units`: the validated newtypes, extended as the domain needs them
-- languages: an enum of what we support, not a string
+- settings: `RawSettings` → `parse()` → `(Settings, Vec<Advice>)`
+- the modes, and the translation enum whose variants carry their data
+- `units`: the validated newtypes
+- languages: an enum of twenty, not a string
 - substitution rules, compiled and applied
 - `plan::build()` — the single owner of every language question
 - `Fault` and `Advice`
 
-**Exit:** `cargo test -p voice2tts-core` green, and a mode-matrix test over every
-combination of trigger × recognition × translation × model kind × voice language
-asserting the plan is coherent, every serious advice names a place to fix it,
-and no combination produces wrong output quietly. That test is the 0.7 asset
-worth porting first; it caught three shipped bugs.
+**Exit met.** `core` has no dependency of ours and 167 tests that need nothing
+downloaded. The mode matrix covers 7,290 combinations of trigger × recognition
+× translation × model kind × voice language and asserts that every serious
+piece of advice names a page that fixes it.
 
-### M2 — Offline speech
+**Found on the way:** substitutions were a fixed point and turned "20 degrees"
+into "20 degrees celsius celsius celsius". One ordered pass, and the tests were
+rewritten to say so. Sentence splitting mishandled `e.g.` and did not split
+Japanese `。` at all.
+
+### M2 — Offline speech ✅ **DONE**
 
 `models` wraps the engines. No devices, no threads.
 
 - `voice2tts transcribe in.wav` → text
 - `voice2tts say "hello" --out out.wav`
-- voice catalogue: what is installed, what is available, download and verify
-- tracing set up, to console and a rotating file
+- the voice catalogue and the downloadable library, verified
+- tracing, to the console and a rotating file
 
-**Exit:** both commands work on both platforms from a clean data directory.
+**Exit met** on Windows. Both commands run from a clean data directory, and
+`voice2tts setup` fetches what the binary cannot carry.
 
-### M3 — The stage graph ⟵ **the architectural centrepiece**
+**Found on the way, and each cost an afternoon:**
+
+- `piper-rs` cannot open the Japanese voice at all, so synthesis is driven
+  directly — the same conclusion M0 reached about `ct2rs` and Whisper.
+- espeak-ng is **not thread-safe** and its "Failed to set voice" means the data
+  directory is missing `lang/`. Both now have a written answer.
+- espeak cannot read kanji: 私は東京に行きます came out as "Chinese letter ha
+  Chinese letter". `jpreprocess` supplies the reading, compiled in, which
+  deletes 0.7's Japanese add-on and the class of bug that produced three of the
+  last four reports.
+- `en-gb` is not an espeak voice name. There is a base-language fallback now.
+
+### M3 — The stage graph ✅ **DONE** ⟵ *the architectural centrepiece*
 
 - `audio`: capture, playback, resampling, device enumeration, liveness
 - the stage threads and their typed channels, with per-link backpressure
 - Silero endpointing
-- the supervisor, typestate lifecycle, working-state enum
+- typestate lifecycle, working state on the event channel
 
-**Exit:** `voice2tts run --headless` speaks into a chosen output device on both
-platforms; unplugging a device is noticed and reported; killing a stage is
-recovered from.
+**Exit met.** `voice2tts run` speaks into a chosen device; a device going away
+is reported and recovered from; a stage that cannot be rebuilt says so and the
+graph shuts down cleanly.
 
-### M4 — Translation
+**Found on the way — three bugs only running it could find:**
+
+- The listen loop rebuilt a 256-tap sinc resampler every 16 ms. The microphone
+  reported "a buffer underrun or overrun occurred", which is a message about the
+  symptom. `resample::Stream` builds it once.
+- A WASAPI glitch was treated as a dead device. `is_fatal` is written as
+  `!matches!(recoverable…)` because `cpal::ErrorKind` is `#[non_exhaustive]` and
+  this workspace forbids the wildcard arm.
+- `Sink::play` overflowed and lost 49,302 samples of a sentence. Feeding is
+  paced against a deadline now.
+
+### M4 — Translation ✅ **DONE**
 
 - Marian chains, routing, pivots
 - both methods — a downloaded chain, or the recogniser itself — driven by the
-  plan, with the "both at once" state unrepresentable
+  plan, with "both at once" unrepresentable
 - source and target substitution rules either side of it
 
-**Exit:** English → German and English → Japanese end to end, and the mode
-matrix extended to cover the routes.
+**Exit met.** English → German and English → Japanese end to end, and the
+missing-pair case reports both consequences rather than one.
 
-### M5 — Streaming recognition
+**Found on the way:** Marian silently dropped every sentence after the first, so
+the chain splits with `core::sentences` and translates one at a time. And
+`ct2rs::Whisper::generate` hard-codes the `<|transcribe|>` token — the translate
+task is simply unreachable through it, which is why `models::whisper` drives the
+model directly.
 
-The second recognition mode: recognise while someone is still talking.
-LocalAgreement-2 — a phrase is spoken only once two consecutive passes agree.
+### M5 — Streaming recognition ✅ **DONE**
 
-Re-measure rather than inherit: 0.7 found 0.5 s intervals, ~0.5× realtime cost,
-and no GPU benefit. Those were measured against Python's overhead.
+LocalAgreement-2: a phrase is spoken only once two consecutive passes agree.
 
-**Exit:** measured latency and CPU on both platforms, written down; degrades to
-sentence mode under load and says so.
+**Exit met on Windows**, and the numbers are in `core::streaming`. One pass over
+a buffer, `base.en`, int8, sixteen threads:
 
-### M6 — The interface
+| buffer | `base.en` | `small` |
+|---|---|---|
+| 2 s | 420 ms | 1226 ms |
+| 10 s | 570 ms | 1665 ms |
+| 30 s | 959 ms | 2794 ms |
 
-Slint. Chosen over Iced despite Iced's better architecture, because IME has to
-work — an app whose flagship feature is Japanese cannot ship a text box that
-cannot accept Japanese.
+Read as a line that is a fixed cost plus a marginal one: `base.en` is ~400 ms +
+19 ms per second of buffer, `small` ~1200 ms + 56 ms. The fixed part is
+Whisper's own — every buffer is padded to the thirty seconds its encoder was
+trained on — so **a pass over two seconds costs almost as much as a pass over
+twenty**. The interval is therefore one second rather than the half-second 0.7
+used, because that is what a pass can actually fit inside. `small` does not
+stream on this machine and says so instead of pretending.
 
-- settings, organised by mode rather than by module
-- tray icon and menu
-- type-to-speak, clipboard speak, review-before-speaking
-- history
-- the plan rendered here, in the settings window, and in the bug report from one
-  source
+**The finding was not about streaming at all.** The first numbers were four to
+ten times worse and nothing in the module was wrong: `ct2rs` builds CTranslate2
+with no oneDNN and no OpenMP, and CTranslate2 uses four threads when nobody says
+otherwise. Two feature flags and one `Config` field took thirty seconds of
+buffer from 8219 ms to 959 ms. `models::threads` has the table.
 
-**Exit:** every setting reachable without editing a file; the settings window
-and the log agree about the plan because they render the same value.
+### M6 — The interface ✅ **DONE**
 
-### M7 — Platform integration
+Slint, in a crate of its own so the generated code cannot weaken the tenets
+anywhere else.
 
-- global hotkeys, including the Wayland portal path and its honest fallback
-- virtual microphone: detect on Windows, create on Linux
-- autostart, single instance, DPI
-- first-run setup
+- settings organised by mode: Speak, Speaking, Translation, Voice, Recognition,
+  Devices, Rules, Advanced
+- tray icon and menu — Slint 1.17 has `SystemTrayIcon`, so that is one platform
+  crate we do not own
+- type-to-speak, clipboard speak, review-before-speaking, history
+- the plan rendered along the bottom of every page
+
+**Exit met.** Every setting is reachable without editing a file, and the window
+renders `Plan::facts()` — the same value the terminal prints and the bug report
+carries. There is no `.en` check in the window and no second opinion about what
+the app is doing.
+
+**Found by driving it:** each field of a substitution rule builds its value from
+the other three and reads them from the model, so a row that is not written back
+means typing in the second box wipes out the first.
+
+### M7 — Platform integration ✅ **DONE on Windows**
+
+- global hotkeys: talk, clipboard and stop, as `{ modifiers, key }`
+- the virtual cable: recognised by name, and **proved** by playing 997 Hz into
+  it and listening for that bin on the other side
+- autostart, single instance, `--hidden`
+- first-run setup, in the window
 - the diagnostics report
 
-**Exit:** a fresh user on either platform reaches working speech without reading
-documentation.
+**Exit met on Windows:** a fresh data directory opens the window, says what is
+missing, fetches it in one button, chooses the voice it fetched, and reaches a
+plan with no problems in it. **Not verified on Linux** — see below.
 
-### M8 — Packaging and updates
+**Found by building the loopback check:** the microphone in the settings on this
+machine was delivering exact zeros. A quiet room never does, so `core::silence`
+now says so after three seconds rather than letting the window sit there saying
+"listening" while somebody talks.
 
-- Windows: Inno Setup. One installer — there is no CPU/CUDA variant to pick.
+**Still to do here:** creating a null sink on Linux (`pactl load-module`), and
+the Wayland portal path for global shortcuts. `global-hotkey` handles X11; under
+Wayland it needs the portal, and the honest fallback is to say the keys will not
+work rather than to bind nothing.
+
+### M8 — Packaging and updates ✅ **DONE, unverified**
+
+- Windows: one Inno Setup installer, per-user, no elevation
 - Linux: `.deb`, `.rpm`, AppImage. **Not Flatpak** — its sandbox fights both
-  PipeWire device creation and global shortcuts.
-- the CUDA runtime libraries: an in-app fetch on Windows, documented distro
-  packages on Linux
-- the updater
-- release workflow gating on the full test suite
+  PipeWire device creation and global shortcuts
+- the CUDA runtime: `voice2tts cuda --get` fetches cuBLAS and cuDNN from
+  NVIDIA's own wheels, verified against the digests the index publishes
+- the updater: it **refuses** a release with no `.sha256` beside its installer,
+  and never runs what it downloads
+- `release.yml` gates everything on a green verify job
 
-**Exit:** a clean VM of each platform installs, runs, and updates — and a
-Windows VM with no CUDA anywhere runs on CPU without complaint.
+**Exit not met, and cannot be from here.** None of the packaging can be built or
+run on this machine: no Inno Setup, no Linux, no CUDA build, no card to try one
+on. Everything is written and none of it has been executed. That is the honest
+state and it is the first thing M9 has to fix.
 
 ### M9 — 0.8.0
 
-Beta on real hardware, then release.
+Beta on real hardware, then release. What has to happen first:
+
+1. **Linux, at all.** Nothing in 0.8 has run on it. The workspace type-checks
+   for the target; that is not the same claim.
+2. **The installers.** Build them, install from them on a clean VM of each
+   platform, and update from one release to the next.
+3. **A CUDA build.** Compile with the feature, run `voice2tts cuda --get`, and
+   check that `models::cuda` says yes and that a model reaches the device.
+4. **Speech.** Every microphone test here was typed, pasted or synthesised —
+   nothing has been said into a microphone and heard come out.
+5. **`legacy/` deleted**, and `RUST_REWRITE.md` folded into this document.
 
 ---
 
@@ -383,42 +471,57 @@ Every legacy module, and where it goes. Nothing is dropped silently.
 | `plan` | M1 | promoted: the pipeline can only start from one |
 | `config`, `modes` | M1 | parse-don't-validate; own file, nothing imported |
 | `pipeline` | M3 | **dissolved** into stages; there is no such object |
-| `hotkey` | M7 | plus the Wayland portal |
+| `hotkey` | M7 | `{ modifiers, key }`; the Wayland portal is still to do |
 | `clipboard`, `speakbox` | M6 | |
-| `cable`, `loopback` | M7 | asymmetric: create on Linux, detect on Windows |
+| `cable`, `loopback` | M7 | recognised by name and **proved** with a 997 Hz tone; creating one on Linux is still to do |
 | `app`, `gui`, `wizard`, `theme`, `icon` | M6, M7 | Slint |
 | `updater`, `net` | M8 | `net` mostly disappears with the packs |
 | `diagnostics`, `logging_setup` | M7, M2 | diagnostics renders the plan |
 | `paths`, `platform_win` | M3, M7 | `directories`, one trait per capability |
-| `perf` | M7 | inside diagnostics |
+| `perf` | M7 | inside the bug report |
 | `jppack`, `probe`, `cuda` | **gone** | Japanese compiles in; nothing to prove at runtime |
-| `gpupack` | M8, much smaller | CUDA is compiled in and loaded at runtime; only the NVIDIA runtime libraries are fetched, and only on Windows |
+| `gpupack` | M8, much smaller | CUDA is compiled in and loaded at runtime; `models::cuda` asks the loader rather than looking for files |
 | `profiles` | **backlog** | three-quarters built in 0.7; comes back designed or not at all |
 | `recorder`, `dataset`, `prompts`, `training`, `checkpoints`, `studioui`, `studiopack` | **0.9** | the Voice Studio |
 | `designer`, `dsp`, `v2tvoice` | **0.9** | voice design; depends on the Studio's model handling |
 
 ---
 
-## Risks
+## Risks, and what happened to each
 
-1. **`ort` is a release candidate.** 2.0 has been in RC a long while and is what
-   everyone uses, but a pre-release is a load-bearing dependency for synthesis
-   and voice detection both. Mitigation: it sits behind the `models` crate, so
-   a change lands in one place.
-2. **M6 never ends.** GUI work always overruns and Slint is unfamiliar.
-   Mitigation: M3 ships a usable headless binary, so a stalled interface still
-   leaves something that works.
-3. **Two Linux audio stacks.** PipeWire is the future, PulseAudio and bare ALSA
-   are the present. Target PipeWire, degrade to Pulse, document that bare ALSA
-   gets no virtual mic.
-4. **Wayland push-to-talk is unsolvable on wlroots.** Product answer, above.
-5. **CUDA build time.** Compiling CTranslate2 with `nvcc` across SM
-   architectures is slow, and it is on the critical path of every clean build.
-   Mitigation: cache the CMake output in CI, `cuda-small-binary`, and measure it
-   at M0 so the number is known rather than discovered.
-6. **A substituted dependency is subtly worse** — `cpal` device enumeration,
-   `rubato` resampling. Mitigation: measure at M3 and M5 rather than assuming
-   0.7's numbers carry.
+1. **`ort` is a release candidate.** Still true, still behind the `models`
+   crate. It has caused nothing.
+2. **M6 never ends.** It did not. Slint's `SystemTrayIcon` (1.17) removed a
+   whole platform crate, and the window is one file of markup plus a shell that
+   only renders. The thing that made it tractable was having nothing to decide
+   in it.
+3. **Two Linux audio stacks.** Untouched: no Linux run has happened. `cpal`
+   picks the stack; `core::cable` recognises a null sink by name; creating one
+   is not written.
+4. **Wayland push-to-talk is unsolvable on wlroots.** Unchanged, and now the
+   only known hole in M7. `global-hotkey` covers X11; the portal path is not
+   written and the fallback must *say* the keys will not work.
+5. **CUDA build time.** Not re-measured this pass — no CUDA build was made.
+   M0's 10 m 43 s stands.
+6. **A substituted dependency is subtly worse.** This is the one that bit, and
+   not in the place expected. `rubato` and `cpal` were fine. `ct2rs` was not:
+   it builds CTranslate2 with no oneDNN and no OpenMP, which made recognition
+   four to ten times slower than the Python it replaces — and nothing said so,
+   because a slow answer is still an answer. Two feature flags fixed it. The
+   lesson is the one M0 was for: **measure the substitute, do not assume the
+   wrapper ships the same build the original did.**
+
+### New, found this pass
+
+7. **A binary of 156 MB.** One file, statically linked: CTranslate2, oneDNN,
+   espeak-ng, a 50 MB Japanese dictionary and a GUI toolkit. Stripping symbols
+   changes nothing — it is what is in it, not what describes it. That is the
+   one-binary decision showing up on the disk, and it is the trade that deletes
+   0.7's five add-on packs. Worth a decision before release rather than a
+   surprise after one.
+8. **Nothing has been said into a microphone.** Every end-to-end test in this
+   pass was typed, pasted or synthesised. The path from a real voice to a real
+   virtual cable is the one thing 0.8 has never done.
 
 ---
 

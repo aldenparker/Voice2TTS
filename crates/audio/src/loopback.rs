@@ -18,7 +18,7 @@
 //! chose by mistake, and a room is never silent. Loudness would call a
 //! keyboard, a fan or a passing car a working cable.
 //!
-//! So this measures one frequency. [`TONE`] is 997 Hz — deliberately not a
+//! So this measures one frequency: `TONE`, which is 997 Hz — deliberately not a
 //! round number and not a harmonic of 50 or 60 Hz mains hum, so nothing in an
 //! ordinary room lands on it.
 

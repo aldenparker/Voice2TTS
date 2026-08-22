@@ -78,7 +78,7 @@ impl Onnx {
     ///
     /// In order: `ORT_DYLIB_PATH`, beside the executable, `lib/` beside the
     /// executable, and the data directory the caller passes — which is where
-    /// [`fetch`] puts it on a machine where the installer did not.
+    /// [`fetch()`] puts it on a machine where the installer did not.
     ///
     /// Deliberately **not** the system search path. A version we did not ship
     /// is a version we have not tested, and finding one by accident is how a

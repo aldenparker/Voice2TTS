@@ -36,7 +36,7 @@
 //! And it would not even be faster. Thirty-two threads measured *worse* than
 //! sixteen on the long buffers above. There is nothing to give up.
 //!
-//! [`CAP`] is therefore a ceiling on the *automatic* answer only. Somebody who
+//! `CAP` is therefore a ceiling on the *automatic* answer only. Somebody who
 //! wants the whole machine says so, and gets it.
 
 use std::num::NonZeroUsize;
