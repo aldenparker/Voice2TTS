@@ -42,12 +42,21 @@
 //! The echo of a reference sample reaches the microphone after the output
 //! latency, the air, and the input latency — tens of milliseconds, always
 //! later than the tap. So the two streams are paired sample for sample from
-//! when the [`Canceller`] starts, the filter tail absorbs that delay, and two
-//! things keep them paired: the microphone's frames wait for their reference
-//! frames (briefly — the callback delivers in bursts) and a reference that
-//! runs more than a second ahead has come apart from a stalled listener and
-//! is trimmed back. Both are counted, because silent drift is a canceller
-//! that has quietly stopped cancelling.
+//! the lap the reference first arrives, the filter tail absorbs that delay,
+//! and two things keep them paired: the microphone's frames wait for their
+//! reference frames (briefly — the callback delivers in bursts) and a
+//! reference that runs more than a second ahead has come apart from a stalled
+//! listener and is realigned. Both are counted, because silent drift is a
+//! canceller that has quietly stopped cancelling.
+//!
+//! The one fact every alignment decision rests on: both rings are drained
+//! at the same instant, once per lap of the listening loop. Whatever each
+//! holds when it is drained therefore ends *now*, and two queues that end at
+//! the same moment are aligned at their tails. The first version aligned a
+//! returning reference by its head — flushing the microphone down to two
+//! frames and pairing them with the oldest reference — which put the
+//! reference ahead by the length of the lap, a negative delay no filter tail
+//! reaches, for the rest of the session. Everything below aligns tails.
 
 use std::collections::VecDeque;
 use std::ffi::c_int;
@@ -93,6 +102,14 @@ const SAMPLING_RATE_REQUEST: c_int = 24;
 /// it to the generated binding.
 const ECHO_STATE_REQUEST: c_int = 24;
 
+/// speexdsp's request code for turning the preprocessor's denoiser off.
+///
+/// On by default, and not wanted: the preprocessor is here for residual echo
+/// suppression, and a denoiser that runs only once something has been played
+/// would give the recogniser two different microphones in one session — raw
+/// before the first sentence, denoised ever after.
+const DENOISE_REQUEST: c_int = 0;
+
 /// How much played audio the reference ring holds before the listener has to
 /// read it: five seconds at 96 kHz, two and a half at 192.
 ///
@@ -101,7 +118,11 @@ const ECHO_STATE_REQUEST: c_int = 24;
 const REFERENCE_CAPACITY: usize = 96_000 * 5;
 
 /// How far ahead of the microphone the reference may run before the two have
-/// plainly come apart and it is trimmed back: one second at 16 kHz.
+/// plainly come apart and it is realigned: one second at 16 kHz.
+///
+/// Realigned, not "trimmed to a second": the first version kept the newest
+/// second of reference, which left it a second ahead — as uncancellable as
+/// the surplus it threw away.
 const FAR_AHEAD: usize = 16_000;
 
 /// How long the microphone's frames wait for reference frames before being
@@ -173,11 +194,13 @@ impl Tap {
 
     /// Take the tap for one callback's worth of writing.
     ///
-    /// **The real-time path.** The lock is tried, not taken: the only other
-    /// holder is a sink being rebuilt after a device change, so a `None` here
-    /// is a burst of reference lost during that change — count it with
-    /// [`Tap::missed_by`] rather than waiting, because the audio thread must
-    /// never wait.
+    /// **The real-time path.** The lock is tried, not taken, because the audio
+    /// thread must never wait. Nothing else holds it while a sink is running
+    /// — [`Canceller::new`] locks the *other* end, and the speaking stage
+    /// drops a sink before it opens the next — so a `None` here is not
+    /// expected today; it is counted with [`Tap::missed_by`] all the same,
+    /// because a burst of reference lost silently is the canceller cancelling
+    /// against the wrong alignment with nothing to show for it.
     #[must_use]
     pub fn begin(&self) -> Option<TapWriter<'_>> {
         self.into.try_lock().ok().map(|into| TapWriter {
@@ -195,7 +218,8 @@ impl Tap {
     /// How many played samples never reached the reference, in total.
     ///
     /// Every one is a moment the canceller was cancelling against the wrong
-    /// alignment, so a climbing count is worth a log line.
+    /// alignment. The [`Canceller`] logs it when it climbs, beside its own
+    /// counts; this is for a test or a report.
     #[must_use]
     pub fn missed(&self) -> u64 {
         self.missed.load(Ordering::Relaxed)
@@ -299,6 +323,8 @@ pub struct Canceller {
     starved: usize,
     /// Reference samples thrown away because they ran too far ahead.
     trimmed: usize,
+    /// The tap's missed count as last logged, so a climb is said once.
+    missed_said: u64,
     /// Where the two streams stand with each other.
     pairing: Pairing,
 }
@@ -346,6 +372,7 @@ impl Canceller {
             near: VecDeque::new(),
             starved: 0,
             trimmed: 0,
+            missed_said: 0,
             pairing: Pairing::Silent,
         })
     }
@@ -368,15 +395,20 @@ impl Canceller {
         let mut cleaned = Vec::with_capacity(self.near.len());
 
         if self.pairing == Pairing::Adrift && self.far.len() >= FRAME {
-            // The reference is back. The backlog waited for a reference that
-            // never came, so it pairs with nothing — flush it against
-            // silence and let fresh pair with fresh. The filter re-adapts in
-            // about a second.
+            // The reference is back. Both queues were drained this instant,
+            // so both END now: whatever the microphone holds beyond the
+            // reference's length was captured before the reference started
+            // again, pairs with nothing, and is flushed against silence so
+            // that the two tails line up. Flushing the microphone down to two
+            // frames instead -- the first version -- paired its newest frames
+            // with the reference's oldest, a whole lap apart. The filter
+            // re-adapts in about a second.
             tracing::warn!(
                 backlog = self.near.len(),
+                reference = self.far.len(),
                 "the reference is back; realigning the echo canceller"
             );
-            while self.near.len() > FRAME.saturating_mul(2) {
+            while self.near.len() > self.far.len().saturating_add(FRAME) {
                 self.frame_against_silence(&mut cleaned);
             }
             self.pairing = Pairing::Paired;
@@ -406,16 +438,21 @@ impl Canceller {
             }
         }
 
-        let ahead = self.far.len().saturating_sub(FAR_AHEAD);
+        let ahead = self
+            .far
+            .len()
+            .saturating_sub(self.near.len().saturating_add(FAR_AHEAD));
         if ahead > 0 {
-            // More reference than a second of unmatched microphone: the two
-            // have come apart, most likely across a capture stall. Keep the
-            // newest second and note what was thrown.
-            self.far.drain(..ahead);
-            self.trimmed = self.trimmed.saturating_add(ahead);
+            // A second more reference than microphone: the two have come
+            // apart, most likely across a capture stall. Both end now, so
+            // the surplus at the reference's head is what the microphone
+            // never heard -- thrown, counted, and the tails line up again.
+            let surplus = self.far.len().saturating_sub(self.near.len());
+            self.far.drain(..surplus);
+            self.trimmed = self.trimmed.saturating_add(surplus);
             tracing::warn!(
-                trimmed = ahead,
-                "the reference ran ahead of the microphone and was trimmed"
+                trimmed = surplus,
+                "the reference ran ahead of the microphone and was realigned"
             );
         }
         cleaned
@@ -452,6 +489,24 @@ impl Canceller {
         if played.is_empty() {
             return;
         }
+        // Paired from the lap the reference first arrives, before the
+        // resampler has anything to say: it withholds its first chunk (a
+        // thousand device-rate samples, twenty-odd milliseconds), and the
+        // first version began queueing the microphone only when that chunk
+        // came out, so the reference led by those milliseconds plus the lap
+        // -- margin taken from a latency budget that is tens of milliseconds
+        // to begin with.
+        if self.pairing == Pairing::Silent {
+            self.pairing = Pairing::Paired;
+        }
+        let missed = self.reference.missed.load(Ordering::Relaxed);
+        if missed > self.missed_said {
+            self.missed_said = missed;
+            tracing::warn!(
+                missed,
+                "the tap missed played samples; the canceller's alignment slipped by that much"
+            );
+        }
         let rate = self.reference.rate.load(Ordering::Relaxed);
         if rate != self.at_rate {
             // Logged here, at the change, so an unusable rate is said once
@@ -464,12 +519,7 @@ impl Canceller {
         };
         match resampling.feed(&played) {
             Ok(brought) => {
-                if !brought.is_empty() {
-                    if self.pairing == Pairing::Silent {
-                        self.pairing = Pairing::Paired;
-                    }
-                    self.far.extend(brought);
-                }
+                self.far.extend(brought);
             }
             Err(why) => {
                 tracing::error!(
@@ -601,6 +651,12 @@ impl Speex {
         // long as each other, inside this struct.
         let _state_was_known =
             unsafe { speex_preprocess_ctl(preprocess, ECHO_STATE_REQUEST, echo.cast()) };
+        let mut denoise_off: c_int = 0;
+        // SAFETY: `preprocess` was just checked non-null, and this request
+        // reads one `c_int` through the pointer, which `denoise_off` is.
+        let _denoise_was_known = unsafe {
+            speex_preprocess_ctl(preprocess, DENOISE_REQUEST, (&raw mut denoise_off).cast())
+        };
         Some(Self { echo, preprocess })
     }
 
@@ -790,6 +846,94 @@ mod tests {
             "only {came_out} of {fed} samples came back out"
         );
         assert!(canceller.starved() > 0, "the starvation was never counted");
+    }
+
+    /// The reference went away and came back in one long lap -- a pass of
+    /// the recogniser held the listening thread -- and both queues were
+    /// drained at the lap's end. They end together, so they are paired
+    /// tail to tail: nothing is left leading.
+    #[test]
+    fn a_returning_reference_is_paired_tail_to_tail() {
+        let (tap, reference) = pair();
+        tap.opened_at(SampleRate::recognition());
+        let mut canceller = Canceller::new(reference).expect("speexdsp allocates");
+
+        // Paired: a second of each.
+        {
+            let mut writer = tap.begin().expect("nothing else holds the tap");
+            for _ in 0..16_000_usize {
+                writer.played(0.1);
+            }
+        }
+        let _paired = canceller.cancel(&vec![0.05_f32; 16_000]);
+        assert_eq!(canceller.pairing, Pairing::Paired);
+
+        // The sink goes; the microphone carries on until patience runs out.
+        for _ in 0..20_usize {
+            let _alone = canceller.cancel(&vec![0.05_f32; 800]);
+        }
+        assert_eq!(canceller.pairing, Pairing::Adrift);
+
+        // Back, across one three-hundred-millisecond lap: the same amount
+        // played as captured, drained together.
+        {
+            let mut writer = tap.begin().expect("nothing else holds the tap");
+            for _ in 0..4_800_usize {
+                writer.played(0.1);
+            }
+        }
+        let _back = canceller.cancel(&vec![0.05_f32; 4_800]);
+        assert_eq!(canceller.pairing, Pairing::Paired);
+        assert!(
+            canceller.far.len() < FRAME,
+            "the reference leads by {} samples after the realignment",
+            canceller.far.len()
+        );
+    }
+
+    /// Pairing starts the lap the reference first arrives, not the lap the
+    /// resampler first lets a chunk through: at a device rate the first
+    /// thousand samples are withheld, and the microphone queued from then on
+    /// would already be twenty milliseconds behind.
+    #[test]
+    fn pairing_starts_when_the_reference_first_arrives() {
+        let (tap, reference) = pair();
+        tap.opened_at(SampleRate::try_new(48_000).expect("a legal rate"));
+        let mut canceller = Canceller::new(reference).expect("speexdsp allocates");
+        {
+            let mut writer = tap.begin().expect("nothing else holds the tap");
+            for _ in 0..100_usize {
+                writer.played(0.1);
+            }
+        }
+        let cleaned = canceller.cancel(&[0.05_f32; 160]);
+        assert_eq!(canceller.pairing, Pairing::Paired);
+        assert!(
+            cleaned.is_empty(),
+            "the microphone was passed through instead of queued for its reference"
+        );
+    }
+
+    /// A reference more than a second ahead of the microphone is realigned
+    /// to it, not cut back to a second's lead.
+    #[test]
+    fn a_reference_far_ahead_is_realigned_not_left_a_second_ahead() {
+        let (tap, reference) = pair();
+        tap.opened_at(SampleRate::recognition());
+        let mut canceller = Canceller::new(reference).expect("speexdsp allocates");
+        {
+            let mut writer = tap.begin().expect("nothing else holds the tap");
+            for _ in 0..20_800_usize {
+                writer.played(0.1);
+            }
+        }
+        let _cleaned = canceller.cancel(&[0.05_f32; 320]);
+        assert!(
+            canceller.far.len() < FRAME,
+            "{} reference samples still lead the microphone",
+            canceller.far.len()
+        );
+        assert!(canceller.trimmed() > 0, "the realignment was not counted");
     }
 
     fn energy(of: &[f32]) -> f64 {

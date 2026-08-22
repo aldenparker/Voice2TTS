@@ -226,10 +226,11 @@ impl Sink {
                     // The buffer arrives pre-filled with silence, so a frame we
                     // cannot fill is a gap rather than the previous one again.
                     //
-                    // One lock try for the whole callback, not one per sample.
-                    // A miss is a sink being rebuilt underneath us; the
-                    // samples are counted as lost so the canceller's drift
-                    // has a number beside it.
+                    // One lock try for the whole callback, not one per sample,
+                    // and a try because this thread must never wait. Nothing
+                    // else holds the tap while a sink runs -- see `Tap::begin`
+                    // -- so a miss is not expected; it is counted all the same,
+                    // so the canceller's drift has a number beside it.
                     let mut writing = tapping.as_ref().and_then(Tap::begin);
                     if let Some(held) = tapping.as_ref().filter(|_taken| writing.is_none())
                     {
