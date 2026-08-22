@@ -310,11 +310,18 @@ impl Running {
         self.shared.is_speaking()
     }
 
-    /// Stop, and wait for every stage to finish.
+    /// Stop, wait for every stage to finish, and hand back their last words.
     ///
     /// Consumes the session: there is no such thing as a stopped `Running` that
     /// somebody might still call [`Running::say`] on.
-    pub fn stop(mut self) {
+    ///
+    /// The returned events are everything said *while stopping* — most
+    /// importantly the review stage reporting the utterance that was on
+    /// screen as not said. They are emitted after the caller's last read of
+    /// [`Running::news`], so returning them here is the only way they can be
+    /// shown rather than silently dropped.
+    #[must_use = "events emitted while stopping include the review's 'not said'; drop them and it vanished silently"]
+    pub fn stop(mut self) -> Vec<Event> {
         tracing::info!("stopping");
         self.shared.stop();
         // Dropping the head of the graph is what tells each stage in turn to
@@ -336,6 +343,7 @@ impl Running {
             }
         }
         tracing::info!("stopped");
+        self.events.take_ready()
     }
 }
 

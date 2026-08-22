@@ -476,7 +476,14 @@ impl Shell {
     /// Stop the graph and wait for it.
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
-            running.stop();
+            // Said while stopping -- the review reporting its on-screen
+            // utterance as not said, mostly. The history has to carry it;
+            // the modal is already gone with the session.
+            for last in running.stop() {
+                if let voice2tts_engine::events::Event::NotSaid { text, why, .. } = last {
+                    self.trouble = format!("{why}: {text}");
+                }
+            }
         }
         self.review = None;
     }
