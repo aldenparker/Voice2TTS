@@ -74,8 +74,36 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.19
+        id: cuda
+        with:
+          cuda: "12.9.0"
+          method: network
+          # Just enough to compile against. The full toolkit is nine gigabytes
+          # and the runner does not need a profiler.
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "nvrtc", "nvrtc_dev"]'
+
       - name: Build
-        run: cargo build --release --locked
+        # CUDA is on for the shipped binary. `cuda-dynamic-loading` means it is
+        # still ONE binary: cuBLAS is opened by name when a model goes to the
+        # device, so this same file runs on a machine with no NVIDIA anything.
+        #
+        # CUDA_PATH must use FORWARD SLASHES. CMake's legacy `FindCUDA` module
+        # interpolates it into a string and stops with `Invalid character
+        # escape '\P'` on `C:\Program Files\...`. That is twenty minutes to
+        # diagnose and one character to fix.
+        #
+        # CUDA_ARCH_LIST names Blackwell explicitly because that same legacy
+        # module's architecture table stops at CUDA 11.1: left alone it emits
+        # SASS up to 8.6 plus PTX, and every newer card pays a JIT on first
+        # load. `ct2rs` turns an arch of 10.0 or above into an explicit
+        # `-gencode`, which is the only way to reach one.
+        shell: bash
+        run: |
+          export CUDA_PATH="${CUDA_PATH//\\//}"
+          CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0" \
+            cargo build --release --locked --features cuda
 
       # Everything the installer packs, in one directory, so the .iss has one
       # place to look and a hand-run build produces the same thing CI does.
@@ -139,8 +167,18 @@ jobs:
             libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
             fuse libfuse2
 
+      - name: CUDA toolkit
+        uses: Jimver/cuda-toolkit@v0.2.19
+        with:
+          cuda: "12.9.0"
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas-dev", "thrust", "nvrtc", "nvrtc-dev"]'
+
       - name: Build
-        run: cargo build --release --locked
+        # See the Windows job for why the architecture list is written out.
+        run: |
+          CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0" \
+            cargo build --release --locked --features cuda
 
       # Same check as Windows, and for the same reason.
       - name: Everything the binary cannot speak without

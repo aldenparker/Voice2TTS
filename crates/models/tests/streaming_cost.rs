@@ -26,6 +26,7 @@
 #![expect(
     clippy::disallowed_macros,
     clippy::expect_used,
+    clippy::panic,
     reason = "a hand-run measurement whose whole output is stdout"
 )]
 
@@ -69,16 +70,29 @@ fn cost_grows_with_buffer_length() {
             let count = asked.parse::<u16>().expect("a number of threads");
             Threads::Exactly(ThreadCount::try_new(count).expect("1 to 256"))
         });
-    let recogniser =
-        Recogniser::load(&PathBuf::from(&model), ct2rs::Device::CPU, compute, threads)
-            .expect("a converted model");
+    // The processor unless asked otherwise, because that is what every machine
+    // has. `V2T_DEVICE=cuda` is what answers "is the GPU worth it", and the
+    // answer has to be measured on the same recording as the CPU one or it is
+    // not a comparison.
+    let device = match std::env::var("V2T_DEVICE").as_deref() {
+        Ok("cuda") => ct2rs::Device::CUDA,
+        Ok("cpu") | Err(_) => ct2rs::Device::CPU,
+        Ok(other) => panic!("V2T_DEVICE is cpu or cuda, not {other:?}"),
+    };
+    let recogniser = Recogniser::load(&PathBuf::from(&model), device, compute, threads)
+        .expect("a converted model");
 
     let per_second =
         usize::try_from(SampleRate::recognition().into_inner()).unwrap_or(16_000);
     println!();
     println!(
-        "model {model}, {} s of speech, beam 1, CPU, compute {}, threads {}, {} available",
+        "model {model}, {} s of speech, beam 1, {}, compute {}, threads {}, {} available",
         at_rate.duration().as_secs(),
+        if matches!(device, ct2rs::Device::CUDA) {
+            "CUDA"
+        } else {
+            "CPU"
+        },
         compute.as_str(),
         voice2tts_models::threads::resolve(threads),
         std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
