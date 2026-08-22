@@ -83,6 +83,16 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                 let Waited::Got(wanted) = wait_once(inbox, shared) else {
                     break;
                 };
+                // Dropped at the person's request while it waited. Said so,
+                // and the voice moves on to whatever came after the request.
+                if shared.is_discarded(wanted.since()) {
+                    tell.say(Event::NotSaid {
+                        stage: "speak",
+                        text: wanted.text().to_owned(),
+                        why: "dropped at your request".to_owned(),
+                    });
+                    continue;
+                }
 
                 // Set before synthesis, not after: the listener has to stop
                 // feeding the detector before any sound comes out, or the first

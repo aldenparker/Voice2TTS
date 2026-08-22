@@ -268,7 +268,21 @@ impl Recogniser {
             tracing::debug!(seconds = held.as_secs_f32(), "real audio, no words");
             return Ok(Transcript::Silence);
         }
-        Ok(Transcript::Words(text))
+        // A decoder that never found end-of-text repeats its last word until
+        // the length cap. The cap is proportional to the audio now, and what
+        // still gets through is cut to one copy here -- said in the log, not
+        // silently, because it is the model misbehaving and worth knowing
+        // about. See `voice2tts_core::runaway`.
+        let trimmed = voice2tts_core::runaway::cut(&text);
+        if trimmed.removed() > 0 {
+            tracing::warn!(
+                removed = trimmed.removed(),
+                kept = trimmed.text(),
+                seconds = held.as_secs_f32(),
+                "the recogniser ran away repeating itself; the repetition was cut"
+            );
+        }
+        Ok(Transcript::Words(trimmed.into_text()))
     }
 }
 

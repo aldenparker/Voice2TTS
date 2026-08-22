@@ -19,7 +19,7 @@
 //! stage after it learns to finish.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use voice2tts_core::endpoint::Utterance;
@@ -218,7 +218,7 @@ impl ToSpeak {
     }
 }
 
-/// The flags every stage can see: two levels, one latch, and stop.
+/// The flags every stage can see: two levels, one latch, a mark, and stop.
 ///
 /// Deliberately tiny — this is the only shared mutable state in the graph.
 /// `speaking` and `holding` are *levels*: a stage that reads one a tick late
@@ -226,7 +226,10 @@ impl ToSpeak {
 /// would be silence for as long as the key stayed down. `hushing` is a
 /// *latch*: the interface sets it, and the speaking stage consumes it
 /// exactly once, so one press stops one sentence rather than every sentence
-/// after it. `stopping` is one-way and final.
+/// after it. `discarded` is a *mark in time*: everything that entered the
+/// graph before it is dropped by whichever stage holds it, so "drop what is
+/// waiting" empties every queue without a message to each — see
+/// [`Shared::discard_pending`]. `stopping` is one-way and final.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Shared {
@@ -234,6 +237,10 @@ pub struct Shared {
     speaking: Arc<AtomicBool>,
     holding: Arc<AtomicBool>,
     hushing: Arc<AtomicBool>,
+    /// When the graph was built; the origin the discard mark is measured from.
+    epoch: Instant,
+    /// Nanoseconds after `epoch` of the latest discard, or zero for never.
+    discarded: Arc<AtomicU64>,
 }
 
 impl Default for Shared {
@@ -251,7 +258,38 @@ impl Shared {
             speaking: Arc::new(AtomicBool::new(false)),
             holding: Arc::new(AtomicBool::new(false)),
             hushing: Arc::new(AtomicBool::new(false)),
+            epoch: Instant::now(),
+            discarded: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Drop everything that is waiting anywhere in the graph.
+    ///
+    /// The mechanism is a mark in time rather than a message to each stage:
+    /// every item carries when it entered the graph (`since`), and every
+    /// stage that takes one from its inbox checks it against the mark and
+    /// reports it as not said instead of working on it. That covers the
+    /// links, the streaming stage's outbox and the review on screen with one
+    /// rule, and it cannot miss an item that was in flight between two stages
+    /// at the moment the button was pressed. Pair it with [`Shared::hush`]
+    /// for the sentence being spoken right now — this is about what is
+    /// waiting, that is about what is playing.
+    pub fn discard_pending(&self) {
+        let mark = u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        // At least one, because zero means "never".
+        self.discarded.store(mark.max(1), Ordering::Relaxed);
+    }
+
+    /// Whether something that entered the graph at `since` has been discarded.
+    #[must_use]
+    pub fn is_discarded(&self, since: Instant) -> bool {
+        let mark = self.discarded.load(Ordering::Relaxed);
+        if mark == 0 {
+            return false;
+        }
+        let entered = u64::try_from(since.saturating_duration_since(self.epoch).as_nanos())
+            .unwrap_or(u64::MAX);
+        entered < mark
     }
 
     /// Ask every stage to finish.
@@ -534,6 +572,27 @@ mod tests {
         // `Heard`, not `Spoken`: it has not been through the composer yet, and
         // the type is what says so.
         assert_eq!(typed.language().language(), Language::English);
+    }
+
+    /// The discard mark: what entered before it is dropped, what enters
+    /// after it is not, and nothing is dropped before anybody asked.
+    #[test]
+    fn the_discard_mark_divides_before_from_after() {
+        let shared = Shared::new();
+        let before = Instant::now();
+        assert!(!shared.is_discarded(before), "nothing was asked for yet");
+        std::thread::sleep(Duration::from_millis(2));
+        shared.discard_pending();
+        std::thread::sleep(Duration::from_millis(2));
+        let after = Instant::now();
+        assert!(
+            shared.is_discarded(before),
+            "the item that was waiting survived"
+        );
+        assert!(
+            !shared.is_discarded(after),
+            "the item that came later was dropped"
+        );
     }
 
     /// A reporter nobody is reading must never block the audio path.

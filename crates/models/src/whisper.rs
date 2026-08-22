@@ -117,6 +117,20 @@ const TAIL_FRAMES: usize = 200;
 /// characters ever tokenise to.
 const PROMPT_TOKENS_KEPT: usize = 200;
 
+/// The most tokens the decoder may produce for this much audio.
+///
+/// Whisper speaks about three tokens a second of English and up to six of
+/// a denser language; eight a second plus a couple of dozen is a budget
+/// nobody talking reaches, and a decoder that has run away hits it in a
+/// fraction of the time and text it used to spend reaching 448. The first
+/// defence against a runaway; `voice2tts_core::runaway` is the second, for
+/// what gets through.
+#[must_use]
+pub(crate) const fn tokens_for(samples: usize) -> usize {
+    let seconds = samples.div_ceil(HOP * 100);
+    seconds.saturating_mul(8).saturating_add(24)
+}
+
 /// Encoder inputs are rounded up to whole seconds.
 ///
 /// A handful of shapes rather than one per utterance: the allocator and the
@@ -295,9 +309,17 @@ impl Driver {
         let view = StorageView::new(&shape, flat, sys::Device::CPU)
             .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
 
+        // The cap counts the prompt as well as what is generated, so the
+        // prompt's length is added back: a long previous-text prefix must not
+        // eat the budget for the words themselves.
+        let longest = prompt
+            .len()
+            .saturating_add(tokens_for(samples.len()))
+            .min(448);
         let options = WhisperOptions {
             beam_size: usize::from(beam.into_inner()),
             suppress_blank: true,
+            max_length: longest,
             ..WhisperOptions::default()
         };
 
@@ -503,6 +525,21 @@ mod tests {
         assert_eq!(frames_for(28 * second), CHUNK_FRAMES, "capped at the chunk");
         assert_eq!(frames_for(CHUNK_SAMPLES), CHUNK_FRAMES);
         assert_eq!(frames_for(0), 200, "nothing but the tail");
+    }
+
+    /// The token budget grows with the audio and never reaches the decoder's
+    /// own cap for anything shorter than the full window: three seconds of
+    /// speech may not produce a minute of text.
+    #[test]
+    fn the_token_budget_follows_the_audio() {
+        let second = HOP * 100;
+        assert_eq!(tokens_for(0), 24);
+        assert_eq!(tokens_for(3 * second), 48);
+        assert_eq!(tokens_for(10 * second), 104);
+        assert!(
+            tokens_for(30 * second) < 448,
+            "thirty seconds still has a cap"
+        );
     }
 
     /// The whole point. Two tasks, two prompts, and the difference is a token

@@ -603,6 +603,28 @@ impl Shell {
         }
     }
 
+    /// Cut the sentence being spoken; the next one follows.
+    fn hush(&mut self) {
+        match self.running.as_ref() {
+            Some(running) => running.hush(),
+            None => self.state.notice = String::from("Nothing is running."),
+        }
+    }
+
+    /// Cut the sentence being spoken and drop everything waiting behind it.
+    ///
+    /// The graph keeps running. Each dropped item is reported as not said by
+    /// the stage that drops it, so the history shows what was thrown away.
+    fn discard(&mut self) {
+        match self.running.as_ref() {
+            Some(running) => {
+                running.discard();
+                self.state.notice = String::from("Dropped what was waiting.");
+            }
+            None => self.state.notice = String::from("Nothing is running."),
+        }
+    }
+
     /// Stop the graph and wait for it.
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
@@ -1136,6 +1158,28 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         shell.start();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_hush(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.hush();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_drop_waiting(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.discard();
         shell.render(&window);
     });
 

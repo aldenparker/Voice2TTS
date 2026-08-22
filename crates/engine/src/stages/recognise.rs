@@ -55,6 +55,16 @@ pub fn recognise(
                 let Waited::Got(captured) = wait_once(inbox, shared) else {
                     break;
                 };
+                // Dropped before it was recognised: there are no words to
+                // report as not said, so the header carries the fact.
+                if shared.is_discarded(captured.since()) {
+                    tell.say(Event::HeardNothing {
+                        why: "an utterance was dropped before it was recognised, at your \
+                              request"
+                            .to_owned(),
+                    });
+                    continue;
+                }
                 tell.say(Event::Now {
                     stage: "recognise",
                     doing: Doing::Thinking,
