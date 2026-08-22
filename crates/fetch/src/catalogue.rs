@@ -152,7 +152,8 @@ pub const OFFERED: &[Offered] = &[
     Offered {
         key: "tiny",
         repository: "Systran/faster-whisper-tiny",
-        revision: "main",
+        // The head of `main` on 2026-08-22; unchanged since 2023-11-23.
+        revision: "d90ca5fe260221311c53c58e660288d3deb8d356",
         megabytes: 75,
         grade: Grade::Tiny,
         understands: Understands::AnyLanguage,
@@ -164,7 +165,8 @@ pub const OFFERED: &[Offered] = &[
     Offered {
         key: "base",
         repository: "Systran/faster-whisper-base",
-        revision: "main",
+        // The head of `main` on 2026-08-22; unchanged since 2023-11-23.
+        revision: "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66",
         megabytes: 145,
         grade: Grade::Base,
         understands: Understands::AnyLanguage,
@@ -176,7 +178,8 @@ pub const OFFERED: &[Offered] = &[
     Offered {
         key: "small",
         repository: "Systran/faster-whisper-small",
-        revision: "main",
+        // The head of `main` on 2026-08-22; unchanged since 2023-11-23.
+        revision: "536b0662742c02347bc0e980a01041f333bce120",
         megabytes: 484,
         grade: Grade::Small,
         understands: Understands::AnyLanguage,

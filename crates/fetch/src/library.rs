@@ -37,8 +37,12 @@ use crate::fetch::{self, FetchFault, Progress, Wanted};
 /// anything.
 const REPOSITORY: &str = "rhasspy/piper-voices";
 
-/// The revision the checksums were read from.
-const REVISION: &str = "main";
+/// The revision the checksums were read from: `main` as of 2026-08-22.
+///
+/// A voice added upstream after this is not lost — the catalogue is asked
+/// at `main` — but the *table* below only ever resolves against what it was
+/// checked against.
+const REVISION: &str = "f5a6e9094787fd865d65cb024472f977f9c542b5";
 
 /// A voice that can be downloaded.
 ///

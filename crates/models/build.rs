@@ -199,8 +199,12 @@ fn profile_dir() -> Option<PathBuf> {
 /// Copy a directory tree, skipping files that are already there.
 ///
 /// Not a general-purpose copy: espeak's data is a flat-ish tree of small files
-/// that never change between builds, so "already there" is the common case and
-/// re-copying twelve megabytes on every `cargo test` is not.
+/// that rarely change between builds, so "already there, same size" is the
+/// common case and re-copying twelve megabytes on every `cargo test` is not.
+/// Same size, not merely present: the first version skipped anything present,
+/// so a newer `espeak-rs-sys` could never refresh a staged `phontab`, and a
+/// phoneme table from one version beside dictionaries from another is exactly
+/// the `Error processing file 'phontab'` the module documents.
 fn copy_tree(from: &Path, to: &Path) {
     let Ok(entries) = fs::read_dir(from) else {
         return;
@@ -213,8 +217,19 @@ fn copy_tree(from: &Path, to: &Path) {
         let target = to.join(entry.file_name());
         if source.is_dir() {
             copy_tree(&source, &target);
-        } else if !target.exists() {
-            let _ignored = fs::copy(&source, &target);
+            continue;
+        }
+        let stale = match (fs::metadata(&source), fs::metadata(&target)) {
+            (Ok(source_meta), Ok(target_meta)) => source_meta.len() != target_meta.len(),
+            (Ok(_), Err(_)) => true,
+            (Err(_), _) => false,
+        };
+        if stale && let Err(why) = fs::copy(&source, &target) {
+            // A partial stage is never repaired silently: said once per build.
+            directive!(
+                "cargo:warning=espeak data: {} could not be staged: {why}",
+                target.display()
+            );
         }
     }
 }
