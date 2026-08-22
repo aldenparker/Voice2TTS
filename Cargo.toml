@@ -130,6 +130,13 @@ cpal = "0.18"
 # structure that fits.
 rtrb = "0.4"
 
+# Echo cancellation: speexdsp's adaptive filter, vendored and built from
+# source. The component that lets the microphone stay open while the voice is
+# speaking -- see `voice2tts_audio::echo` for why muting was the wrong answer
+# and what the filter needs to do its job. It brings a C build (cmake) with
+# it, which is the price of not writing an MDF filter ourselves.
+aec-rs-sys = "1.0.0"
+
 # ---------------------------------------------------------------------------
 # Fetching things. Voices, the ONNX Runtime shared library, translation pairs
 # and (on Windows) the CUDA runtime all arrive the same way, so they go

@@ -165,6 +165,22 @@ fn streaming_loop(
     let mut segmenter = Segmenter::new(what.listening.rules, SampleRate::recognition());
     let mut converting = resample::Stream::new(heard.rate(), SampleRate::recognition())
         .map_err(ListenFault::Resample)?;
+    // The whole reason this mode can leave the microphone open while the
+    // voice speaks. Absent is not a failure -- streaming without it is what
+    // shipped before, and it is better than not streaming.
+    let mut cancelling = what.listening.echo.clone().and_then(|reference| {
+        match voice2tts_audio::echo::Canceller::new(reference) {
+            Ok(canceller) => Some(canceller),
+            Err(why) => {
+                tracing::error!(
+                    %why,
+                    "echo cancellation could not start; the microphone will \
+                     hear the voice"
+                );
+                None
+            }
+        }
+    });
     let mut reading = Reading::new(what);
     // The same dead-microphone watch `listen` keeps: exact zeros look like a
     // quiet room from in here, and without this the window says "listening"
@@ -189,11 +205,15 @@ fn streaming_loop(
             continue;
         }
         super::listen::report_the_line(&mut watch, &arrived, heard.device(), tell);
-        reading.pending.extend_from_slice(
-            &converting
-                .feed(arrived.samples())
-                .map_err(ListenFault::Resample)?,
-        );
+        let mut at_recognition = converting
+            .feed(arrived.samples())
+            .map_err(ListenFault::Resample)?;
+        // Before the detector sees it, not after: the voice's own speech
+        // triggering an utterance is the failure this exists to stop.
+        if let Some(canceller) = cancelling.as_mut() {
+            at_recognition = canceller.cancel(&at_recognition);
+        }
+        reading.pending.extend_from_slice(&at_recognition);
 
         let mut ended = accumulate(
             &mut reading.pending,

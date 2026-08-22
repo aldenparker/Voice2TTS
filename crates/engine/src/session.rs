@@ -123,11 +123,18 @@ impl Session {
 
         let mut threads = Vec::with_capacity(4);
 
+        // One reference channel for the session: the speaking stage taps
+        // every sample it plays, the listening side subtracts it from what
+        // the microphone hears. Made here because this is the one place that
+        // can see both ends -- and made unconditionally, because whether
+        // anything is ever played through it is the speaking stage's business.
+        let (tap, reference) = voice2tts_audio::echo::pair();
+
         // Two shapes, one call. Which one is `Session::overlapping`, and the
         // choice changes the shape of the graph rather than a flag inside it.
         hearing(
             Hearing {
-                listening: self.listening,
+                listening: self.listening.cancelling_echo(reference),
                 recognising: self.recognising,
                 overlapping: self.overlapping,
             },
@@ -189,7 +196,7 @@ impl Session {
             }
         };
 
-        let speaking = self.speaking;
+        let speaking = self.speaking.tapped(tap);
         let speak_shared = shared.clone();
         // The speak closure gets a clone rather than the reporter itself:
         // if this spawn is the one that fails, `started` still needs

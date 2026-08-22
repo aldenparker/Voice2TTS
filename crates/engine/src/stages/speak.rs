@@ -2,8 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use voice2tts_audio::devices::{Chosen, Devices, Direction};
-use voice2tts_audio::playback::{Played, Sink};
+use voice2tts_audio::devices::{Chosen, Devices, Direction, Present};
+use voice2tts_audio::echo::Tap;
+use voice2tts_audio::playback::{PlaybackFault, Played, Sink};
 use voice2tts_core::units::Gain;
 use voice2tts_models::runtime::Onnx;
 use voice2tts_models::synth::Synthesiser;
@@ -20,6 +21,10 @@ pub struct Speaking {
     device: Chosen,
     gain: Gain,
     runtime: Onnx,
+    /// Where to send a copy of everything played, so the microphone side can
+    /// subtract it. `None` is a session with no cancellation, which is every
+    /// session that was ever run before there was any.
+    tap: Option<Tap>,
 }
 
 impl Speaking {
@@ -36,7 +41,31 @@ impl Speaking {
             device,
             gain,
             runtime,
+            tap: None,
         }
+    }
+
+    /// Send a copy of everything this stage plays to `tap`.
+    ///
+    /// Consuming rather than a setter: the stage is built once and handed to
+    /// a thread, and a `Speaking` that is half wired is a state worth not
+    /// being able to hold.
+    #[must_use]
+    pub fn tapped(mut self, tap: Tap) -> Self {
+        self.tap = Some(tap);
+        self
+    }
+
+    /// Open the device this stage plays through.
+    ///
+    /// The tap outlives every sink: a device that goes away and comes back is
+    /// a new sink writing to the same reference, so the canceller on the
+    /// other end never notices.
+    fn open_sink(&self, chosen: &Present) -> Result<Sink, PlaybackFault> {
+        self.tap.clone().map_or_else(
+            || Sink::open(chosen, self.gain),
+            |tap| Sink::open_tapped(chosen, self.gain, tap),
+        )
     }
 }
 
@@ -68,7 +97,7 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
         || {
             let devices = Devices::list(Direction::Output)?;
             let chosen = devices.resolve(&what.device)?;
-            let sink = Sink::open(chosen, what.gain)?;
+            let sink = what.open_sink(chosen)?;
             let voice = Synthesiser::load(&what.voice, what.runtime)?;
             Ok::<_, SpeakFault>((sink, voice))
         },
