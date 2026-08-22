@@ -49,7 +49,7 @@ use voice2tts_fetch::fetch::{self, FetchFault, Progress, Wanted};
 /// Where the pairs are published.
 ///
 /// The project's own release assets. The manifest beside them carries a
-/// checksum for each, which is what [`crate::fetch`] verifies — so trusting
+/// checksum for each, which is what [`voice2tts_fetch::fetch`] verifies — so trusting
 /// this URL is trusting the project, and nothing else.
 const MANIFEST: &str =
     "https://github.com/aldenparker/Voice2TTS/releases/download/models-2/manifest.json";
