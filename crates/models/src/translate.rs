@@ -37,13 +37,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ct2rs::{Config, Device, TranslationOptions, Translator};
+use ct2rs::{Config, TranslationOptions, Translator};
 use voice2tts_core::language::Language;
 use voice2tts_core::plan::{Hop, Route};
 use voice2tts_core::sentences;
 use voice2tts_core::units::Threads;
 
 use crate::fetch::{self, FetchFault, Wanted};
+use crate::runtime::Device;
 
 /// Where the pairs are published.
 ///
@@ -225,7 +226,7 @@ impl Chain {
             }
             // A foreign struct literal; `ct2rs::Config` has no constructor.
             let config = Config {
-                device,
+                device: device.to_backend(),
                 num_threads_per_replica: running_on.get(),
                 ..Config::default()
             };

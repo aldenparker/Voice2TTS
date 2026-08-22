@@ -440,11 +440,12 @@ pub(crate) fn run(
 
     // The plan first, and shown. Everything after this point was decided by
     // something the person can read on the screen above it.
-    let plan = assemble::plan_for(places, &settings, runtime, None);
+    let (plan, scan_advice) = assemble::plan_for(places, &settings, runtime, None);
     for line in plan.describe() {
         report::line(&line);
     }
     announce(plan.advice());
+    announce(&scan_advice);
 
     // Built by the engine, not here. The settings window builds a session the
     // same way from the same function, which is what stops the two of them
@@ -504,10 +505,11 @@ pub(crate) fn run(
 pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
     let settings = settings_of(places)?;
     let runtime = Onnx::load(Some(places.root()))?;
-    let plan = assemble::plan_for(places, &settings, runtime, None);
+    let (plan, scan_advice) = assemble::plan_for(places, &settings, runtime, None);
     for line in plan.describe() {
         report::line(&line);
     }
+    announce(&scan_advice);
     Ok(())
 }
 
@@ -773,8 +775,9 @@ pub(crate) fn say(
 
     // The plan before the work, so "this voice speaks German and your text is
     // English" is said before the audio is made rather than after it is heard.
-    let plan = assemble::plan_for(places, &settings, runtime, Some(&key));
+    let (plan, scan_advice) = assemble::plan_for(places, &settings, runtime, Some(&key));
     announce(plan.advice());
+    announce(&scan_advice);
 
     let mut synth = Synthesiser::load(installed, runtime)?;
     let spoken = synth.speak(text)?;

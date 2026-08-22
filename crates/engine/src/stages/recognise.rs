@@ -19,7 +19,7 @@ pub struct Recognising {
     /// The model's directory.
     pub(super) model: std::path::PathBuf,
     /// Where it runs.
-    pub(super) device: ct2rs::Device,
+    pub(super) device: voice2tts_models::runtime::Device,
     /// At what precision.
     pub(super) compute: voice2tts_core::modes::ComputeType,
     /// The language being spoken. `Heard`, not `Spoken` -- Whisper is told

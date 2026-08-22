@@ -22,7 +22,9 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ct2rs::{ComputeType as Ct2ComputeType, Device};
+use ct2rs::ComputeType as Ct2ComputeType;
+
+use crate::runtime::Device;
 use voice2tts_core::language::Heard;
 use voice2tts_core::modes::{ComputeType, WhisperTask};
 use voice2tts_core::pcm::{Pcm, SampleRate};
@@ -267,13 +269,13 @@ impl Recogniser {
 /// on the strength of one processor's numbers.
 pub(crate) const fn to_ct2(compute: ComputeType, device: Device) -> Ct2ComputeType {
     match compute {
-        // `matches!` rather than a `match` on the device: `ct2rs::Device` is a
-        // `cxx` shim over a C++ enum, so it is an `i32` with named constants
-        // and no exhaustive form. Naming the GPU and treating everything else
-        // as a processor is also the right way round — a device this build has
-        // never heard of should get the conservative answer.
-        ComputeType::Auto if matches!(device, Device::CUDA) => Ct2ComputeType::FLOAT16,
-        ComputeType::Auto | ComputeType::Int8 => Ct2ComputeType::INT8,
+        ComputeType::Auto => match device {
+            // The card's tensor units run half precision natively; int8 on
+            // the GPU buys memory and costs a conversion per layer.
+            Device::Cuda => Ct2ComputeType::FLOAT16,
+            Device::Cpu => Ct2ComputeType::INT8,
+        },
+        ComputeType::Int8 => Ct2ComputeType::INT8,
         ComputeType::Int8Float16 => Ct2ComputeType::INT8_FLOAT16,
         ComputeType::Float16 => Ct2ComputeType::FLOAT16,
         ComputeType::Float32 => Ct2ComputeType::FLOAT32,

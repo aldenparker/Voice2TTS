@@ -26,7 +26,6 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use ct2rs::Device;
 use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::modes::SttDevice;
 
@@ -239,6 +238,35 @@ pub fn fetch(into: &Path) -> Result<PathBuf, FetchFault> {
 /// that the runtime libraries can be opened, and the only honest way to find
 /// out is to try. 0.7 asked whether two files existed and called that a GPU.
 ///
+/// Where a model runs.
+///
+/// This crate's own two-variant answer, so nothing outside `models` ever
+/// names a `ct2rs` type: the backend is this crate's dependency, and the day
+/// it changes, the damage stays one crate wide. Exhaustive on purpose — a
+/// third kind of device is a decision every match site should be forced to
+/// make, not inherit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Device {
+    /// The processor.
+    Cpu,
+    /// An NVIDIA card, through the CUDA runtime libraries.
+    Cuda,
+}
+
+impl Device {
+    /// The backend's name for this device.
+    ///
+    /// `ct2rs::Device` is a `cxx` shim over a C++ enum — an `i32` with named
+    /// constants and no exhaustive form — which is exactly why it does not
+    /// appear in any signature of ours.
+    pub(crate) const fn to_backend(self) -> ct2rs::Device {
+        match self {
+            Self::Cpu => ct2rs::Device::CPU,
+            Self::Cuda => ct2rs::Device::CUDA,
+        }
+    }
+}
+
 /// Degrading is the design, not a fallback: [`SttDevice::Auto`] on a machine
 /// with no CUDA runs on the CPU and says nothing, because nothing is wrong.
 /// [`SttDevice::Cuda`] on the same machine runs on the CPU and says so loudly,
@@ -264,7 +292,7 @@ pub fn choose_device(asked: SttDevice, cuda_works: bool) -> (Device, Option<Advi
         )
     });
 
-    (if on_gpu { Device::CUDA } else { Device::CPU }, advice)
+    (if on_gpu { Device::Cuda } else { Device::Cpu }, advice)
 }
 
 #[cfg(test)]
@@ -276,7 +304,7 @@ mod tests {
     #[test]
     fn asking_for_cuda_and_not_getting_it_is_said_out_loud() {
         let (device, advice) = choose_device(SttDevice::Cuda, false);
-        assert!(matches!(device, Device::CPU));
+        assert!(matches!(device, Device::Cpu));
         let advice = advice.expect("a request that was not honoured");
         assert!(advice.is_serious(), "{advice}");
     }
@@ -285,14 +313,14 @@ mod tests {
     #[test]
     fn auto_without_a_gpu_is_not_a_problem() {
         let (device, advice) = choose_device(SttDevice::Auto, false);
-        assert!(matches!(device, Device::CPU));
+        assert!(matches!(device, Device::Cpu));
         assert!(advice.is_none(), "{advice:?}");
     }
 
     #[test]
     fn auto_with_a_gpu_uses_it() {
         let (device, advice) = choose_device(SttDevice::Auto, true);
-        assert!(matches!(device, Device::CUDA));
+        assert!(matches!(device, Device::Cuda));
         assert!(advice.is_none());
     }
 
@@ -300,7 +328,7 @@ mod tests {
     #[test]
     fn asking_for_the_processor_is_honoured_in_silence() {
         let (device, advice) = choose_device(SttDevice::Cpu, true);
-        assert!(matches!(device, Device::CPU), "the GPU was not asked for");
+        assert!(matches!(device, Device::Cpu), "the GPU was not asked for");
         assert!(advice.is_none());
     }
 

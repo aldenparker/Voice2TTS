@@ -23,7 +23,7 @@
 use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::Endpointing;
 use voice2tts_core::language::Language;
-use voice2tts_core::modes::{RecognitionMode, WhisperTask};
+use voice2tts_core::modes::RecognitionMode;
 use voice2tts_core::plan::{self, Plan, Voice};
 use voice2tts_core::settings::{Settings, Translation};
 use voice2tts_core::substitutions::Substituter;
@@ -58,13 +58,25 @@ pub enum StartFault {
     },
 }
 
-/// What the app would do with these settings.
+/// What the app would do with these settings, and what the voice scan said.
 ///
 /// The voice library the plan is given holds the chosen voice — proved by
 /// loading it — and any candidate replacement in the language that will
 /// actually be spoken. Every other installed voice is left out on purpose:
 /// suggesting one that has not been loaded is exactly the "present means
 /// working" claim this app stopped making.
+///
+/// The candidate's language comes from a *provisional plan* built with only
+/// the chosen voice, so the question "what will actually be spoken" has one
+/// owner — [`Plan`]'s own `settle_output`. The hand-rolled copy this used to
+/// keep disagreed with it: with a missing route the plan speaks the heard
+/// language, but the copy said the target, so "the voice library can fetch
+/// one" fired even when a suitable voice was already installed. The rebuild
+/// is two pure `core` calls; each voice is still proved exactly once.
+///
+/// The advice is [`Catalogue::scan`]'s: files in the voices directory that
+/// are not usable voices. Dropping it on the floor was how the window showed
+/// a clean bill over a directory of broken downloads.
 ///
 /// `override_voice` is for `voice2tts say --voice`, which asks what would
 /// happen with a voice that is not the chosen one.
@@ -74,8 +86,8 @@ pub fn plan_for(
     settings: &Settings,
     runtime: Onnx,
     override_voice: Option<&str>,
-) -> Plan {
-    let (catalogue, _scan_advice) = Catalogue::scan(&places.voices());
+) -> (Plan, Vec<Advice>) {
+    let (catalogue, scan_advice) = Catalogue::scan(&places.voices());
     let recogniser = plan::Recogniser::from_name(settings.model());
 
     let chosen = override_voice.or_else(|| settings.voice());
@@ -87,21 +99,6 @@ pub fn plan_for(
             key,
             installed.config().speaks(),
             voice2tts_models::synth::prove(installed, runtime),
-        ));
-    }
-
-    // A replacement is only worth naming if it works, so it is proved too --
-    // one voice, not the whole library, because that is all the plan needs.
-    let wanted = wanted_language(settings);
-    if let Some(candidate) = catalogue
-        .speaking(wanted)
-        .into_iter()
-        .find(|installed| Some(installed.key()) != chosen)
-    {
-        library.push(Voice::new(
-            candidate.key(),
-            candidate.config().speaks(),
-            voice2tts_models::synth::prove(candidate, runtime),
         ));
     }
 
@@ -119,7 +116,33 @@ pub fn plan_for(
         Translation::Off | Translation::Recogniser { .. } => None,
     };
 
-    plan::with_voice(settings, &recogniser, &library, route, override_voice)
+    // What will actually be spoken, decided by the plan itself. The library
+    // never influences that answer, so the provisional plan's is final.
+    let provisional = plan::with_voice(
+        settings,
+        &recogniser,
+        &library,
+        route.clone(),
+        override_voice,
+    );
+    let wanted = provisional.spoken().language();
+
+    // A replacement is only worth naming if it works, so it is proved too --
+    // one voice, not the whole library, because that is all the plan needs.
+    if let Some(candidate) = catalogue
+        .speaking(wanted)
+        .into_iter()
+        .find(|installed| Some(installed.key()) != chosen)
+    {
+        library.push(Voice::new(
+            candidate.key(),
+            candidate.config().speaks(),
+            voice2tts_models::synth::prove(candidate, runtime),
+        ));
+    }
+
+    let plan = plan::with_voice(settings, &recogniser, &library, route, override_voice);
+    (plan, scan_advice)
 }
 
 /// Build the whole graph, ready to start.
@@ -249,21 +272,8 @@ pub fn find_the_dictionaries(places: &Places) -> Option<Advice> {
 /// that the graph needs for a session, and two ways of asking "is the GPU
 /// usable" is one more than there should be.
 #[must_use]
-pub fn device_for(settings: &Settings) -> (ct2rs::Device, Option<Advice>) {
+pub fn device_for(settings: &Settings) -> (runtime::Device, Option<Advice>) {
     runtime::choose_device(settings.device(), cuda_is_usable())
-}
-
-/// The language the voice will have to pronounce, before the plan is built.
-///
-/// A small duplicate of what [`plan::build`] works out for itself — it exists
-/// only to pick which candidate voice to prove, and proving one is the thing
-/// that has to happen *before* the plan.
-const fn wanted_language(settings: &Settings) -> Language {
-    match settings.translation() {
-        Translation::Off => settings.heard().language(),
-        Translation::Recogniser { .. } => Language::English,
-        Translation::Models { target, .. } => target,
-    }
 }
 
 /// Whether CUDA's runtime libraries can actually be loaded.
