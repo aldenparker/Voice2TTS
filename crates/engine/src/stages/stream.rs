@@ -350,7 +350,15 @@ fn one_pass(
 ) -> Result<Handed, StreamFault> {
     let audio = Pcm::new(buffer.to_vec(), SampleRate::recognition());
     let started = Instant::now();
-    let said = model.hear(&audio, what.language, what.task, what.beam)?;
+    // What was already handed on goes in as the prompt, so a new stretch does
+    // not start cold -- see `voice2tts_core::streaming`'s module doc.
+    let said = model.hear_after(
+        progressive.context(),
+        &audio,
+        what.language,
+        what.task,
+        what.beam,
+    )?;
     let took = started.elapsed();
 
     // An explicit match, not `words().unwrap_or("")`. A pass that heard
