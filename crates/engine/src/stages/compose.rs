@@ -64,6 +64,14 @@ pub fn compose(
         let Waited::Got(said) = wait_once(inbox, shared) else {
             break;
         };
+        if shared.is_discarded(said.since()) {
+            tell.say(Event::NotSaid {
+                stage: "compose",
+                text: said.text().to_owned(),
+                why: "dropped at your request".to_owned(),
+            });
+            continue;
+        }
 
         // Source rules first: they correct the words that were actually said,
         // so they have to run before anything translates them. A translator

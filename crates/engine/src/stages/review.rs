@@ -86,6 +86,14 @@ pub fn review(
         let Waited::Got(wanted) = wait_once(inbox, shared) else {
             break;
         };
+        if shared.is_discarded(wanted.since()) {
+            tell.say(Event::NotSaid {
+                stage: "review",
+                text: wanted.text().to_owned(),
+                why: "dropped at your request".to_owned(),
+            });
+            continue;
+        }
 
         ticket = ticket.next();
         tell.say(Event::Reviewing {
@@ -104,6 +112,12 @@ pub fn review(
             if shared.stopping() {
                 stopped_over(tell, &wanted);
                 return;
+            }
+            // "Drop what is waiting" takes the review on screen with it: the
+            // modal is a queue of one, and a person clearing the backlog
+            // does not want to answer a question about part of it.
+            if shared.is_discarded(wanted.since()) {
+                break None;
             }
             // One tick at a time, not the whole `left`: a stop request must
             // not sit behind a ten-minute wait for an answer.
@@ -131,10 +145,15 @@ pub fn review(
         };
 
         let Some(decided) = decided else {
+            let why = if shared.is_discarded(wanted.since()) {
+                "dropped at your request".to_owned()
+            } else {
+                format!("nobody approved it within {} s", patience.into_inner())
+            };
             tell.say(Event::NotSaid {
                 stage: "review",
                 text: wanted.text().to_owned(),
-                why: format!("nobody approved it within {} s", patience.into_inner()),
+                why,
             });
             continue;
         };

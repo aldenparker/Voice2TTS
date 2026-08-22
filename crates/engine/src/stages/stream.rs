@@ -178,7 +178,7 @@ fn streaming_loop(
         }
         // First, every lap: the composer may have room now for what it had
         // no room for a moment ago, whether or not any audio arrived.
-        if reading.flush(out, tell) == Handed::NobodyLeft {
+        if reading.flush(out, shared, tell) == Handed::NobodyLeft {
             return Ok(());
         }
 
@@ -230,7 +230,7 @@ fn streaming_loop(
     if let Some(last) = release(&mut reading.progressive, language, tell) {
         reading.queue(last);
     }
-    reading.close(out, tell);
+    reading.close(out, shared, tell);
     Ok(())
 }
 
@@ -313,8 +313,17 @@ impl Reading {
     /// the caller returns. Afterwards the backlog line is brought up to date:
     /// said when the outbox holds [`BACKLOG_WORTH_A_LINE`] or more, re-said
     /// when the number changes, and withdrawn once it has drained.
-    fn flush(&mut self, out: &Sender<Said>, tell: &Reporter) -> Handed {
+    fn flush(&mut self, out: &Sender<Said>, shared: &Shared, tell: &Reporter) -> Handed {
         while let Some(next) = self.outbox.pop_front() {
+            // Dropped at the person's request while it waited here.
+            if shared.is_discarded(next.since()) {
+                tell.say(Event::NotSaid {
+                    stage: "stream",
+                    text: next.text().to_owned(),
+                    why: "dropped at your request".to_owned(),
+                });
+                continue;
+            }
             match out.try_hand_on(next) {
                 Offered::Taken => {}
                 Offered::Full(back) => {
@@ -391,8 +400,8 @@ impl Reading {
     /// Not said as dropped quietly, and not waited for: the composer is
     /// stopping too, and a stage that blocks on a stopping stage is a
     /// shutdown that hangs.
-    fn close(mut self, out: &Sender<Said>, tell: &Reporter) {
-        let _handed = self.flush(out, tell);
+    fn close(mut self, out: &Sender<Said>, shared: &Shared, tell: &Reporter) {
+        let _handed = self.flush(out, shared, tell);
         for left in self.outbox.drain(..) {
             tell.say(Event::NotSaid {
                 stage: "stream",
@@ -873,7 +882,7 @@ mod tests {
             reading.queue(phrase(text));
         }
 
-        assert_eq!(reading.flush(&out, &tell), Handed::On);
+        assert_eq!(reading.flush(&out, &Shared::new(), &tell), Handed::On);
         assert_eq!(reading.outbox.len(), 3, "two went, three wait");
         let lines = news.take_ready();
         assert!(
@@ -896,7 +905,7 @@ mod tests {
             composer.next().map(|said| said.text().to_owned()),
             Some("two".to_owned())
         );
-        assert_eq!(reading.flush(&out, &tell), Handed::On);
+        assert_eq!(reading.flush(&out, &Shared::new(), &tell), Handed::On);
         assert_eq!(reading.outbox.len(), 1);
         assert_eq!(
             composer.next().map(|said| said.text().to_owned()),
@@ -906,7 +915,7 @@ mod tests {
             composer.next().map(|said| said.text().to_owned()),
             Some("four".to_owned())
         );
-        assert_eq!(reading.flush(&out, &tell), Handed::On);
+        assert_eq!(reading.flush(&out, &Shared::new(), &tell), Handed::On);
         assert!(reading.outbox.is_empty());
         let later = news.take_ready();
         assert!(
@@ -921,6 +930,36 @@ mod tests {
         );
     }
 
+    /// "Drop what is waiting" empties the outbox too: a phrase that entered
+    /// before the mark is said as not said, one that entered after it goes.
+    #[test]
+    fn a_discard_empties_the_outbox_and_says_so() {
+        let (to, news) = crate::link::news::<Event>();
+        let tell = Reporter::new(to);
+        let (out, composer) = crate::link::link::<Said>();
+        let shared = Shared::new();
+        let mut reading = reading();
+        reading.queue(phrase("stale"));
+        std::thread::sleep(Duration::from_millis(2));
+        shared.discard_pending();
+        std::thread::sleep(Duration::from_millis(2));
+        reading.queue(phrase("fresh"));
+        assert_eq!(reading.flush(&out, &shared, &tell), Handed::On);
+        assert_eq!(
+            composer.next().map(|said| said.text().to_owned()),
+            Some("fresh".to_owned()),
+            "the fresh phrase did not go, or the stale one did"
+        );
+        let lines = news.take_ready();
+        assert!(
+            lines.iter().any(|line| matches!(
+                line,
+                Event::NotSaid { stage: "stream", text, why: _ } if text == "stale"
+            )),
+            "the stale phrase vanished without a word: {lines:?}"
+        );
+    }
+
     /// When the session ends, what the composer could not take is said as
     /// not said -- never dropped quietly, and never waited for.
     #[test]
@@ -932,7 +971,7 @@ mod tests {
         for text in ["one", "two", "three"] {
             reading.queue(phrase(text));
         }
-        reading.close(&out, &tell);
+        reading.close(&out, &Shared::new(), &tell);
         assert_eq!(
             composer.next().map(|said| said.text().to_owned()),
             Some("one".to_owned())

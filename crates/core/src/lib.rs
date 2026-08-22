@@ -45,6 +45,7 @@ pub mod language;
 pub mod modes;
 pub mod pcm;
 pub mod plan;
+pub mod runaway;
 pub mod sentences;
 pub mod settings;
 pub mod silence;

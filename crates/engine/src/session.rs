@@ -306,6 +306,20 @@ impl Running {
         self.shared.hush();
     }
 
+    /// Stop the voice mid-sentence **and** drop everything waiting to be said.
+    ///
+    /// The other stop. [`Running::hush`] cuts the sentence playing now and
+    /// the next one follows; this cuts that sentence and empties every queue
+    /// behind it — the streaming stage's outbox, the composer's and the
+    /// voice's inboxes, the review on screen — so a misrecognition does not
+    /// have to be sat through phrase by phrase. Each dropped item is reported
+    /// as not said, by the stage that drops it. The graph keeps running:
+    /// what is said next is heard and spoken as before.
+    pub fn discard(&self) {
+        self.shared.discard_pending();
+        self.shared.hush();
+    }
+
     /// Whether the app is speaking right now.
     #[must_use]
     pub fn is_speaking(&self) -> bool {

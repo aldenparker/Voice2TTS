@@ -137,6 +137,10 @@ export component MainWindow inherits Window {
     // ----- what the window asks of the engine -----------------------------
     callback start();
     callback stop();
+    // The two smaller stops, for while it runs: cut the sentence being
+    // spoken (the next one follows), or cut it and drop everything waiting.
+    callback hush();
+    callback drop-waiting();
     callback apply();
     callback revert();
     callback say(string);
@@ -209,6 +213,14 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
             }
             Rectangle { horizontal-stretch: 1; }
+            if root.running: Button {
+                text: "Stop talking";
+                clicked => { root.hush(); }
+            }
+            if root.running: Button {
+                text: "Drop what is waiting";
+                clicked => { root.drop-waiting(); }
+            }
             Button {
                 text: root.running ? "Stop" : "Start";
                 primary: !root.running;
