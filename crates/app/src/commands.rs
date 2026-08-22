@@ -20,7 +20,6 @@ use voice2tts_core::pcm::SampleRate;
 use voice2tts_core::plan::{self, Speakable};
 use voice2tts_core::settings::Settings;
 use voice2tts_models::recognise::{Recogniser, Transcript};
-use voice2tts_models::runtime;
 use voice2tts_models::synth::Synthesiser;
 use voice2tts_models::voices::Catalogue;
 
@@ -69,7 +68,7 @@ pub(crate) enum Fault {
     Vad(#[from] voice2tts_models::vad::VadFault),
     /// Something could not be downloaded, or arrived wrong.
     #[error(transparent)]
-    Fetch(#[from] voice2tts_models::fetch::FetchFault),
+    Fetch(#[from] voice2tts_fetch::fetch::FetchFault),
     /// The settings name a voice that is not installed, or none at all.
     #[error(
         "{what}. Run `voice2tts voices` to see what is installed, or pass \
@@ -165,14 +164,14 @@ pub(crate) fn voices(places: &Places, wanted: Option<String>) -> Result<(), Faul
 ///
 /// With a key, fetches that one. Every file is checksummed against the copy
 /// that was downloaded and run, so a truncated download is refused rather than
-/// left to fail much later — see [`voice2tts_models::catalogue`].
+/// left to fail much later — see [`voice2tts_fetch::catalogue`].
 ///
 /// # Errors
 ///
 /// [`Fault`] when a download fails or arrives with the wrong checksum, or when
 /// the key is not one we offer.
 pub(crate) fn models(places: &Places, wanted: Option<String>) -> Result<(), Fault> {
-    use voice2tts_models::catalogue;
+    use voice2tts_fetch::catalogue;
 
     let settings = settings_of(places)?;
 
@@ -392,7 +391,7 @@ pub(crate) fn devices(places: &Places) -> Result<(), Fault> {
 /// [`Fault`] when a download fails or arrives with the wrong checksum.
 pub(crate) fn setup(places: &Places) -> Result<(), Fault> {
     report::line("Fetching what this build needs and cannot carry...");
-    let library = runtime::fetch(places.root())?;
+    let library = voice2tts_fetch::runtime::fetch(places.root())?;
     report::line(&format!("ONNX Runtime: {}", library.display()));
 
     // Loaded rather than merely downloaded. "The file is there" is the claim
@@ -402,7 +401,7 @@ pub(crate) fn setup(places: &Places) -> Result<(), Fault> {
     let runtime = runtime?;
     report::line("ONNX Runtime loads.");
 
-    let listener = voice2tts_models::vad::fetch(places.root())?;
+    let listener = voice2tts_fetch::vad::fetch(places.root())?;
     let _proved = voice2tts_models::vad::Silero::load(&listener, runtime)?;
     report::line(&format!("Voice detection: {}", listener.display()));
     report::line("");
@@ -522,11 +521,11 @@ pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
 /// `voice2tts voices <key>` — fetch one and prove it speaks.
 ///
 /// Proved, not merely downloaded. The config that comes with a Piper voice has
-/// no published digest worth checking — see [`voice2tts_models::library`] — so
+/// no published digest worth checking — see [`voice2tts_fetch::library`] — so
 /// the thing that verifies it is loading the voice, and that happens here,
 /// before anybody is told it worked.
 fn get_voice(places: &Places, key: &str) -> Result<(), Fault> {
-    let Some(offered) = voice2tts_models::library::offered(key) else {
+    let Some(offered) = voice2tts_fetch::library::offered(key) else {
         report::problem(&format!("{key:?} is not a voice this build offers."));
         report::line("");
         offer_voices();
@@ -562,7 +561,7 @@ fn get_voice(places: &Places, key: &str) -> Result<(), Fault> {
 /// Every voice on offer, for somebody who asked for one that is not.
 fn offer_voices() {
     report::line("Available — fetch one with `voice2tts voices <key>`:");
-    for one in voice2tts_models::library::OFFERED {
+    for one in voice2tts_fetch::library::OFFERED {
         report::line(&format!(
             "  {:<28} {:<12} {} MB",
             one.key(),
@@ -587,6 +586,7 @@ fn offer_voices() {
 /// [`Fault`] when the download or the extraction fails. A build with no CUDA
 /// in it is not an error — it prints a line and stops.
 pub(crate) fn cuda(fetch: bool) -> Result<(), Fault> {
+    use voice2tts_fetch::cuda::{MEGABYTES, fetch as fetch_cuda};
     use voice2tts_models::cuda::{self, Usable};
 
     let found = cuda::usable();
@@ -614,8 +614,7 @@ pub(crate) fn cuda(fetch: bool) -> Result<(), Fault> {
     if !fetch {
         report::line("");
         report::line(&format!(
-            "Run `voice2tts cuda --get` to fetch them from NVIDIA — about {} MB.",
-            cuda::MEGABYTES
+            "Run `voice2tts cuda --get` to fetch them from NVIDIA — about {MEGABYTES} MB."
         ));
         return Ok(());
     }
@@ -631,9 +630,9 @@ pub(crate) fn cuda(fetch: bool) -> Result<(), Fault> {
     report::line(&format!(
         "Fetching NVIDIA's runtime libraries into {} — about {} MB. This takes a while.",
         beside.display(),
-        cuda::MEGABYTES
+        MEGABYTES
     ));
-    let written = cuda::fetch(&beside)?;
+    let written = fetch_cuda(&beside)?;
     report::line(&format!("{} libraries installed.", written.len()));
     report::line("Start Voice2TTS again; it asks the loader at startup.");
     Ok(())
@@ -649,10 +648,10 @@ pub(crate) fn cuda(fetch: bool) -> Result<(), Fault> {
 /// # Errors
 ///
 /// [`Fault`] when a release was offered and could not be downloaded. Being
-/// offline is not an error — it is [`voice2tts_models::update::Update::Unknown`]
+/// offline is not an error — it is [`voice2tts_fetch::update::Update::Unknown`]
 /// and prints as a line.
 pub(crate) fn update(places: &Places, fetch: bool) -> Result<(), Fault> {
-    use voice2tts_models::update::{self, Update};
+    use voice2tts_fetch::update::{self, Update};
 
     let running = match voice2tts_core::version::Version::running() {
         Ok(running) => running,

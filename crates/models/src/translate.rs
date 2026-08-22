@@ -43,8 +43,8 @@ use voice2tts_core::plan::{Hop, Route};
 use voice2tts_core::sentences;
 use voice2tts_core::units::Threads;
 
-use crate::fetch::{self, FetchFault, Wanted};
 use crate::runtime::Device;
+use voice2tts_fetch::fetch::{self, FetchFault, Wanted};
 
 /// Where the pairs are published.
 ///
@@ -345,13 +345,10 @@ struct Manifest {
 ///
 /// [`FetchFault::Network`] when the manifest cannot be fetched or read.
 pub fn published() -> Result<Vec<Available>, FetchFault> {
-    let body = ureq::get(MANIFEST)
-        .call()
-        .and_then(|response| response.into_body().read_to_string())
-        .map_err(|why| FetchFault::Network {
-            url: MANIFEST.to_owned(),
-            why: why.to_string(),
-        })?;
+    // Through `fetch::text` like every other request the app makes -- this
+    // was the one place that called the HTTP library directly, which meant
+    // one place with its own timeout and its own error wording.
+    let body = fetch::text(MANIFEST)?;
     let manifest: Manifest =
         serde_json::from_str(&body).map_err(|why| FetchFault::Network {
             url: MANIFEST.to_owned(),

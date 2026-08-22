@@ -8100,6 +8100,7 @@ dependencies = [
  "voice2tts-audio",
  "voice2tts-core",
  "voice2tts-engine",
+ "voice2tts-fetch",
  "voice2tts-models",
  "voice2tts-ui",
 ]
@@ -8141,7 +8142,23 @@ dependencies = [
  "tracing",
  "voice2tts-audio",
  "voice2tts-core",
+ "voice2tts-fetch",
  "voice2tts-models",
+]
+
+[[package]]
+name = "voice2tts-fetch"
+version = "0.8.0"
+dependencies = [
+ "flate2",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror 2.0.20",
+ "tracing",
+ "ureq",
+ "voice2tts-core",
+ "zip",
 ]
 
 [[package]]
@@ -8151,7 +8168,6 @@ dependencies = [
  "anyhow",
  "ct2rs",
  "espeak-rs",
- "flate2",
  "jpreprocess",
  "libloading 0.8.9",
  "mel_spec",
@@ -8159,15 +8175,12 @@ dependencies = [
  "ort",
  "serde",
  "serde_json",
- "sha2",
- "tar",
  "thiserror 2.0.20",
  "tracing",
  "unicode-normalization",
- "ureq",
  "voice2tts-audio",
  "voice2tts-core",
- "zip",
+ "voice2tts-fetch",
 ]
 
 [[package]]
@@ -8186,6 +8199,7 @@ dependencies = [
  "voice2tts-audio",
  "voice2tts-core",
  "voice2tts-engine",
+ "voice2tts-fetch",
  "voice2tts-models",
 ]
 

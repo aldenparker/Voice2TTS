@@ -108,7 +108,7 @@ pub fn missing(
     if models == 0 {
         // The size comes from the catalogue rather than from a number typed
         // here, so it cannot go stale when the default model changes.
-        let size = voice2tts_models::catalogue::offered(model)
+        let size = voice2tts_fetch::catalogue::offered(model)
             .map_or_else(String::new, |one| format!(", about {} MB", one.megabytes()));
         return Some(format!(
             "No recognition model is installed. Without one nothing you say can \
@@ -141,7 +141,7 @@ pub fn fetch_everything<S: Fn(Step)>(
     say: &S,
 ) {
     say(Step::Fetching("ONNX Runtime".to_owned()));
-    if let Err(why) = voice2tts_models::runtime::fetch(places.root()) {
+    if let Err(why) = voice2tts_fetch::runtime::fetch(places.root()) {
         say(Step::Stopped(why.to_string()));
         return;
     }
@@ -156,7 +156,7 @@ pub fn fetch_everything<S: Fn(Step)>(
     };
 
     say(Step::Fetching("the speech detector".to_owned()));
-    match voice2tts_models::vad::fetch(places.root()) {
+    match voice2tts_fetch::vad::fetch(places.root()) {
         Ok(at) => {
             if let Err(why) = voice2tts_models::vad::Silero::load(&at, runtime) {
                 say(Step::Stopped(why.to_string()));
@@ -175,7 +175,7 @@ pub fn fetch_everything<S: Fn(Step)>(
     // A model this build does not offer is said out loud rather than skipped:
     // skipping it is how a first run downloads everything except the one thing
     // it is configured to use and then sits there.
-    let Some(offered) = voice2tts_models::catalogue::offered(model) else {
+    let Some(offered) = voice2tts_fetch::catalogue::offered(model) else {
         say(Step::Stopped(format!(
             "the settings ask for the {model:?} recognition model, which this \
              build cannot fetch. Choose one on the Recognition page, or put \
@@ -194,7 +194,7 @@ pub fn fetch_everything<S: Fn(Step)>(
     }
 
     let mut fetched_voice = None;
-    if let Some(voice) = voice2tts_models::library::best_for(speaks) {
+    if let Some(voice) = voice2tts_fetch::library::best_for(speaks) {
         say(Step::Fetching(format!(
             "a {} voice, about {} MB",
             speaks.name(),

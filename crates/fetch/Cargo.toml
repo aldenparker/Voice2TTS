@@ -1,0 +1,35 @@
+[package]
+name = "voice2tts-fetch"
+description = "Everything that arrives over the network, verified before it is trusted."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# ===========================================================================
+# Pure Rust, and that is the point of the crate boundary.
+#
+# `models` carries the C++ risk -- CTranslate2, ONNX Runtime, espeak-ng --
+# and for as long as the download machinery lived inside it, checking "does
+# the acquisition half build on Linux" meant building all of that. This
+# crate has no build script and none of our own native code;
+# `cargo check -p voice2tts-fetch --target x86_64-unknown-linux-gnu`
+# needs only a C cross-compiler for `ring`'s assembly inside the TLS stack,
+# which is a world away from needing CMake and a CUDA toolkit.
+# ===========================================================================
+[dependencies]
+voice2tts-core = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+serde_json = { workspace = true }
+
+ureq = { workspace = true }
+sha2 = { workspace = true }
+zip = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+
+[lints]
+workspace = true
