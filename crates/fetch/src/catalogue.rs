@@ -21,7 +21,7 @@ use std::path::Path;
 
 use voice2tts_core::plan::{Grade, Understands};
 
-use crate::fetch::{self, FetchFault, Wanted};
+use crate::fetch::{self, FetchFault, Progress, Wanted};
 
 /// One file that makes up a model.
 #[derive(Debug)]
@@ -81,13 +81,33 @@ impl Offered {
     ///
     /// [`FetchFault`] naming the URL or the path.
     pub fn fetch(&self, models: &Path) -> Result<std::path::PathBuf, FetchFault> {
+        self.fetch_reporting(models, &|_piece, _progress| {})
+    }
+
+    /// [`Offered::fetch`], reporting how far each file has got.
+    ///
+    /// `report` gets the file's name and its progress — the model weights are
+    /// the one that takes the time, and a person watching deserves to know
+    /// which of the four files the number is about.
+    ///
+    /// # Errors
+    ///
+    /// As [`Offered::fetch`].
+    pub fn fetch_reporting(
+        &self,
+        models: &Path,
+        report: &dyn Fn(&str, Progress),
+    ) -> Result<std::path::PathBuf, FetchFault> {
         let into = models.join(self.key);
         for piece in self.pieces {
             let url = format!(
                 "https://huggingface.co/{}/resolve/{}/{}",
                 self.repository, self.revision, piece.name
             );
-            fetch::one(&Wanted::new(url, into.join(piece.name), piece.sha256))?;
+            fetch::one_reporting(
+                &Wanted::new(url, into.join(piece.name), piece.sha256),
+                &|progress| report(piece.name, progress),
+            )?;
         }
         tracing::info!(model = self.key, path = %into.display(), "model installed");
         Ok(into)

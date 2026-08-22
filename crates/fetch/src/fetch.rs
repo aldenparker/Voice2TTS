@@ -134,6 +134,42 @@ impl Wanted {
     }
 }
 
+/// How far a download has got.
+///
+/// Reported by [`one_reporting`] every megabyte or so, so a page can show a
+/// number instead of a word. `total` is what the server said the file is,
+/// when it said; a server that does not send a length still gets a count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    done: u64,
+    total: Option<u64>,
+}
+
+impl Progress {
+    /// This many bytes so far, of this many in all when known.
+    #[must_use]
+    pub const fn new(done: u64, total: Option<u64>) -> Self {
+        Self { done, total }
+    }
+
+    /// Bytes written so far.
+    #[must_use]
+    pub const fn done(&self) -> u64 {
+        self.done
+    }
+
+    /// Bytes in all, when the server said.
+    #[must_use]
+    pub const fn total(&self) -> Option<u64> {
+        self.total
+    }
+}
+
+/// How often progress is reported: every megabyte, which is a few times a
+/// second on a fast line and every few seconds on a slow one — a rate a
+/// person can read without the number blurring.
+const REPORT_EVERY: u64 = 1024 * 1024;
+
 /// What happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fetched {
@@ -203,6 +239,21 @@ pub enum FetchFault {
 /// is deleted rather than left as a `.part`, because a half-download somebody
 /// finds later is a bug report about the wrong thing.
 pub fn one(wanted: &Wanted) -> Result<Fetched, FetchFault> {
+    one_reporting(wanted, &|_progress| {})
+}
+
+/// [`one`], reporting how far it has got as it goes.
+///
+/// `report` is called with the byte count every megabyte or so, and once at
+/// the end. It is not called at all when the file was already here.
+///
+/// # Errors
+///
+/// As [`one`].
+pub fn one_reporting(
+    wanted: &Wanted,
+    report: &dyn Fn(Progress),
+) -> Result<Fetched, FetchFault> {
     match *wanted.checked() {
         Checked::Against(ref digest) => {
             if let Ok(existing) = digest_of(wanted.to())
@@ -235,7 +286,7 @@ pub fn one(wanted: &Wanted) -> Result<Fetched, FetchFault> {
     let partial = wanted.to().with_extension("part");
     tracing::info!(url = wanted.url(), to = %wanted.to().display(), "downloading");
 
-    let got = stream_to(wanted.url(), &partial)?;
+    let got = stream_to(wanted.url(), &partial, report)?;
     match *wanted.checked() {
         Checked::Against(ref digest) => {
             if got != *digest {
@@ -514,7 +565,11 @@ pub fn text(url: &str) -> Result<String, FetchFault> {
 /// How this app introduces itself.
 const USER_AGENT: &str = concat!("Voice2TTS/", env!("CARGO_PKG_VERSION"));
 
-fn stream_to(url: &str, to: &Path) -> Result<String, FetchFault> {
+fn stream_to(
+    url: &str,
+    to: &Path,
+    report: &dyn Fn(Progress),
+) -> Result<String, FetchFault> {
     let failed = |why: String| FetchFault::Network {
         url: url.to_owned(),
         why,
@@ -523,7 +578,16 @@ fn stream_to(url: &str, to: &Path) -> Result<String, FetchFault> {
     let response = ureq::get(url)
         .call()
         .map_err(|why| failed(why.to_string()))?;
+    // The size, when the server says. A redirect chain to a CDN usually does;
+    // a chunked response does not, and the count still shows something.
+    let total = response
+        .headers()
+        .get("content-length")
+        .and_then(|length| length.to_str().ok())
+        .and_then(|length| length.trim().parse::<u64>().ok());
     let mut body = response.into_body().into_reader();
+    let mut reported_at = 0_u64;
+    report(Progress::new(0, total));
 
     let mut out = fs::File::create(to).map_err(|why| FetchFault::Storage {
         path: to.display().to_string(),
@@ -531,7 +595,7 @@ fn stream_to(url: &str, to: &Path) -> Result<String, FetchFault> {
     })?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0_u8; CHUNK];
-    let mut total = 0_u64;
+    let mut done = 0_u64;
 
     loop {
         let read = body
@@ -546,14 +610,19 @@ fn stream_to(url: &str, to: &Path) -> Result<String, FetchFault> {
             path: to.display().to_string(),
             why: why.to_string(),
         })?;
-        total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        done = done.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        if done.saturating_sub(reported_at) >= REPORT_EVERY {
+            reported_at = done;
+            report(Progress::new(done, total));
+        }
     }
     out.flush().map_err(|why| FetchFault::Storage {
         path: to.display().to_string(),
         why: why.to_string(),
     })?;
+    report(Progress::new(done, total));
 
-    tracing::debug!(bytes = total, url, "downloaded");
+    tracing::debug!(bytes = done, url, "downloaded");
     Ok(hex(&hash.finalize()))
 }
 

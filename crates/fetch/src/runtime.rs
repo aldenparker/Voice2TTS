@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::fetch::{self, FetchFault, Wanted};
+use crate::fetch::{self, FetchFault, Progress, Wanted};
 
 /// The library file name on this platform.
 ///
@@ -80,6 +80,18 @@ const RELEASE: Release = Release {
 ///
 /// [`FetchFault`] naming the URL or the path.
 pub fn fetch(into: &Path) -> Result<PathBuf, FetchFault> {
+    fetch_reporting(into, &|_progress| {})
+}
+
+/// [`fetch()`], reporting how far the archive has got.
+///
+/// # Errors
+///
+/// As [`fetch()`].
+pub fn fetch_reporting(
+    into: &Path,
+    report: &dyn Fn(Progress),
+) -> Result<PathBuf, FetchFault> {
     let library = into.join(DYLIB);
     if library.is_file() {
         tracing::debug!(file = %library.display(), "ONNX Runtime is already here");
@@ -91,7 +103,7 @@ pub fn fetch(into: &Path) -> Result<PathBuf, FetchFault> {
         RELEASE.archive
     );
     let archive = into.join(RELEASE.archive);
-    fetch::one(&Wanted::new(url, archive.clone(), RELEASE.sha256))?;
+    fetch::one_reporting(&Wanted::new(url, archive.clone(), RELEASE.sha256), report)?;
 
     if std::path::Path::new(RELEASE.archive)
         .extension()

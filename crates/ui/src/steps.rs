@@ -19,8 +19,28 @@ use voice2tts_engine::firstrun::Step;
 pub fn describe(step: &Step) -> String {
     match *step {
         Step::Fetching(ref what) => format!("Fetching {what}…"),
+        Step::Progress {
+            ref what,
+            done,
+            total,
+        } => progress_line(what, done, total),
         Step::Ready { .. } => "Everything is here. Press Start.".to_owned(),
         Step::Stopped(ref why) => format!("Setting up stopped: {why}"),
+    }
+}
+
+/// "Fetching X… 120 of 484 MB (24%)", or a bare count when the server did
+/// not say how big the file is.
+fn progress_line(what: &str, done: u64, total: Option<u64>) -> String {
+    let megabytes = |bytes: u64| bytes / 1_000_000;
+    match total {
+        Some(total) if total > 0 => format!(
+            "Fetching {what}… {} of {} MB ({}%)",
+            megabytes(done),
+            megabytes(total),
+            done.saturating_mul(100) / total
+        ),
+        Some(_) | None => format!("Fetching {what}… {} MB so far", megabytes(done)),
     }
 }
 
@@ -28,6 +48,11 @@ pub fn describe(step: &Step) -> String {
 pub fn describe_fetch(step: &Step) -> String {
     match *step {
         Step::Fetching(ref what) => format!("Fetching {what}…"),
+        Step::Progress {
+            ref what,
+            done,
+            total,
+        } => progress_line(what, done, total),
         Step::Ready { .. } => "Installed, and it loads.".to_owned(),
         Step::Stopped(ref why) => format!("The fetch stopped: {why}"),
     }
@@ -49,6 +74,25 @@ mod tests {
         assert!(fetching.contains("a voice"), "{fetching}");
         assert!(ready.contains("Start"), "{ready}");
         assert!(stopped.contains("no network"), "{stopped}");
+    }
+
+    /// The number a person watches: megabytes of megabytes, with a percent
+    /// when the size is known, and an honest count when it is not.
+    #[test]
+    fn progress_reads_as_megabytes_and_a_percent() {
+        let known = describe(&Step::Progress {
+            what: "the small recognition model".to_owned(),
+            done: 120_000_000,
+            total: Some(484_000_000),
+        });
+        assert!(known.contains("120 of 484 MB"), "{known}");
+        assert!(known.contains("24%"), "{known}");
+        let unknown = describe_fetch(&Step::Progress {
+            what: "a voice".to_owned(),
+            done: 5_000_000,
+            total: None,
+        });
+        assert!(unknown.contains("5 MB so far"), "{unknown}");
     }
 
     /// One fetch finishing is not "press Start": the Models page says what

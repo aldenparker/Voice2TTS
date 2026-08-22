@@ -122,7 +122,14 @@ pub fn fetch_everything<S: Fn(Step)>(
     say: &S,
 ) {
     say(Step::Fetching("ONNX Runtime".to_owned()));
-    if let Err(why) = voice2tts_fetch::runtime::fetch(places.root()) {
+    let fetched = voice2tts_fetch::runtime::fetch_reporting(places.root(), &|progress| {
+        say(Step::Progress {
+            what: "ONNX Runtime".to_owned(),
+            done: progress.done(),
+            total: progress.total(),
+        });
+    });
+    if let Err(why) = fetched {
         say(Step::Stopped(why.to_string()));
         return;
     }
@@ -137,7 +144,14 @@ pub fn fetch_everything<S: Fn(Step)>(
     };
 
     say(Step::Fetching("the speech detector".to_owned()));
-    match voice2tts_fetch::vad::fetch(places.root()) {
+    let detector = voice2tts_fetch::vad::fetch_reporting(places.root(), &|progress| {
+        say(Step::Progress {
+            what: "the speech detector".to_owned(),
+            done: progress.done(),
+            total: progress.total(),
+        });
+    });
+    match detector {
         Ok(at) => {
             if let Err(why) = voice2tts_models::vad::Silero::load(&at, runtime) {
                 say(Step::Stopped(why.to_string()));
@@ -164,25 +178,39 @@ pub fn fetch_everything<S: Fn(Step)>(
         )));
         return;
     };
+    let what = format!("the {} recognition model", offered.key());
     say(Step::Fetching(format!(
-        "the {} recognition model, about {} MB",
-        offered.key(),
+        "{what}, about {} MB",
         offered.megabytes()
     )));
-    if let Err(why) = offered.fetch(&places.models()) {
+    let fetched = offered.fetch_reporting(&places.models(), &|piece, progress| {
+        say(Step::Progress {
+            what: format!("{what} ({piece})"),
+            done: progress.done(),
+            total: progress.total(),
+        });
+    });
+    if let Err(why) = fetched {
         say(Step::Stopped(why.to_string()));
         return;
     }
 
     let mut fetched_voice = None;
     if let Some(voice) = voice2tts_fetch::library::best_for(speaks) {
+        let what = format!("a {} voice", speaks.name());
         say(Step::Fetching(format!(
-            "a {} voice, about {} MB",
-            speaks.name(),
+            "{what}, about {} MB",
             voice.megabytes()
         )));
         let voices = places.voices();
-        if let Err(why) = voice.fetch(&voices) {
+        let fetched = voice.fetch_reporting(&voices, &|progress| {
+            say(Step::Progress {
+                what: what.clone(),
+                done: progress.done(),
+                total: progress.total(),
+            });
+        });
+        if let Err(why) = fetched {
             say(Step::Stopped(why.to_string()));
             return;
         }

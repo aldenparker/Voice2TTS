@@ -44,7 +44,7 @@ use voice2tts_core::sentences;
 use voice2tts_core::units::Threads;
 
 use crate::runtime::Device;
-use voice2tts_fetch::fetch::{self, FetchFault, Wanted};
+use voice2tts_fetch::fetch::{self, FetchFault, Progress, Wanted};
 
 /// Where the pairs are published.
 ///
@@ -363,6 +363,19 @@ pub fn published() -> Result<Vec<Available>, FetchFault> {
 /// [`TranslateFault::Fetch`] when the download fails or arrives with the wrong
 /// checksum.
 pub fn install(pair: &Available, root: &Path) -> Result<PathBuf, TranslateFault> {
+    install_reporting(pair, root, &|_progress| {})
+}
+
+/// [`install`], reporting how far the archive has got.
+///
+/// # Errors
+///
+/// As [`install`].
+pub fn install_reporting(
+    pair: &Available,
+    root: &Path,
+    report: &dyn Fn(Progress),
+) -> Result<PathBuf, TranslateFault> {
     let name = format!("{}_{}", pair.source, pair.target);
     let into = root.join(&name);
     if is_loadable(&into) {
@@ -372,7 +385,7 @@ pub fn install(pair: &Available, root: &Path) -> Result<PathBuf, TranslateFault>
 
     let archive = root.join(&pair.asset);
     let url = format!("{ASSET}{}", pair.asset);
-    fetch::one(&Wanted::new(url, archive.clone(), &pair.sha256))?;
+    fetch::one_reporting(&Wanted::new(url, archive.clone(), &pair.sha256), report)?;
 
     // Extract flat. `Translator::new` wants the weights and the tokenizers in
     // one directory, and the published zips put the weights one level down --
