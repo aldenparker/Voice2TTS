@@ -193,6 +193,193 @@ pub fn offered(key: &str) -> Option<&'static Offered> {
     OFFERED.iter().find(|one| one.key() == key)
 }
 
+/// Where the conversions are published, and whose.
+///
+/// Systran's account: the `faster-whisper` project's own `CTranslate2`
+/// conversions, which is what [`OFFERED`] pins a handful of and what the
+/// Models page lists all of.
+const PUBLISHER: &str = "Systran";
+
+/// One recognition model as the hub publishes it today.
+///
+/// Unlike [`Offered`], nothing here is pinned in this binary: the sizes and
+/// the digest of the weights come from the hub's own listing at the moment
+/// somebody asked. The weights are verified against that digest; the three
+/// small files beside them are stored by the hub as git blobs, whose only
+/// published digest is a SHA-1 of the git object, so they are proved by the
+/// model loading — see [`crate::fetch::Checked::ByUsing`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Published {
+    key: String,
+    repository: String,
+    megabytes: u32,
+    pieces: Vec<PublishedPiece>,
+}
+
+/// One file of a published model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PublishedPiece {
+    name: String,
+    /// The SHA-256 the hub publishes for large files, and nothing for small
+    /// ones.
+    sha256: Option<String>,
+}
+
+impl Published {
+    /// The directory name it installs as, which is what the settings store.
+    ///
+    /// `small`, `large-v3`, `distil-large-v3`: the repository name with the
+    /// publisher and the `faster-` prefix taken off.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Roughly how big the download is.
+    #[must_use]
+    pub const fn megabytes(&self) -> u32 {
+        self.megabytes
+    }
+
+    /// Fetch it into a models directory, reporting each file's progress.
+    ///
+    /// # Errors
+    ///
+    /// [`FetchFault`] naming the URL or the path.
+    pub fn fetch_reporting(
+        &self,
+        models: &Path,
+        report: &dyn Fn(&str, Progress),
+    ) -> Result<std::path::PathBuf, FetchFault> {
+        let into = models.join(&self.key);
+        for piece in &self.pieces {
+            let url = format!(
+                "https://huggingface.co/{}/resolve/main/{}",
+                self.repository, piece.name
+            );
+            let wanted = match piece.sha256 {
+                Some(ref sha256) => Wanted::new(url, into.join(&piece.name), sha256),
+                None => Wanted::proved_by_use(
+                    url,
+                    into.join(&piece.name),
+                    "a small file the hub stores as a git blob, proved by the model \
+                     loading from it",
+                ),
+            };
+            fetch::one_reporting(&wanted, &|progress| report(&piece.name, progress))?;
+        }
+        tracing::info!(model = %self.key, path = %into.display(), "model installed");
+        Ok(into)
+    }
+}
+
+/// Every recognition model the hub publishes, asked for right now.
+///
+/// Two requests per model — the listing, then each model's files for sizes
+/// and the weights' digest. Only ever called from a button: this is the one
+/// place the recognition list contacts a server, and the page says so.
+///
+/// # Errors
+///
+/// [`FetchFault::Network`] when the hub cannot be reached or answers with
+/// something that is not its listing.
+pub fn published() -> Result<Vec<Published>, FetchFault> {
+    let listing_url = format!(
+        "https://huggingface.co/api/models?author={PUBLISHER}&search=faster-whisper&limit=100"
+    );
+    let body = fetch::text(&listing_url)?;
+    let listing: serde_json::Value =
+        serde_json::from_str(&body).map_err(|why| FetchFault::Network {
+            url: listing_url.clone(),
+            why: format!("the hub's listing is not the JSON this build expects: {why}"),
+        })?;
+    let Some(entries) = listing.as_array() else {
+        return Err(FetchFault::Network {
+            url: listing_url,
+            why: "the hub's listing is not a list".to_owned(),
+        });
+    };
+
+    let mut found = Vec::new();
+    for entry in entries {
+        let Some(repository) = entry.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(key) = key_of(repository) else {
+            continue;
+        };
+        found.push(describe(repository, key)?);
+    }
+    found.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(found)
+}
+
+/// `Systran/faster-whisper-small` → `small`; `Systran/faster-distil-whisper-large-v3`
+/// → `distil-large-v3`. `None` for a repository that is not one of the
+/// conversions.
+fn key_of(repository: &str) -> Option<String> {
+    let name = repository.strip_prefix(&format!("{PUBLISHER}/faster-"))?;
+    if let Some(rest) = name.strip_prefix("whisper-") {
+        return Some(rest.to_owned());
+    }
+    name.strip_prefix("distil-whisper-")
+        .map(|rest| format!("distil-{rest}"))
+}
+
+/// Ask the hub which files a model has, how big, and what the weights hash to.
+fn describe(repository: &str, key: String) -> Result<Published, FetchFault> {
+    let url = format!("https://huggingface.co/api/models/{repository}?blobs=true");
+    let body = fetch::text(&url)?;
+    let detail: serde_json::Value =
+        serde_json::from_str(&body).map_err(|why| FetchFault::Network {
+            url: url.clone(),
+            why: format!("the hub's answer is not the JSON this build expects: {why}"),
+        })?;
+    let mut pieces = Vec::new();
+    let mut bytes = 0_u64;
+    for file in detail
+        .get("siblings")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = file.get("rfilename").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        // The repository's own housekeeping, not the model.
+        if name == "README.md" || name.starts_with('.') {
+            continue;
+        }
+        bytes = bytes.saturating_add(
+            file.get("size")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+        );
+        let sha256 = file
+            .get("lfs")
+            .and_then(|lfs| lfs.get("sha256"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        pieces.push(PublishedPiece {
+            name: name.to_owned(),
+            sha256,
+        });
+    }
+    if pieces.is_empty() {
+        return Err(FetchFault::Network {
+            url,
+            why: "the hub lists no files for this model".to_owned(),
+        });
+    }
+    Ok(Published {
+        key,
+        repository: repository.to_owned(),
+        megabytes: u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX),
+        pieces,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +476,25 @@ mod tests {
         }
         let sizes: Vec<u32> = OFFERED.iter().map(Offered::megabytes).collect();
         assert!(sizes.windows(2).all(|pair| pair[0] < pair[1]), "{sizes:?}");
+    }
+
+    /// The repository name becomes the directory name the settings store,
+    /// with the publisher and the `faster-` spelled out of it.
+    #[test]
+    fn a_repository_becomes_the_key_the_settings_use() {
+        assert_eq!(
+            key_of("Systran/faster-whisper-small").as_deref(),
+            Some("small")
+        );
+        assert_eq!(
+            key_of("Systran/faster-whisper-large-v3").as_deref(),
+            Some("large-v3")
+        );
+        assert_eq!(
+            key_of("Systran/faster-distil-whisper-large-v3").as_deref(),
+            Some("distil-large-v3")
+        );
+        assert_eq!(key_of("Systran/something-else"), None);
+        assert_eq!(key_of("Somebody/faster-whisper-small"), None);
     }
 }

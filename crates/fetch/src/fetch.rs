@@ -32,6 +32,7 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use md5::Md5;
 use sha2::{Digest as _, Sha256};
 
 /// How much is read from the network at a time.
@@ -53,6 +54,14 @@ const CHUNK: usize = 64 * 1024;
 pub enum Checked {
     /// Against a published SHA-256. What almost everything uses.
     Against(String),
+    /// Against a published MD5, because that is all the source publishes.
+    ///
+    /// Piper's `voices.json` is the case. MD5 is not a defence against a
+    /// hostile mirror, and it was never meant as one here: it catches the
+    /// truncated download and the proxy error page, which is what a digest
+    /// check is for, and it is the digest the source actually publishes —
+    /// better than none, honest about what it is.
+    AgainstMd5(String),
     /// By using it, because no usable digest is published for this file.
     ///
     /// The Piper voice configs are the case: Hugging Face stores small files as
@@ -89,6 +98,18 @@ impl Wanted {
             url: url.into(),
             to,
             checked: Checked::Against(sha256.trim().to_lowercase()),
+        }
+    }
+
+    /// Describe a file to fetch, and the MD5 it must have.
+    ///
+    /// For sources that publish nothing stronger — see [`Checked::AgainstMd5`].
+    #[must_use]
+    pub fn new_md5<U: Into<String>>(url: U, to: PathBuf, md5: &str) -> Self {
+        Self {
+            url: url.into(),
+            to,
+            checked: Checked::AgainstMd5(md5.trim().to_lowercase()),
         }
     }
 
@@ -129,7 +150,7 @@ impl Wanted {
     pub fn sha256(&self) -> &str {
         match self.checked {
             Checked::Against(ref digest) => digest,
-            Checked::ByUsing { .. } => "",
+            Checked::AgainstMd5(_) | Checked::ByUsing { .. } => "",
         }
     }
 }
@@ -257,7 +278,15 @@ pub fn one_reporting(
     match *wanted.checked() {
         Checked::Against(ref digest) => {
             if let Ok(existing) = digest_of(wanted.to())
-                && existing == *digest
+                && existing.sha256 == *digest
+            {
+                tracing::debug!(file = %wanted.to().display(), "already have it");
+                return Ok(Fetched::AlreadyHad);
+            }
+        }
+        Checked::AgainstMd5(ref digest) => {
+            if let Ok(existing) = digest_of(wanted.to())
+                && existing.md5 == *digest
             {
                 tracing::debug!(file = %wanted.to().display(), "already have it");
                 return Ok(Fetched::AlreadyHad);
@@ -289,12 +318,22 @@ pub fn one_reporting(
     let got = stream_to(wanted.url(), &partial, report)?;
     match *wanted.checked() {
         Checked::Against(ref digest) => {
-            if got != *digest {
+            if got.sha256 != *digest {
                 let _ignored = fs::remove_file(&partial);
                 return Err(FetchFault::WrongFile {
                     url: wanted.url().to_owned(),
                     wanted: digest.clone(),
-                    got,
+                    got: got.sha256,
+                });
+            }
+        }
+        Checked::AgainstMd5(ref digest) => {
+            if got.md5 != *digest {
+                let _ignored = fs::remove_file(&partial);
+                return Err(FetchFault::WrongFile {
+                    url: wanted.url().to_owned(),
+                    wanted: digest.clone(),
+                    got: got.md5,
                 });
             }
         }
@@ -565,11 +604,19 @@ pub fn text(url: &str) -> Result<String, FetchFault> {
 /// How this app introduces itself.
 const USER_AGENT: &str = concat!("Voice2TTS/", env!("CARGO_PKG_VERSION"));
 
+/// Both digests of what arrived, so whichever one the source publishes can
+/// be compared. Computing both costs nothing next to the network.
+#[derive(Debug, PartialEq, Eq)]
+struct Digests {
+    sha256: String,
+    md5: String,
+}
+
 fn stream_to(
     url: &str,
     to: &Path,
     report: &dyn Fn(Progress),
-) -> Result<String, FetchFault> {
+) -> Result<Digests, FetchFault> {
     let failed = |why: String| FetchFault::Network {
         url: url.to_owned(),
         why,
@@ -594,6 +641,7 @@ fn stream_to(
         why: why.to_string(),
     })?;
     let mut hash = Sha256::new();
+    let mut hash_md5 = Md5::new();
     let mut buffer = vec![0_u8; CHUNK];
     let mut done = 0_u64;
 
@@ -606,6 +654,7 @@ fn stream_to(
         }
         let chunk = buffer.get(..read).unwrap_or(&[]);
         hash.update(chunk);
+        hash_md5.update(chunk);
         out.write_all(chunk).map_err(|why| FetchFault::Storage {
             path: to.display().to_string(),
             why: why.to_string(),
@@ -623,13 +672,17 @@ fn stream_to(
     report(Progress::new(done, total));
 
     tracing::debug!(bytes = done, url, "downloaded");
-    Ok(hex(&hash.finalize()))
+    Ok(Digests {
+        sha256: hex(&hash.finalize()),
+        md5: hex(&hash_md5.finalize()),
+    })
 }
 
-/// The SHA-256 of a file that is already there, if it is.
-fn digest_of(path: &Path) -> Result<String, std::io::Error> {
+/// The digests of a file that is already there, if it is.
+fn digest_of(path: &Path) -> Result<Digests, std::io::Error> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
+    let mut hash_md5 = Md5::new();
     let mut buffer = vec![0_u8; CHUNK];
     loop {
         let read = file.read(&mut buffer)?;
@@ -637,8 +690,12 @@ fn digest_of(path: &Path) -> Result<String, std::io::Error> {
             break;
         }
         hash.update(buffer.get(..read).unwrap_or(&[]));
+        hash_md5.update(buffer.get(..read).unwrap_or(&[]));
     }
-    Ok(hex(&hash.finalize()))
+    Ok(Digests {
+        sha256: hex(&hash.finalize()),
+        md5: hex(&hash_md5.finalize()),
+    })
 }
 
 /// Lowercase hex, which is how every release page writes a digest.
@@ -714,6 +771,6 @@ mod tests {
     fn the_digest_of_an_empty_file_is_the_one_everybody_knows() {
         let path = scratch("empty");
         fs::write(&path, b"").expect("writable");
-        assert_eq!(digest_of(&path).expect("readable"), EMPTY);
+        assert_eq!(digest_of(&path).expect("readable").sha256, EMPTY);
     }
 }

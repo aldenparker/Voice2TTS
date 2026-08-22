@@ -307,6 +307,176 @@ pub fn best_for(language: Language) -> Option<&'static Offered> {
     speaking(language).first().copied()
 }
 
+/// One voice as Piper's own manifest publishes it today.
+///
+/// Unlike [`Offered`], nothing here is pinned in this binary: the manifest
+/// says what exists, how big, and what each file hashes to — in MD5, which
+/// is what Piper publishes and is therefore what is checked (see
+/// [`crate::fetch::Checked::AgainstMd5`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PublishedVoice {
+    key: String,
+    /// The two-letter family, `en`; a language this build names when it is
+    /// one, for the plan.
+    speaks: Option<Language>,
+    /// The language as the manifest spells it for a person, with the region:
+    /// "English (United States)".
+    language: String,
+    quality: String,
+    megabytes: u32,
+    onnx: (String, String),
+    config: (String, String),
+}
+
+impl PublishedVoice {
+    /// The key the settings store, `en_US-amy-medium`.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The language, when this build names it.
+    #[must_use]
+    pub const fn speaks(&self) -> Option<Language> {
+        self.speaks
+    }
+
+    /// The language and region as the manifest spells them.
+    #[must_use]
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// `low`, `medium`, `high` — the manifest's word for the model size.
+    #[must_use]
+    pub fn quality(&self) -> &str {
+        &self.quality
+    }
+
+    /// Roughly how big the download is.
+    #[must_use]
+    pub const fn megabytes(&self) -> u32 {
+        self.megabytes
+    }
+
+    /// Fetch it into a voices directory, reporting the weights' progress.
+    ///
+    /// # Errors
+    ///
+    /// [`FetchFault`] naming the URL or the path.
+    pub fn fetch_reporting(
+        &self,
+        voices: &Path,
+        report: &dyn Fn(Progress),
+    ) -> Result<PathBuf, FetchFault> {
+        let model = voices.join(format!("{}.onnx", self.key));
+        fetch::one_reporting(
+            &Wanted::new_md5(
+                format!(
+                    "https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{}",
+                    self.onnx.0
+                ),
+                model.clone(),
+                &self.onnx.1,
+            ),
+            report,
+        )?;
+        fetch::one(&Wanted::new_md5(
+            format!(
+                "https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/{}",
+                self.config.0
+            ),
+            voices.join(format!("{}.onnx.json", self.key)),
+            &self.config.1,
+        ))?;
+        tracing::info!(voice = %self.key, path = %model.display(), "voice installed");
+        Ok(model)
+    }
+}
+
+/// Every voice Piper publishes, asked for right now.
+///
+/// One request, for the manifest the project keeps beside the voices. Only
+/// ever called from a button.
+///
+/// # Errors
+///
+/// [`FetchFault::Network`] when the manifest cannot be fetched or is not the
+/// shape this build expects.
+pub fn published() -> Result<Vec<PublishedVoice>, FetchFault> {
+    let url = format!("https://huggingface.co/{REPOSITORY}/resolve/{REVISION}/voices.json");
+    let body = fetch::text(&url)?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(&body).map_err(|why| FetchFault::Network {
+            url: url.clone(),
+            why: format!("voices.json is not the JSON this build expects: {why}"),
+        })?;
+    let Some(entries) = manifest.as_object() else {
+        return Err(FetchFault::Network {
+            url,
+            why: "voices.json is not a map of voices".to_owned(),
+        });
+    };
+
+    let mut found = Vec::new();
+    for (key, voice) in entries {
+        if let Some(one) = read_voice(key, voice) {
+            found.push(one);
+        } else {
+            tracing::warn!(key, "a voice in voices.json is missing a file or a digest");
+        }
+    }
+    found.sort_by(|a, b| a.language.cmp(&b.language).then(a.key.cmp(&b.key)));
+    Ok(found)
+}
+
+/// One manifest entry, or `None` when it lacks what a fetch needs.
+fn read_voice(key: &str, voice: &serde_json::Value) -> Option<PublishedVoice> {
+    let text = |at: &serde_json::Value, field: &str| {
+        at.get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let language = voice.get("language")?;
+    let family = text(language, "family")?;
+    let spoken = format!(
+        "{} ({})",
+        text(language, "name_english").unwrap_or_else(|| family.clone()),
+        text(language, "country_english").unwrap_or_default()
+    );
+    let files = voice.get("files")?.as_object()?;
+    let mut onnx = None;
+    let mut config = None;
+    let mut bytes = 0_u64;
+    for (path, file) in files {
+        let digest = text(file, "md5_digest")?;
+        bytes = bytes.saturating_add(
+            file.get("size_bytes")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+        );
+        let extension = Path::new(path)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or_default();
+        if extension.eq_ignore_ascii_case("json") {
+            config = Some((path.clone(), digest));
+        } else if extension.eq_ignore_ascii_case("onnx") {
+            onnx = Some((path.clone(), digest));
+        }
+    }
+    Some(PublishedVoice {
+        key: key.to_owned(),
+        speaks: Language::parse(&family).ok(),
+        language: spoken,
+        quality: text(voice, "quality").unwrap_or_default(),
+        megabytes: u32::try_from(bytes / 1_000_000).unwrap_or(u32::MAX),
+        onnx: onnx?,
+        config: config?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +538,39 @@ mod tests {
         for voice in OFFERED {
             assert!(seen.insert(voice.key()), "{} appears twice", voice.key());
         }
+    }
+
+    /// The manifest shape, as Piper writes it, read into what a fetch needs;
+    /// and an entry missing its digest is left out rather than fetched
+    /// unchecked.
+    #[test]
+    fn a_manifest_entry_becomes_a_voice_with_both_files() {
+        let entry: serde_json::Value = serde_json::from_str(
+            r#"{"key": "en_US-amy-medium", "name": "amy",
+                "language": {"code": "en_US", "family": "en", "region": "US",
+                             "name_english": "English", "country_english": "United States"},
+                "quality": "medium",
+                "files": {
+                  "en/en_US/amy/medium/en_US-amy-medium.onnx": {"size_bytes": 63201294, "md5_digest": "aa"},
+                  "en/en_US/amy/medium/en_US-amy-medium.onnx.json": {"size_bytes": 4000, "md5_digest": "bb"}
+                }}"#,
+        )
+        .expect("a manifest entry");
+        let voice = read_voice("en_US-amy-medium", &entry).expect("complete");
+        assert_eq!(voice.key(), "en_US-amy-medium");
+        assert_eq!(voice.speaks(), Some(Language::English));
+        assert_eq!(voice.language(), "English (United States)");
+        assert_eq!(voice.quality(), "medium");
+        assert_eq!(voice.megabytes(), 63);
+
+        let mut without = entry;
+        without["files"]["en/en_US/amy/medium/en_US-amy-medium.onnx"]
+            .as_object_mut()
+            .expect("a file")
+            .remove("md5_digest");
+        assert!(
+            read_voice("en_US-amy-medium", &without).is_none(),
+            "fetched unchecked"
+        );
     }
 }

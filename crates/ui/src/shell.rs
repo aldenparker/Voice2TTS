@@ -132,8 +132,8 @@ struct Shell {
     /// downloads racing for the disk and the same progress line is not a
     /// feature anybody asked for.
     fetching: Job<Step>,
-    /// Asking the release page which translation pairs are published.
-    asking_pairs: Job<Result<Vec<voice2tts_models::translate::Available>, String>>,
+    /// Asking the three sources what they publish.
+    asking_published: Job<(voice2tts_engine::downloads::Published, Vec<String>)>,
     /// The three global keys, held so they stay registered.
     ///
     /// `None` on a desktop that would not give us any — a state the window
@@ -181,7 +181,7 @@ impl Shell {
             asking: Job::named("voice2tts-update"),
             setting_up: Job::named("voice2tts-setup"),
             fetching: Job::named("voice2tts-fetch"),
-            asking_pairs: Job::named("voice2tts-published"),
+            asking_published: Job::named("voice2tts-published"),
             keys: None,
         })
     }
@@ -392,54 +392,76 @@ impl Shell {
         moved
     }
 
-    /// Ask the release page which translation pairs are published.
+    /// Ask the three sources what they publish.
     ///
-    /// Only on a press. The list is the one thing on the Models page that
-    /// needs the network even to *show*, and a tab that phoned home when
-    /// opened would be a tab somebody learns not to open.
+    /// Only on a press. The available list is the one thing on the Models
+    /// page that needs the network even to *show*, and a tab that phoned
+    /// home when opened would be a tab somebody learns not to open.
     fn check_published(&mut self) {
-        if self.asking_pairs.is_running() {
+        if self.asking_published.is_running() {
             return;
         }
-        let started = self.asking_pairs.start(|told| {
-            let found =
-                voice2tts_models::translate::published().map_err(|why| why.to_string());
-            let _said = told.send(found);
+        let started = self.asking_published.start(|told| {
+            let _said = told.send(voice2tts_engine::downloads::Published::ask());
         });
         match started {
-            Ok(()) => self.state.pairs_status = String::from("Asking the release page…"),
+            Ok(()) => self.state.published_status = String::from("Asking…"),
             Err(why) => {
-                self.state.pairs_status = format!("The check could not be started: {why}");
+                self.state.published_status =
+                    format!("The check could not be started: {why}");
             }
         }
     }
 
-    /// Take the published list, if it has arrived.
-    fn pairs_answered(&mut self) -> bool {
-        match self.asking_pairs.poll() {
+    /// Take the published lists, if they have arrived.
+    fn published_answered(&mut self) -> bool {
+        match self.asking_published.poll() {
             Polled::Idle | Polled::Running => false,
-            Polled::Got(Ok(published)) => {
-                self.state.pairs_status = if published.is_empty() {
-                    String::from("The release page publishes no translation pairs.")
-                } else {
+            Polled::Got((published, trouble)) => {
+                self.state.published_status = if trouble.is_empty() {
                     String::new()
+                } else {
+                    trouble.join(" ")
                 };
                 self.state.published = Some(published);
                 self.state.refresh_models(&self.places);
-                self.asking_pairs.done();
-                true
-            }
-            Polled::Got(Err(why)) => {
-                self.state.pairs_status = format!("Could not ask the release page: {why}");
-                self.asking_pairs.done();
+                self.asking_published.done();
                 true
             }
             Polled::Died => {
-                self.state.pairs_status =
+                self.state.published_status =
                     String::from("The check stopped without an answer.");
                 true
             }
         }
+    }
+
+    /// Remove one installed thing from the Models page.
+    ///
+    /// Immediate, on the row's button: the engine deletes exactly that
+    /// thing's files and nothing else, and anything removed can be fetched
+    /// again from the list below.
+    fn remove_model(&mut self, kind: ModelKind, key: &str, window: &MainWindow) {
+        let kind = match kind {
+            ModelKind::Recogniser => voice2tts_engine::downloads::Kind::Recogniser,
+            ModelKind::Voice => voice2tts_engine::downloads::Kind::Voice,
+            ModelKind::Pair => voice2tts_engine::downloads::Kind::Translation,
+        };
+        match voice2tts_engine::downloads::remove(&self.places, kind, key) {
+            Ok(()) => self.state.fetch_progress = format!("Removed {key}."),
+            Err(why) => self.state.fetch_progress = why,
+        }
+        // The same reload a finished fetch does: the pickers, the plan and
+        // the page all change with the disk.
+        form::read(window, &self.state.found, &mut self.state.editing);
+        let (found, device_advice) = look(&self.places, self.runtime, &self.state.editing);
+        self.state.found = found;
+        self.state.advice.devices_listed(device_advice);
+        self.state.cables = cables_among(&self.state.found);
+        self.replan();
+        self.look_again();
+        self.state.refresh_models(&self.places);
+        form::show(window, &self.state.editing, &self.state.found);
     }
 
     /// Fetch one thing from the Models page, on a worker thread.
@@ -1310,6 +1332,17 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
 
     let held = Rc::clone(shell);
     let watching = window.as_weak();
+    window.on_remove_model(move |kind, key| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.remove_model(kind, &key, &window);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
     window.on_check_cable(move || {
         let Some(window) = watching.upgrade() else {
             return;
@@ -1470,7 +1503,7 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         let fetched = shell.setup_moved(&window);
         let told = shell.update_answered();
         let downloaded = shell.fetch_moved(&window);
-        let listed = shell.pairs_answered();
+        let listed = shell.published_answered();
         let moved = shell.catch_up() || answered || fetched || told || downloaded || listed;
         shell.render_live(&window, &tray);
         if moved {
