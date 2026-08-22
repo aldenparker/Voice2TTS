@@ -101,13 +101,29 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                 match spoken {
                     Ok(audio) => {
                         match sink.play_while(&audio, || !shared.is_hushing()) {
+                            // Fed whole is not heard whole: a sentence shorter
+                            // than the device ring is handed over in one call,
+                            // and most of it plays during the drain. `Spoke`
+                            // is claimed after the drain says nothing cut it —
+                            // claimed before, it stood in the history while
+                            // the stop key was silencing the rest.
                             Ok(Played::Whole) => {
-                                tell.say(Event::Spoke {
-                                    text: wanted.text().to_owned(),
-                                    language: wanted.language(),
-                                    source: wanted.source(),
-                                });
-                                wait_out(&sink, shared, audio.duration());
+                                match wait_out(&sink, shared, audio.duration()) {
+                                    Drained::Whole => {
+                                        tell.say(Event::Spoke {
+                                            text: wanted.text().to_owned(),
+                                            language: wanted.language(),
+                                            source: wanted.source(),
+                                        });
+                                    }
+                                    Drained::Hushed => {
+                                        tell.say(Event::NotSaid {
+                                            stage: "speak",
+                                            text: wanted.text().to_owned(),
+                                            why: "stopped part way through".to_owned(),
+                                        });
+                                    }
+                                }
                             }
                             // Cut on purpose. NOT `Spoke` -- the far end heard
                             // part of a sentence, and a history that claims it
@@ -116,6 +132,7 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                             Ok(Played::Cut { left }) => {
                                 let _taken = shared.heard_the_hush();
                                 tell.say(Event::NotSaid {
+                                    stage: "speak",
                                     text: wanted.text().to_owned(),
                                     why: "stopped part way through".to_owned(),
                                 });
@@ -123,11 +140,15 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                             }
                             Err(why) => {
                                 // An overflow is one lost sentence, not a dead
-                                // device. Said out loud and carried on.
+                                // device -- and not a restart either, so it is
+                                // `NotSaid` rather than `Recovering`.
                                 tracing::warn!(%why, "the output could not keep up");
-                                tell.say(Event::Recovering {
+                                tell.say(Event::NotSaid {
                                     stage: "speak",
-                                    why: why.to_string(),
+                                    text: wanted.text().to_owned(),
+                                    why: format!(
+                                        "the output device could not keep up: {why}"
+                                    ),
                                 });
                             }
                         }
@@ -136,10 +157,12 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                         // A voice that cannot say THIS is not a voice that
                         // cannot say anything: text in the wrong language for
                         // it reaches here, and the next sentence may be fine.
+                        // Nothing restarts, so nothing claims to be.
                         tracing::warn!(%why, text = wanted.text(), "nothing was spoken");
-                        tell.say(Event::Recovering {
+                        tell.say(Event::NotSaid {
                             stage: "speak",
-                            why: why.to_string(),
+                            text: wanted.text().to_owned(),
+                            why: format!("the voice could not say it: {why}"),
                         });
                     }
                 }
@@ -152,16 +175,41 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
     );
 }
 
-/// Wait for the device to finish playing what it was given.
+/// How a drain ended: everything played, or the stop key cut it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drained {
+    /// The device played everything it was given.
+    ///
+    /// Also the answer when the deadline expired or the app is stopping. A
+    /// dead device is `sink.stopped()`'s to report on the next lap, and the
+    /// caller has nothing different to do about either — a third variant
+    /// here would be a distinction with no decision behind it.
+    Whole,
+    /// The stop key was pressed while the device was still playing.
+    Hushed,
+}
+
+/// Wait for the device to finish playing what it was given, listening for
+/// the stop key the whole time.
 ///
 /// Bounded by the audio's own length plus a margin rather than trusting
 /// `is_speaking` alone: a device that has gone away never drains, and waiting
 /// for ever on one is how a stage stops responding to being stopped.
-fn wait_out(sink: &Sink, shared: &Shared, how_long: Duration) {
+///
+/// The hush check *here* is what makes the stop key work on short sentences
+/// at all: anything shorter than the device ring is handed over in a single
+/// `play_while` call, so by the time this runs, the feeding loop — the only
+/// other place that checks — has already finished.
+fn wait_out(sink: &Sink, shared: &Shared, how_long: Duration) -> Drained {
     let deadline = how_long.saturating_add(Duration::from_secs(2));
     let mut waited = Duration::ZERO;
     while waited < deadline && sink.is_speaking() && !shared.stopping() {
+        if shared.heard_the_hush() {
+            sink.hush();
+            return Drained::Hushed;
+        }
         std::thread::sleep(LISTEN_TICK);
         waited = waited.saturating_add(LISTEN_TICK);
     }
+    Drained::Whole
 }

@@ -145,18 +145,15 @@ impl ToSpeak {
     }
 }
 
-/// The three flags every stage can see.
+/// The flags every stage can see: two levels, one latch, and stop.
 ///
-/// Deliberately tiny. This is the only shared mutable state in the graph, it is
-/// three booleans, and each is something a stage needs to *ask* rather than be
-/// told: "should I stop", "is the app speaking right now", and "is the talk key
-/// down".
-///
-/// The third one is a flag rather than a channel because it is a *level*, not
-/// an event. A stage that missed a "key went down" message would record
-/// nothing and never find out; a stage that reads the flag late records a few
-/// milliseconds less. The interface writes it and the listener reads it, and
-/// neither has to keep a state machine in step with the other.
+/// Deliberately tiny — this is the only shared mutable state in the graph.
+/// `speaking` and `holding` are *levels*: a stage that reads one a tick late
+/// reads a few milliseconds less, where a missed "key went down" message
+/// would be silence for as long as the key stayed down. `hushing` is a
+/// *latch*: the interface sets it, and the speaking stage consumes it
+/// exactly once, so one press stops one sentence rather than every sentence
+/// after it. `stopping` is one-way and final.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Shared {
@@ -173,7 +170,7 @@ impl Default for Shared {
 }
 
 impl Shared {
-    /// A fresh pair of flags, both false.
+    /// Every flag down.
     #[must_use]
     pub fn new() -> Self {
         Self {

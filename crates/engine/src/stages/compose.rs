@@ -80,11 +80,13 @@ pub fn compose(
                     // fine. Said out loud rather than falling back to the
                     // source text, which is what 0.7's `pipeline.py:965` did —
                     // so a user heard their own words in the wrong language
-                    // with no message at all.
+                    // with no message at all. `NotSaid`, not `Recovering`:
+                    // nothing is restarting, a sentence was lost.
                     tracing::warn!(%why, "nothing was translated");
-                    tell.say(Event::Recovering {
+                    tell.say(Event::NotSaid {
                         stage: "compose",
-                        why: why.to_string(),
+                        text: corrected,
+                        why: format!("it could not be translated: {why}"),
                     });
                     continue;
                 }

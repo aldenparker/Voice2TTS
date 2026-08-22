@@ -166,6 +166,13 @@ pub enum Event {
     /// two paths through review with opposite outcomes — a timeout discarded
     /// the text, a failing hook spoke it unreviewed — and neither said so.
     NotSaid {
+        /// Which stage gave up on it.
+        ///
+        /// For the interface, not the sentence: the review stage's `NotSaid`
+        /// closes the review modal, and without the name a stop pressed
+        /// during playback would close a modal about a *different*
+        /// utterance — one the review stage is still waiting on.
+        stage: &'static str,
         /// What was not said.
         text: String,
         /// Discarded, or nobody answered in time.
@@ -214,7 +221,11 @@ impl fmt::Display for Event {
                 ref text,
                 language,
             } => write!(f, "waiting for approval ({}): {text}", language.language()),
-            Self::NotSaid { ref text, ref why } => write!(f, "not said ({why}): {text}"),
+            Self::NotSaid {
+                stage: _,
+                ref text,
+                ref why,
+            } => write!(f, "not said ({why}): {text}"),
             Self::Advises(ref advice) => write!(f, "problem: {advice}"),
             Self::Recovering { stage, ref why } => {
                 write!(f, "{stage} failed and is restarting: {why}")

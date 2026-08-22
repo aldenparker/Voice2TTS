@@ -530,9 +530,15 @@ impl Shell {
                     // only honest thing to do with a modal question.
                     window.show().ok().unwrap_or_default();
                 }
-                Event::NotSaid { text, why } => {
-                    self.review = None;
-                    window.set_reviewing(false);
+                Event::NotSaid { stage, text, why } => {
+                    // Only the review stage's own NotSaid closes the modal.
+                    // Anybody's would close a modal about a DIFFERENT
+                    // utterance -- one the stage is still waiting on -- the
+                    // moment a stop key cut the previous sentence's playback.
+                    if stage == "review" {
+                        self.review = None;
+                        window.set_reviewing(false);
+                    }
                     self.trouble = format!("{why}: {text}");
                 }
                 Event::Advises(advice) => self.advice.push(advice),
