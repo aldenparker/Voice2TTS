@@ -40,28 +40,9 @@ use voice2tts_models::runtime::{Onnx, OnnxFault};
 
 use crate::places::Places;
 
-/// What the first run is doing, or has finished doing.
-///
-/// Sent from the worker thread one at a time, so the interface can say which
-/// of four downloads is running rather than sitting on "please wait". Data
-/// only — the sentence for each variant is the interface's own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Step {
-    /// Something is being fetched, and this is what.
-    Fetching(String),
-    /// Everything needed is here and loads.
-    Ready {
-        /// The voice this run fetched and proved, when it fetched one.
-        ///
-        /// Carried here so *this module* decides which voice a fresh install
-        /// gets, and the interface only applies the answer. The window used
-        /// to pick "the first voice in the list" for itself afterwards,
-        /// which happened to agree today and had no reason to keep agreeing.
-        fetched_voice: Option<String>,
-    },
-    /// It stopped, and this is why.
-    Stopped(String),
-}
+/// The progress report a first run sends — the same type every other fetch
+/// in the app sends, because a first run is four of them in a row.
+pub use crate::downloads::Step;
 
 /// What a fresh install is still missing, as a sentence.
 ///

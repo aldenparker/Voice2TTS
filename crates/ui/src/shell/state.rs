@@ -15,7 +15,10 @@ use voice2tts_engine::events::Doing;
 use voice2tts_core::advice::Advice;
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
+use voice2tts_engine::downloads::{self, Have, Row};
 use voice2tts_engine::events::{Event, Source, Ticket};
+use voice2tts_engine::places::Places;
+use voice2tts_models::translate::Available;
 
 use crate::Spoken;
 use crate::form::Found;
@@ -119,6 +122,10 @@ impl AdviceBoard {
     }
 }
 
+/// What the translation section says until somebody asks.
+pub(super) const NOT_ASKED: &str = "Press the button to ask the release page which pairs are published. Nothing is \
+     asked until you do.";
+
 /// The review on screen: which one, since when, and its text.
 ///
 /// The text lives here rather than only in the window property, so the state
@@ -173,6 +180,18 @@ pub(super) struct ShellState {
     pub(super) release: String,
     /// What the first run last said.
     pub(super) progress: String,
+    /// The Models page: every row the engine built, and the pieces it is
+    /// built from.
+    pub(super) rows: Vec<Row>,
+    /// The published translation pairs, once somebody has asked. `None` is
+    /// "not asked", which the page says — and it is the whole reason the
+    /// list is not just fetched: the server is contacted on a press, not on
+    /// a tab.
+    pub(super) published: Option<Vec<Available>>,
+    /// What the page says above the translation pairs.
+    pub(super) pairs_status: String,
+    /// What the one running fetch last said, or empty.
+    pub(super) fetch_progress: String,
     /// Whether something happened that should bring the window to the front.
     ///
     /// A flag consumed by the render rather than a `window.show()` inside
@@ -215,8 +234,35 @@ impl ShellState {
             missing,
             release: String::new(),
             progress: String::new(),
+            rows: Vec::new(),
+            published: None,
+            pairs_status: String::from(NOT_ASKED),
+            fetch_progress: String::new(),
             wants_front: false,
         }
+    }
+
+    /// Rebuild the Models page from what is installed now.
+    ///
+    /// Called wherever `found` or the published list changes. The engine
+    /// decides every word on the page; this hands it the proved voices and
+    /// the model directories the window already knows.
+    pub(super) fn refresh_models(&mut self, places: &Places) {
+        let present = |offered: &[crate::form::Offered]| -> Vec<String> {
+            offered
+                .iter()
+                .filter_map(|one| match *one {
+                    crate::form::Offered::Here(ref name) => Some(name.clone()),
+                    crate::form::Offered::Missing(_) => None,
+                })
+                .collect()
+        };
+        let have = Have::look(
+            places,
+            present(&self.found.voices),
+            present(&self.found.models),
+        );
+        self.rows = downloads::inventory(&have, self.published.as_deref());
     }
 
     /// Apply one engine event.

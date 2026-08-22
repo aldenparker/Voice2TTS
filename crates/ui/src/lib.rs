@@ -28,7 +28,7 @@ mod generated {
     slint::include_modules!();
 }
 
-pub use generated::{Fact, Line, MainWindow, RuleRow, Spoken, Tray};
+pub use generated::{Fact, Line, MainWindow, ModelKind, ModelRow, RuleRow, Spoken, Tray};
 
 mod choices;
 mod clipboard;

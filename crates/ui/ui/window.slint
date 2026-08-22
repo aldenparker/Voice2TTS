@@ -21,12 +21,12 @@ import {
     Palette, ScrollView, Slider, SpinBox, TabWidget, TextEdit, VerticalBox
 } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Fact, Line, RuleRow, Spoken } from "types.slint";
-import { Field, RuleLine, Whatever } from "bits.slint";
+import { Fact, Line, ModelKind, ModelRow, RuleRow, Spoken } from "types.slint";
+import { Field, ModelLine, RuleLine, Whatever } from "bits.slint";
 import { Tray } from "tray.slint";
 
 // Re-exported so one `slint_build::compile` reaches everything. See build.rs.
-export { Fact, Line, RuleRow, Spoken, Tray }
+export { Fact, Line, ModelKind, ModelRow, RuleRow, Spoken, Tray }
 
 export component MainWindow inherits Window {
     title: "Voice2TTS";
@@ -111,6 +111,19 @@ export component MainWindow inherits Window {
     in-out property <string> review-text;
     in property <string> review-countdown;
 
+    // ----- the Models page -------------------------------------------------
+    // Three lists the engine built. The first two are tables compiled into
+    // the app; the third is empty until somebody asks for the published
+    // manifest, and `pairs-status` says so.
+    in property <[ModelRow]> recognisers;
+    in property <[ModelRow]> voices-offered;
+    in property <[ModelRow]> pairs;
+    in property <string> pairs-status;
+    in property <bool> checking-pairs: false;
+    // One fetch at a time, and what it is doing.
+    in property <bool> fetching: false;
+    in property <string> fetch-progress;
+
     // ----- which page is showing -----------------------------------------
     in-out property <int> page: 0;
 
@@ -126,6 +139,8 @@ export component MainWindow inherits Window {
     callback check-cable();
     callback set-up();
     callback check-updates();
+    callback check-published();
+    callback fetch-model(ModelKind, string);
     callback open-data-folder();
     callback write-report();
     callback fix(string);
@@ -525,6 +540,76 @@ export component MainWindow inherits Window {
                             }
                         }
                         Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------
+            Tab {
+                title: "Models";
+                VerticalBox {
+                    padding: Theme.pad;
+                    spacing: Theme.gap;
+                    Text {
+                        text: "Nothing here is fetched, or even asked about, until you press a button. The first two lists are built into the app; the translation pairs are published on the release page and listed only when you ask.";
+                        color: Theme.quiet;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    if root.fetch-progress != "": Text {
+                        text: root.fetch-progress;
+                        wrap: word-wrap;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            padding: 0;
+                            spacing: Theme.gap;
+
+                            Text { text: "Recognition models"; font-weight: 700; }
+                            for one[index] in root.recognisers: ModelLine {
+                                entry: one;
+                                striped: mod(index, 2) == 1;
+                                enabled: !root.fetching;
+                                fetch => { root.fetch-model(ModelKind.recogniser, one.key); }
+                            }
+
+                            Text { text: "Voices"; font-weight: 700; }
+                            for one[index] in root.voices-offered: ModelLine {
+                                entry: one;
+                                striped: mod(index, 2) == 1;
+                                enabled: !root.fetching;
+                                fetch => { root.fetch-model(ModelKind.voice, one.key); }
+                            }
+
+                            HorizontalBox {
+                                padding: 0;
+                                spacing: Theme.gap;
+                                Text {
+                                    text: "Translation pairs";
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                Button {
+                                    text: root.checking-pairs ? "Asking…" : "Check what is published";
+                                    enabled: !root.checking-pairs && !root.fetching;
+                                    clicked => { root.check-published(); }
+                                }
+                            }
+                            if root.pairs-status != "": Text {
+                                text: root.pairs-status;
+                                color: Theme.quiet;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            for one[index] in root.pairs: ModelLine {
+                                entry: one;
+                                striped: mod(index, 2) == 1;
+                                enabled: !root.fetching;
+                                fetch => { root.fetch-model(ModelKind.pair, one.key); }
+                            }
+                        }
                     }
                 }
             }

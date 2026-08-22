@@ -52,7 +52,7 @@ use voice2tts_engine::firstrun::{self, Step};
 use crate::form::{self, Found};
 use crate::keys::{Keys, Pressed};
 use crate::steps;
-use crate::{MainWindow, Tray};
+use crate::{MainWindow, ModelKind, Tray};
 
 mod jobs;
 mod render;
@@ -127,6 +127,12 @@ struct Shell {
     asking: Job<String>,
     /// A first-run download running on a worker thread.
     setting_up: Job<Step>,
+    /// One Models-page fetch running on a worker thread. One at a time: two
+    /// downloads racing for the disk and the same progress line is not a
+    /// feature anybody asked for.
+    fetching: Job<Step>,
+    /// Asking the release page which translation pairs are published.
+    asking_pairs: Job<Result<Vec<voice2tts_models::translate::Available>, String>>,
     /// The three global keys, held so they stay registered.
     ///
     /// `None` on a desktop that would not give us any — a state the window
@@ -164,6 +170,7 @@ impl Shell {
         state.advice.booted(boot_advice);
         state.advice.scanned(scan_advice);
         state.advice.devices_listed(device_advice);
+        state.refresh_models(&places);
         Ok(Self {
             state,
             places,
@@ -172,6 +179,8 @@ impl Shell {
             checking: Job::named("voice2tts-loopback"),
             asking: Job::named("voice2tts-update"),
             setting_up: Job::named("voice2tts-setup"),
+            fetching: Job::named("voice2tts-fetch"),
+            asking_pairs: Job::named("voice2tts-published"),
             keys: None,
         })
     }
@@ -338,6 +347,13 @@ impl Shell {
                         Step::Stopped(_) => finished = true,
                         Step::Fetching(_) => {}
                     }
+                    // A terminal step ends the poll. The worker exits right
+                    // after sending it, and one more poll would read that
+                    // exit as a death -- overwriting "Everything is here"
+                    // with "stopped without an answer".
+                    if finished {
+                        break;
+                    }
                 }
                 // The worker died mid-download. Without this arm the window
                 // said "Fetching…" with the button disabled, forever.
@@ -367,8 +383,156 @@ impl Shell {
             self.chose_the_voice_it_fetched(fetched_voice);
             self.replan();
             self.look_again();
+            self.state.refresh_models(&self.places);
             // The pickers are filled from `found`, and only `form::show`
             // fills them. This is the line whose absence left them blank.
+            form::show(window, &self.state.editing, &self.state.found);
+        }
+        moved
+    }
+
+    /// Ask the release page which translation pairs are published.
+    ///
+    /// Only on a press. The list is the one thing on the Models page that
+    /// needs the network even to *show*, and a tab that phoned home when
+    /// opened would be a tab somebody learns not to open.
+    fn check_published(&mut self) {
+        if self.asking_pairs.is_running() {
+            return;
+        }
+        let started = self.asking_pairs.start(|told| {
+            let found =
+                voice2tts_models::translate::published().map_err(|why| why.to_string());
+            let _said = told.send(found);
+        });
+        match started {
+            Ok(()) => self.state.pairs_status = String::from("Asking the release page…"),
+            Err(why) => {
+                self.state.pairs_status = format!("The check could not be started: {why}");
+            }
+        }
+    }
+
+    /// Take the published list, if it has arrived.
+    fn pairs_answered(&mut self) -> bool {
+        match self.asking_pairs.poll() {
+            Polled::Idle | Polled::Running => false,
+            Polled::Got(Ok(published)) => {
+                self.state.pairs_status = if published.is_empty() {
+                    String::from("The release page publishes no translation pairs.")
+                } else {
+                    String::new()
+                };
+                self.state.published = Some(published);
+                self.state.refresh_models(&self.places);
+                self.asking_pairs.done();
+                true
+            }
+            Polled::Got(Err(why)) => {
+                self.state.pairs_status = format!("Could not ask the release page: {why}");
+                self.asking_pairs.done();
+                true
+            }
+            Polled::Died => {
+                self.state.pairs_status =
+                    String::from("The check stopped without an answer.");
+                true
+            }
+        }
+    }
+
+    /// Fetch one thing from the Models page, on a worker thread.
+    fn fetch_model(&mut self, kind: ModelKind, key: &str) {
+        if self.fetching.is_running() {
+            return;
+        }
+        let Some(runtime) = self.runtime else {
+            // Nothing can be proved without the runtime, and proving is the
+            // point. The first-run panel is the way in.
+            self.state.fetch_progress =
+                String::from("Download what is missing first — see the Speak page.");
+            return;
+        };
+        let kind = match kind {
+            ModelKind::Recogniser => voice2tts_engine::downloads::Kind::Recogniser,
+            ModelKind::Voice => voice2tts_engine::downloads::Kind::Voice,
+            ModelKind::Pair => voice2tts_engine::downloads::Kind::Translation,
+        };
+        let places = self.places.clone();
+        let key = key.to_owned();
+        let published = self.state.published.clone().unwrap_or_default();
+        let started = self.fetching.start(move |told| {
+            voice2tts_engine::downloads::fetch(
+                &places,
+                runtime,
+                kind,
+                &key,
+                &published,
+                &|step| {
+                    // Nobody left to tell is not a failure: the window closed.
+                    let _said = told.send(step);
+                },
+            );
+        });
+        match started {
+            Ok(()) => self.state.fetch_progress = String::from("Starting…"),
+            Err(why) => {
+                self.state.fetch_progress =
+                    format!("The fetch could not be started: {why}");
+            }
+        }
+    }
+
+    /// Take whatever the Models-page fetch has said.
+    ///
+    /// Takes the window for the same reason `setup_moved` does: a finished
+    /// fetch changes what the pickers can list.
+    fn fetch_moved(&mut self, window: &MainWindow) -> bool {
+        let mut moved = false;
+        let mut finished = false;
+        let mut fetched_voice = None;
+        loop {
+            match self.fetching.poll() {
+                Polled::Idle | Polled::Running => break,
+                Polled::Got(step) => {
+                    self.state.fetch_progress = steps::describe_fetch(&step);
+                    moved = true;
+                    match step {
+                        Step::Ready {
+                            fetched_voice: chose,
+                        } => {
+                            finished = true;
+                            fetched_voice = chose;
+                        }
+                        Step::Stopped(_) => finished = true,
+                        Step::Fetching(_) => {}
+                    }
+                    // Same as `setup_moved`: the terminal step ends the poll
+                    // before the worker's exit can be read as a death.
+                    if finished {
+                        break;
+                    }
+                }
+                Polled::Died => {
+                    self.state.fetch_progress =
+                        String::from("The fetch stopped without an answer.");
+                    moved = true;
+                    break;
+                }
+            }
+        }
+        if finished {
+            self.fetching.done();
+            form::read(window, &self.state.found, &mut self.state.editing);
+            let (found, device_advice) =
+                look(&self.places, self.runtime, &self.state.editing);
+            self.state.found = found;
+            self.state.advice.devices_listed(device_advice);
+            self.state.cables = cables_among(&self.state.found);
+            self.chose_the_voice_it_fetched(fetched_voice);
+            self.replan();
+            self.look_again();
+            self.state.refresh_models(&self.places);
             form::show(window, &self.state.editing, &self.state.found);
         }
         moved
@@ -1122,6 +1286,28 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
 
     let held = Rc::clone(shell);
     let watching = window.as_weak();
+    window.on_check_published(move || {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.check_published();
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
+    window.on_fetch_model(move |kind, key| {
+        let Some(window) = watching.upgrade() else {
+            return;
+        };
+        let mut shell = held.borrow_mut();
+        shell.fetch_model(kind, &key);
+        shell.render(&window);
+    });
+
+    let held = Rc::clone(shell);
+    let watching = window.as_weak();
     window.on_check_cable(move || {
         let Some(window) = watching.upgrade() else {
             return;
@@ -1281,7 +1467,9 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         let answered = shell.check_finished();
         let fetched = shell.setup_moved(&window);
         let told = shell.update_answered();
-        let moved = shell.catch_up() || answered || fetched || told;
+        let downloaded = shell.fetch_moved(&window);
+        let listed = shell.pairs_answered();
+        let moved = shell.catch_up() || answered || fetched || told || downloaded || listed;
         shell.render_live(&window, &tray);
         if moved {
             shell.render(&window);

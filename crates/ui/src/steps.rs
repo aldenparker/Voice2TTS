@@ -11,12 +11,25 @@
 
 use voice2tts_engine::firstrun::Step;
 
-/// A sentence for the window.
+/// A sentence for the first-run panel.
+///
+/// `Ready` means the *whole* first run finished, which is why it can say
+/// "Press Start": a Models-page fetch of one thing goes through
+/// [`describe_fetch`] instead, where the same step means one thing arrived.
 pub fn describe(step: &Step) -> String {
     match *step {
         Step::Fetching(ref what) => format!("Fetching {what}…"),
         Step::Ready { .. } => "Everything is here. Press Start.".to_owned(),
         Step::Stopped(ref why) => format!("Setting up stopped: {why}"),
+    }
+}
+
+/// A sentence for the Models page, where a fetch is one thing, not a setup.
+pub fn describe_fetch(step: &Step) -> String {
+    match *step {
+        Step::Fetching(ref what) => format!("Fetching {what}…"),
+        Step::Ready { .. } => "Installed, and it loads.".to_owned(),
+        Step::Stopped(ref why) => format!("The fetch stopped: {why}"),
     }
 }
 
@@ -35,6 +48,19 @@ mod tests {
         let stopped = describe(&Step::Stopped("no network".to_owned()));
         assert!(fetching.contains("a voice"), "{fetching}");
         assert!(ready.contains("Start"), "{ready}");
+        assert!(stopped.contains("no network"), "{stopped}");
+    }
+
+    /// One fetch finishing is not "press Start": the Models page says what
+    /// happened to the one thing, and nothing about the rest of the app.
+    #[test]
+    fn a_single_fetch_does_not_claim_the_whole_setup() {
+        let ready = describe_fetch(&Step::Ready {
+            fetched_voice: None,
+        });
+        assert!(!ready.contains("Start"), "{ready}");
+        assert!(ready.contains("Installed"), "{ready}");
+        let stopped = describe_fetch(&Step::Stopped("no network".to_owned()));
         assert!(stopped.contains("no network"), "{stopped}");
     }
 }
