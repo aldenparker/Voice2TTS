@@ -19,6 +19,11 @@ default = []
 # decides whether CTranslate2's CUDA device code is compiled into it.
 cuda = ["voice2tts-models/cuda", "voice2tts-engine/cuda", "voice2tts-ui/cuda"]
 
+[target.'cfg(windows)'.dependencies]
+# `AttachConsole`, for a windowed build that is run from a terminal -- see
+# `console.rs`.
+windows-sys = { workspace = true }
+
 [dependencies]
 voice2tts-core = { workspace = true }
 voice2tts-audio = { workspace = true }

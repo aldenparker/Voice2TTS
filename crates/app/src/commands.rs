@@ -464,7 +464,7 @@ pub(crate) fn run(
     if let Some(words) = say_first
         && let Err(back) = running.say(&words, settings.heard(), Source::Typed)
     {
-        report::problem(&format!("the engine was busy; {back:?} was not said"));
+        report::problem(&format!("the engine was busy; \"{back}\" was not said"));
     }
 
     // A deadline rather than a signal handler, for now. Ctrl+C ends the process

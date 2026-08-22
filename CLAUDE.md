@@ -9,7 +9,8 @@ ask, or propose and wait.
 
 ## Layout
 
-- `crates/` — the 0.8 Rust workspace. `core`, `audio`, `models`, `app`.
+- `crates/` — the 0.8 Rust workspace. `core`, `audio`, `fetch`, `models`,
+  `engine`, `ui`, `app`.
 - `legacy/` — the 0.7 Python app. **A catalogue of features and of hard-won
   facts, not a specification.** Read it to find out *what* the app does and what
   was measured; do not treat *how* it does it as settled, and do not run it.

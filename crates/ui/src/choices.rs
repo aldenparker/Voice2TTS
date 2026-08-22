@@ -21,7 +21,16 @@
 
 // The crate-level lints are relaxed for the generated Slint module alone --
 // see this crate's Cargo.toml. Hand-written code holds the workspace line.
-#![warn(clippy::pedantic, clippy::nursery)]
+#![warn(clippy::pedantic, clippy::nursery, clippy::wildcard_enum_match_arm)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable
+    )
+)]
 
 use voice2tts_core::advice::Where;
 use voice2tts_core::language::Language;
@@ -48,6 +57,13 @@ impl<T: Copy + 'static> Choices<T> {
     /// Nonsense means a window and a settings file that have come apart, which
     /// is a bug rather than a user error; the first value is chosen because
     /// every one of these lists is ordered with the safe answer first.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unreachable,
+            reason = "every Choices in this module is built from a non-empty const list"
+        )
+    )]
     pub(crate) fn at(self, index: i32) -> T {
         usize::try_from(index)
             .ok()

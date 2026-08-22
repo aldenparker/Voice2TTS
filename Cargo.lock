@@ -8123,6 +8123,7 @@ dependencies = [
  "voice2tts-fetch",
  "voice2tts-models",
  "voice2tts-ui",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
