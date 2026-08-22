@@ -651,7 +651,7 @@ impl Shell {
             }
         };
         let started = self.asking.start(move |told| {
-            let found = voice2tts_models::update::check(running);
+            let found = voice2tts_fetch::update::check(running);
             let _said = told.send(found.describe());
         });
         match started {

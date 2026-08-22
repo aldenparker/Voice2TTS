@@ -24,6 +24,7 @@ authors = ["Alden Parker"]
 # how plan.py ended up untestable on a fresh machine.
 voice2tts-core = { path = "crates/core" }
 voice2tts-audio = { path = "crates/audio" }
+voice2tts-fetch = { path = "crates/fetch" }
 voice2tts-models = { path = "crates/models" }
 voice2tts-engine = { path = "crates/engine" }
 voice2tts-ui = { path = "crates/ui" }

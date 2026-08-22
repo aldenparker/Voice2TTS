@@ -32,17 +32,13 @@ cuda = ["ct2rs/cuda", "ct2rs/cuda-dynamic-loading"]
 
 [dependencies]
 voice2tts-core = { workspace = true }
+voice2tts-fetch = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 ct2rs = { workspace = true }
-ureq = { workspace = true }
-sha2 = { workspace = true }
-zip = { workspace = true }
-flate2 = { workspace = true }
-tar = { workspace = true }
 ort = { workspace = true }
 libloading = { workspace = true }
 espeak-rs = { workspace = true }

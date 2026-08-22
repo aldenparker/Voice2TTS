@@ -62,7 +62,12 @@ cargo fmt --all                                    # before every commit
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo doc --workspace --no-deps --open             # the docs are half the point
-cargo check -p voice2tts-core -p voice2tts-audio --target x86_64-unknown-linux-gnu
+cargo check -p voice2tts-core --target x86_64-unknown-linux-gnu
+# The same for the crates with native ingredients, given the toolchains they
+# need on a non-Linux machine: `voice2tts-audio` wants ALSA's headers,
+# `voice2tts-fetch` a C cross-compiler for the TLS stack. CI runs both on a
+# real Linux runner either way.
+cargo check -p voice2tts-audio -p voice2tts-fetch --target x86_64-unknown-linux-gnu
 ```
 
 ### Building with the GPU

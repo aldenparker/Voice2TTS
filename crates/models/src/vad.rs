@@ -17,6 +17,9 @@
 //!
 //! Both are handled here and neither is a parameter, because a parameter is a
 //! thing somebody can get wrong.
+//!
+//! Fetching the model is [`voice2tts_fetch::vad`]'s job; the file name both
+//! halves spell is [`voice2tts_fetch::vad::SILERO_FILE`].
 
 use std::path::Path;
 
@@ -25,46 +28,7 @@ use ort::value::Tensor;
 use voice2tts_core::endpoint::{Probability, WINDOW};
 use voice2tts_core::pcm::SampleRate;
 
-use crate::fetch::{self, FetchFault, Wanted};
 use crate::runtime::Onnx;
-
-/// The Silero release this build is tested against.
-///
-/// v5, not v6. The window size, the 64-sample context and the state shape here
-/// are all v5's, and v6 changes them — so moving this pin means changing
-/// [`WINDOW`] in `core` too, and that is a deliberate piece of work rather
-/// than a version bump.
-const SILERO_TAG: &str = "v5.1.2";
-
-/// The model's file name, both upstream and on disk.
-/// The detector's file name, spelled once.
-///
-/// `pub` because [`crate::vad::fetch()`] writes it and the engine's `Places`
-/// has to look for the same name — three hand-spelled copies of this string
-/// existed before it was exported.
-pub const SILERO_FILE: &str = "silero_vad.onnx";
-
-/// Its SHA-256, taken from the file that was downloaded and run.
-const SILERO_SHA256: &str =
-    "2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f";
-
-/// Fetch the Silero model into a directory, if it is not already there.
-///
-/// Two megabytes, and the reason 0.7 used the raw ONNX model rather than the
-/// `silero-vad` package: that package pulls in `PyTorch`, which is 2.5 GB to run
-/// a 2 MB model.
-///
-/// # Errors
-///
-/// [`FetchFault`] naming the URL or the path.
-pub fn fetch(into: &Path) -> Result<std::path::PathBuf, FetchFault> {
-    let model = into.join(SILERO_FILE);
-    let url = format!(
-        "https://github.com/snakers4/silero-vad/raw/{SILERO_TAG}/src/silero_vad/data/{SILERO_FILE}"
-    );
-    fetch::one(&Wanted::new(url, model.clone(), SILERO_SHA256))?;
-    Ok(model)
-}
 
 /// Samples of the previous window that must be prepended to this one.
 ///

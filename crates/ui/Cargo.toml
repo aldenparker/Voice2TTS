@@ -15,6 +15,7 @@ cuda = ["voice2tts-engine/cuda"]
 [dependencies]
 voice2tts-core = { workspace = true }
 voice2tts-audio = { workspace = true }
+voice2tts-fetch = { workspace = true }
 voice2tts-models = { workspace = true }
 voice2tts-engine = { workspace = true }
 

@@ -3,7 +3,9 @@
 //! Every model this app runs, behind an interface that says what it does rather
 //! than which library does it. That boundary is not ceremony: `ct2rs` is the
 //! single largest risk in the rewrite, and if it will not build somewhere, the
-//! damage should be one crate wide.
+//! damage should be one crate wide. The *download* half of every model lives
+//! in `voice2tts-fetch` — pure Rust, checkable anywhere — and this crate is
+//! the half that needs the C++ to be worth having.
 //!
 //! # What belongs here
 //!
@@ -39,18 +41,14 @@
     )
 )]
 
-pub mod catalogue;
 pub mod cuda;
 pub mod espeak;
-pub mod fetch;
-pub mod library;
 pub mod phonemes;
 pub mod recognise;
 pub mod runtime;
 pub mod synth;
 pub mod threads;
 pub mod translate;
-pub mod update;
 pub mod vad;
 pub mod voices;
 pub mod whisper;
