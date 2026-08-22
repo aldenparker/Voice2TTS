@@ -178,7 +178,6 @@ pub struct Hotkey {
 
 /// Why a combination could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum BadHotkey {
     /// There was nothing there.
     #[error("a hotkey needs at least a key")]

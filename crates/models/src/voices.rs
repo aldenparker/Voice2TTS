@@ -145,7 +145,6 @@ struct RawLanguage {
 
 /// Why a voice config cannot be used.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum BadVoice {
     /// The file could not be read.
     #[error("{path} cannot be read: {why}")]

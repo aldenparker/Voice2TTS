@@ -45,6 +45,13 @@ build at every site that ignores it.
 `#[non_exhaustive]`, which *forces* every downstream crate to write `_ =>` and
 destroys the one property the rewrite exists for.
 
+That covers fault enums too, deliberately. Adding a failure variant breaking
+every match site is the wanted property — each caller has to decide what the
+new failure means for it, which is exactly the decision `_ =>` exists to
+avoid. (Twenty-two enums briefly wore the attribute anyway, and the one place
+it bit — a helper method invented purely because a caller could not match —
+is why they no longer do.)
+
 ---
 
 ## 2. Clippy keeps us honest

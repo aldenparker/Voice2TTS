@@ -41,7 +41,6 @@ const STATE: [usize; 3] = [2, 1, 128];
 
 /// Why voice detection is not available.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum VadFault {
     /// The model would not load.
     #[error("{path} is not a usable Silero model: {why}")]

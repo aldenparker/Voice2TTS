@@ -28,7 +28,6 @@ const CHUNK: usize = 1024;
 
 /// Why audio could not be converted.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ResampleFault {
     /// The resampler would not accept the ratio between the two rates.
     #[error("cannot convert {from} Hz to {to} Hz: {why}")]

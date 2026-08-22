@@ -62,7 +62,6 @@ const PRON: usize = 9;
 
 /// Why some text could not be turned into phonemes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum PhonemeFault {
     /// espeak-ng refused, usually because the voice name is not one it has.
     #[error("espeak-ng cannot phonemise {language:?}: {why}")]

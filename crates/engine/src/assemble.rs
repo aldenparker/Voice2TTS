@@ -42,7 +42,6 @@ use crate::stages::{Composing, Listening, Recognising, Speaking};
 /// list of things that can be said *before* anybody is told the app is
 /// listening.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum StartFault {
     /// ONNX Runtime could not be loaded, so nothing can speak or listen.
     #[error(transparent)]

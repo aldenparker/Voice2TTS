@@ -59,7 +59,6 @@ const ASSET: &str = "https://github.com/aldenparker/Voice2TTS/releases/download/
 
 /// Why translation is not available.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum TranslateFault {
     /// A pair would not load.
     #[error("the {pair} translation model will not load: {why}")]

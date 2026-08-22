@@ -35,7 +35,6 @@ pub struct Places {
 
 /// Why the app cannot work out where to put anything.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum PlacesFault {
     /// The platform has no user data directory, which on Windows means the
     /// profile is broken and on Linux means neither `$XDG_DATA_HOME` nor
