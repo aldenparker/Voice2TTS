@@ -183,7 +183,11 @@ impl Shell {
         let runtime = Onnx::load(Some(places.root())).ok();
         let found = look(&places, runtime, &saved);
         let cables = cables_among(&found);
-        let plan = runtime.map(|held| assemble::plan_for(&places, &settings, held, None));
+        let plan = runtime.map(|held| {
+            let (planned, scan_advice) = assemble::plan_for(&places, &settings, held, None);
+            advice.extend(scan_advice);
+            planned
+        });
         let missing = firstrun::missing(
             places.root(),
             found.voices.len(),
@@ -352,9 +356,14 @@ impl Shell {
         let (settings, advice) = self.saved.clone().parse();
         self.settings = settings;
         self.advice = advice;
-        self.plan = self
-            .runtime
-            .map(|held| assemble::plan_for(&self.places, &self.settings, held, None));
+        self.plan = self.runtime.map(|held| {
+            let (planned, scan_advice) =
+                assemble::plan_for(&self.places, &self.settings, held, None);
+            // Until the advice board learns per-source slots, the scan's
+            // findings ride the same list the parse fills.
+            self.advice.extend(scan_advice);
+            planned
+        });
     }
 
     /// Choose the voice the first run just downloaded.

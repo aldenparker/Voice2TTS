@@ -8135,7 +8135,6 @@ name = "voice2tts-engine"
 version = "0.8.0"
 dependencies = [
  "bon",
- "ct2rs",
  "directories",
  "thiserror 2.0.20",
  "toml 0.9.12+spec-1.1.0",

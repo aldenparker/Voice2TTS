@@ -34,7 +34,9 @@
 
 use std::path::Path;
 
-use ct2rs::sys::{self, Config, Device, StorageView, WhisperOptions};
+use ct2rs::sys::{self, Config, StorageView, WhisperOptions};
+
+use crate::runtime::Device;
 use ct2rs::tokenizers::hf;
 use mel_spec::mel::{log_mel_spectrogram, mel, norm_mel};
 use mel_spec::stft::Spectrogram;
@@ -111,7 +113,7 @@ impl Driver {
         // half the speed of recognition, silently. See `crate::threads`.
         let running_on = crate::threads::resolve(threads);
         let config = Config {
-            device,
+            device: device.to_backend(),
             compute_type: crate::recognise::to_ct2(compute, device),
             num_threads_per_replica: running_on.get(),
             ..Config::default()
@@ -195,7 +197,7 @@ impl Driver {
         let flat = features.as_slice_mut().ok_or_else(|| {
             RecogniseFault::Failed("the spectrogram is not contiguous".to_owned())
         })?;
-        let view = StorageView::new(&shape, flat, Device::CPU)
+        let view = StorageView::new(&shape, flat, sys::Device::CPU)
             .map_err(|why| RecogniseFault::Failed(why.to_string()))?;
 
         let options = WhisperOptions {

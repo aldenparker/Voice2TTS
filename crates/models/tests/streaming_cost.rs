@@ -75,8 +75,8 @@ fn cost_grows_with_buffer_length() {
     // answer has to be measured on the same recording as the CPU one or it is
     // not a comparison.
     let device = match std::env::var("V2T_DEVICE").as_deref() {
-        Ok("cuda") => ct2rs::Device::CUDA,
-        Ok("cpu") | Err(_) => ct2rs::Device::CPU,
+        Ok("cuda") => voice2tts_models::runtime::Device::Cuda,
+        Ok("cpu") | Err(_) => voice2tts_models::runtime::Device::Cpu,
         Ok(other) => panic!("V2T_DEVICE is cpu or cuda, not {other:?}"),
     };
     let recogniser = Recogniser::load(&PathBuf::from(&model), device, compute, threads)
@@ -88,7 +88,7 @@ fn cost_grows_with_buffer_length() {
     println!(
         "model {model}, {} s of speech, beam 1, {}, compute {}, threads {}, {} available",
         at_rate.duration().as_secs(),
-        if matches!(device, ct2rs::Device::CUDA) {
+        if matches!(device, voice2tts_models::runtime::Device::Cuda) {
             "CUDA"
         } else {
             "CPU"
