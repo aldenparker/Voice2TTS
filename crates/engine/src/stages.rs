@@ -26,7 +26,7 @@ use voice2tts_core::endpoint::Utterance;
 use voice2tts_core::language::{Heard, Spoken};
 use voice2tts_core::pcm::{Pcm, SampleRate};
 
-use crate::events::{Event, Source};
+use crate::events::{Doing, Event, Source, Stage};
 use crate::link::{Inbox, Sender, Waited};
 
 pub mod compose;
@@ -381,7 +381,7 @@ impl Reporter {
             // The one place an event is lost. Logged rather than queued,
             // because a queue in front of a stopped reader is a memory leak
             // that ends in the same place.
-            tracing::debug!(event = %dropped, "nobody is reading events");
+            tracing::warn!(event = %dropped, "nobody is reading events");
         }
     }
 }
@@ -418,19 +418,14 @@ impl Retrying {
 /// fresh budget — see that constant for why.
 ///
 /// This is principle 8 with a function signature: recover, and say so loudly.
-fn keep_going<R, B, W, E>(
-    name: &'static str,
-    shared: &Shared,
-    tell: &Reporter,
-    build: B,
-    work: W,
-) where
+fn keep_going<R, B, W, E>(stage: Stage, shared: &Shared, tell: &Reporter, build: B, work: W)
+where
     B: Fn() -> Result<R, E>,
     W: FnMut(R) -> Result<(), E>,
     E: std::fmt::Display,
 {
     keep_going_every(
-        name,
+        stage,
         shared,
         tell,
         Retrying::new(BEFORE_RETRYING, RECOVERED_AFTER),
@@ -443,7 +438,7 @@ fn keep_going<R, B, W, E>(
 /// spend ten seconds proving a stage gives up, or a minute proving one is
 /// forgiven.
 fn keep_going_every<R, B, W, E>(
-    name: &'static str,
+    stage: Stage,
     shared: &Shared,
     tell: &Reporter,
     retrying: Retrying,
@@ -460,25 +455,33 @@ fn keep_going_every<R, B, W, E>(
         let outcome = build().and_then(&mut work);
         match outcome {
             Ok(()) => {
-                tracing::debug!(stage = name, "finished");
+                tracing::debug!(%stage, "finished");
                 return;
             }
             Err(why) => {
+                // Whatever the stage last said it was doing, it is not doing
+                // it now. Said before the failure, so a listener that dies
+                // after "listening" does not leave "listening" on the window
+                // -- the 0.7 shape of an app that went deaf and said ready.
+                tell.say(Event::Now {
+                    stage,
+                    doing: Doing::Idle,
+                });
                 if stint.elapsed() >= retrying.forgiven_after {
                     tries = 0;
                 }
                 tries = tries.saturating_add(1);
                 if tries > RETRIES || shared.stopping() {
-                    tracing::error!(stage = name, %why, "giving up");
+                    tracing::error!(%stage, %why, "giving up");
                     tell.say(Event::Stopped {
-                        stage: name,
+                        stage,
                         why: why.to_string(),
                     });
                     return;
                 }
-                tracing::warn!(stage = name, %why, tries, "failed; restarting");
+                tracing::warn!(%stage, %why, tries, "failed; restarting");
                 tell.say(Event::Recovering {
-                    stage: name,
+                    stage,
                     why: why.to_string(),
                 });
                 std::thread::sleep(retrying.wait);
@@ -607,10 +610,49 @@ mod tests {
         let tell = Reporter::new(to);
         for _ignored in 0..100_u8 {
             tell.say(Event::Now {
-                stage: "test",
+                stage: Stage::Listen,
                 doing: Doing::Listening,
             });
         }
+    }
+
+    /// A stage that fails says it is idle before it says it is restarting or
+    /// stopped: whatever it last claimed to be doing, it is not doing it now.
+    #[test]
+    fn a_failing_stage_puts_its_indicator_down_first() {
+        let shared = Shared::new();
+        let (to, events) = crate::link::news::<Event>();
+        let tell = Reporter::new(to);
+        keep_going_every(
+            Stage::Listen,
+            &shared,
+            &tell,
+            Retrying::new(Duration::ZERO, Duration::from_mins(1)),
+            || Ok::<(), String>(()),
+            |()| Err("the device went away".to_owned()),
+        );
+        let said = events.take_ready();
+        let first_idle = said.iter().position(|one| {
+            matches!(
+                one,
+                Event::Now {
+                    stage: Stage::Listen,
+                    doing: Doing::Idle
+                }
+            )
+        });
+        let first_fault = said.iter().position(|one| {
+            matches!(one, Event::Recovering { .. } | Event::Stopped { .. })
+        });
+        assert!(first_idle.is_some(), "never said idle: {said:?}");
+        assert!(
+            first_idle < first_fault,
+            "idle came after the fault: {said:?}"
+        );
+        assert!(
+            matches!(said.last(), Some(Event::Stopped { .. })),
+            "it did not give up: {said:?}"
+        );
     }
 
     /// A stage that finishes on purpose is not restarted; one that fails is.
@@ -625,7 +667,7 @@ mod tests {
         let built = Arc::new(AtomicU32::new(0));
         let counting = Arc::clone(&built);
         keep_going_every(
-            "test",
+            Stage::Listen,
             &shared,
             &tell,
             Retrying::new(Duration::ZERO, Duration::from_mins(1)),
@@ -663,7 +705,7 @@ mod tests {
         let tell = Reporter::new(to);
 
         keep_going_every(
-            "test",
+            Stage::Listen,
             &shared,
             &tell,
             Retrying::new(Duration::ZERO, Duration::from_mins(1)),
@@ -695,7 +737,7 @@ mod tests {
         let stints = Arc::new(AtomicU32::new(0));
         let counting = Arc::clone(&stints);
         keep_going_every(
-            "test",
+            Stage::Listen,
             &shared,
             &tell,
             Retrying::new(Duration::ZERO, Duration::from_millis(5)),

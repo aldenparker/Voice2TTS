@@ -44,13 +44,14 @@ use voice2tts_core::endpoint::{Probability, Segmenter, WINDOW};
 use voice2tts_core::language::Heard;
 use voice2tts_core::pcm::{Pcm, SampleRate};
 use voice2tts_core::silence::Watch;
+use voice2tts_core::streaming::Head;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::vad::Silero;
 
-use super::listen::{ListenFault, Listening};
+use super::listen::{Drops, ListenFault, Listening, decide};
 use super::recognise::Recognising;
 use super::{LISTEN_TICK, Reporter, Said, Shared, keep_going};
-use crate::events::{Commentary, Doing, Event, Source};
+use crate::events::{Commentary, Doing, Event, Source, Stage};
 use crate::link::{Handed, Offered, Sender};
 
 /// Everything the streaming stage needs to rebuild itself.
@@ -117,7 +118,7 @@ const BACKLOG_WORTH_A_LINE: usize = 3;
 /// device, and carries on.
 pub fn stream(what: &Overlapping, shared: &Shared, tell: &Reporter, out: &Sender<Said>) {
     keep_going(
-        "stream",
+        Stage::Stream,
         shared,
         tell,
         || {
@@ -189,72 +190,88 @@ fn streaming_loop(
     // quiet room from in here, and without this the window says "listening"
     // for as long as somebody keeps talking into a dead device.
     let mut watch = Watch::new();
-    listening_again(tell);
+    reading.say_what_it_is_doing(&segmenter, tell);
 
-    while !shared.stopping() {
-        if let Some(why) = heard.stopped() {
-            return Err(StreamFault::Listen(ListenFault::Capture(why)));
-        }
-        // First, every lap: the composer may have room now for what it had
-        // no room for a moment ago, whether or not any audio arrived.
-        if reading.flush(out, shared, tell) == Handed::NobodyLeft {
-            return Ok(());
-        }
+    // The loop in a closure, for the same reason as `listen`'s: a fault
+    // inside it must still reach the hand-over below, or the phrases already
+    // announced as recognised vanish with it.
+    let mut lap = || -> Result<(), StreamFault> {
+        while !shared.stopping() {
+            if let Some(why) = heard.stopped() {
+                return Err(StreamFault::Listen(ListenFault::Capture(why)));
+            }
+            // First, every lap: the composer may have room now for what it
+            // had no room for a moment ago, whether or not any audio arrived.
+            if reading.flush(out, shared, tell) == Handed::NobodyLeft {
+                return Ok(());
+            }
 
-        let arrived = heard.take();
-        reading.report_drops(&heard, tell);
-        if arrived.is_empty() {
-            std::thread::sleep(LISTEN_TICK);
-            continue;
-        }
-        super::listen::report_the_line(&mut watch, &arrived, heard.device(), tell);
-        let mut at_recognition = converting
-            .feed(arrived.samples())
-            .map_err(ListenFault::Resample)?;
-        // Before the detector sees it, not after: the voice's own speech
-        // triggering an utterance is the failure this exists to stop.
-        if let Some(canceller) = cancelling.as_mut() {
-            at_recognition = canceller.cancel(&at_recognition);
-        }
-        reading.pending.extend_from_slice(&at_recognition);
+            let arrived = heard.take();
+            reading.drops.report(&heard, tell);
+            if arrived.is_empty() {
+                std::thread::sleep(LISTEN_TICK);
+                continue;
+            }
+            super::listen::report_the_line(&mut watch, &arrived, heard.device(), tell);
+            let mut at_recognition = converting
+                .feed(arrived.samples())
+                .map_err(ListenFault::Resample)?;
+            // Before the detector sees it, not after: the voice's own speech
+            // triggering an utterance is the failure this exists to stop.
+            if let Some(canceller) = cancelling.as_mut() {
+                at_recognition = canceller.cancel(&at_recognition);
+            }
+            reading.pending.extend_from_slice(&at_recognition);
 
-        let mut ended = accumulate(
-            &mut reading.pending,
-            &mut |window| detector.hear(window).map_err(ListenFault::Detector),
-            &mut segmenter,
-            &mut reading.buffer,
-            &mut reading.pauses,
-        )?;
+            // The same one-segmenter rule as sentence mode: a held key is
+            // certainly speech, whatever the detector thinks. The first
+            // version asked the detector alone, so under `Both` the key
+            // changed nothing and nothing said so.
+            let held = shared.is_holding();
+            let trigger = what.listening.trigger;
+            let mut ended = accumulate(
+                &mut reading.pending,
+                &mut |window| decide(trigger, held, &mut detector, window),
+                &mut segmenter,
+                &mut reading.buffer,
+                &mut reading.pauses,
+            )?;
+            reading.say_what_it_is_doing(&segmenter, tell);
 
-        // The buffer grew past what can be re-read in time. Cut at the most
-        // recent pause when there is one: everything before it is finished
-        // as its own stretch and everything after it carries on, so no word
-        // is split. With no pause to cut at -- a monologue without a breath
-        // -- the stretch ends where it stands, which is honest, and is what
-        // 0.7's trimming amounted to anyway.
-        if !ended && reading.outgrown() {
-            match reading.cut_at_the_pause(&model, what, tell)? {
-                Outgrown::Cut => continue,
-                Outgrown::NoPause => ended = true,
+            // The buffer grew past what can be re-read in time. Cut at the
+            // most recent pause when there is one: everything before it is
+            // finished as its own stretch and everything after it carries
+            // on, so no word is split. With no pause to cut at -- a monologue
+            // without a breath -- the stretch ends where it stands, which is
+            // honest, and is what 0.7's trimming amounted to anyway.
+            if !ended && reading.outgrown() {
+                match reading.cut_at_the_pause(&model, what, tell)? {
+                    Outgrown::Cut => continue,
+                    Outgrown::NoPause => ended = true,
+                }
+            }
+
+            reading.read_if_due(ended, &model, what, tell)?;
+
+            if ended {
+                if let Some(last) =
+                    release(&mut reading.progressive, Release::Finish, language, tell)
+                {
+                    reading.queue(last);
+                }
+                reading.clear();
+                reading.say_what_it_is_doing(&segmenter, tell);
             }
         }
+        Ok(())
+    };
+    let outcome = lap();
 
-        reading.read_if_due(ended, &model, what, tell)?;
-
-        if ended {
-            if let Some(last) = release(&mut reading.progressive, language, tell) {
-                reading.queue(last);
-            }
-            reading.clear();
-            listening_again(tell);
-        }
-    }
-
-    if let Some(last) = release(&mut reading.progressive, language, tell) {
+    if let Some(last) = release(&mut reading.progressive, Release::Finish, language, tell) {
         reading.queue(last);
     }
     reading.close(out, shared, tell);
-    Ok(())
+    outcome
 }
 
 /// The audio of the stretch in hand, the words waiting to go out, and the
@@ -281,8 +298,10 @@ struct Reading {
     outbox: VecDeque<Said>,
     /// The backlog size last said, if a line about it is on the panel.
     backlog_said: Option<usize>,
-    /// Samples the microphone had reported dropped at the last check.
-    dropped_before: u64,
+    /// The microphone's dropped-sample count, watched for a climb.
+    drops: Drops,
+    /// What the stage last said it was doing, so it is said on change only.
+    saying: Option<Doing>,
 }
 
 /// What became of a buffer that outgrew its target.
@@ -309,7 +328,29 @@ impl Reading {
             said_the_pace: false,
             outbox: VecDeque::new(),
             backlog_said: None,
-            dropped_before: 0,
+            drops: Drops::new(),
+            saying: None,
+        }
+    }
+
+    /// Report hearing or listening, as the segmenter says, on change only.
+    ///
+    /// The same two states sentence mode reports: somebody is talking, or
+    /// nobody is. The first version said "listening" once and left it --
+    /// reported rather than inferred, but never updated -- so the dot never
+    /// moved while somebody streamed a paragraph.
+    fn say_what_it_is_doing(&mut self, segmenter: &Segmenter, tell: &Reporter) {
+        let now = if segmenter.is_speaking() {
+            Doing::Hearing
+        } else {
+            Doing::Listening
+        };
+        if self.saying != Some(now) {
+            self.saying = Some(now);
+            tell.say(Event::Now {
+                stage: Stage::Stream,
+                doing: now,
+            });
         }
     }
 
@@ -341,7 +382,7 @@ impl Reading {
             // Dropped at the person's request while it waited here.
             if shared.is_discarded(next.since()) {
                 tell.say(Event::NotSaid {
-                    stage: "stream",
+                    stage: Stage::Stream,
                     text: next.text().to_owned(),
                     why: "dropped at your request".to_owned(),
                 });
@@ -387,36 +428,6 @@ impl Reading {
         }
     }
 
-    /// Say, once per change, how much audio the microphone has dropped.
-    ///
-    /// The ring behind the microphone overflows when this thread is held too
-    /// long — a pass that outlasts it — and what it loses is words. A note on
-    /// the panel with the running total, rather than a missing word nobody can
-    /// explain; and the total, not each loss, because the line is one per
-    /// subject.
-    fn report_drops(&mut self, heard: &Capture, tell: &Reporter) {
-        let dropped = heard.dropped();
-        if dropped <= self.dropped_before {
-            return;
-        }
-        self.dropped_before = dropped;
-        let rate = u64::from(heard.rate().into_inner()).max(1);
-        let lost = Duration::from_millis(dropped.saturating_mul(1000) / rate);
-        tracing::warn!(samples = dropped, "the microphone dropped audio");
-        tell.say(Event::Commentary {
-            about: Commentary::AudioDropped,
-            line: Some(Advice::note(
-                format!(
-                    "The microphone has dropped {:.1} s of audio so far: the recogniser held \
-                     the listening thread for longer than the microphone's buffer. A smaller \
-                     model, or the graphics card, reads faster.",
-                    lost.as_secs_f32()
-                ),
-                Where::Recognition,
-            )),
-        });
-    }
-
     /// The session is over: hand on what the composer can still take without
     /// waiting, and say what it cannot.
     ///
@@ -427,7 +438,7 @@ impl Reading {
         let _handed = self.flush(out, shared, tell);
         for left in self.outbox.drain(..) {
             tell.say(Event::NotSaid {
-                stage: "stream",
+                stage: Stage::Stream,
                 text: left.text().to_owned(),
                 why: "the app stopped before it could be said".to_owned(),
             });
@@ -452,7 +463,7 @@ impl Reading {
             return Ok(());
         }
         self.last_pass = Instant::now();
-        if let Some(said) = one_pass(
+        if let Pass::Read { said: Some(said) } = one_pass(
             &self.buffer,
             model,
             &what.recognising,
@@ -484,37 +495,51 @@ impl Reading {
         what: &Overlapping,
         tell: &Reporter,
     ) -> Result<Outgrown, StreamFault> {
-        let held = seconds_of(self.buffer.len());
+        let holding = seconds_of(self.buffer.len());
         let Some(at) = self
             .pauses
             .cut_at()
             .filter(|at| *at > 0 && *at < self.buffer.len())
         else {
             tracing::info!(
-                seconds = held.as_secs_f32(),
+                seconds = holding.as_secs_f32(),
                 "the buffer outgrew what can be re-read and holds no pause; ending this stretch"
             );
             return Ok(Outgrown::NoPause);
         };
         tracing::info!(
-            seconds = held.as_secs_f32(),
+            seconds = holding.as_secs_f32(),
             cut_at = seconds_of(at).as_secs_f32(),
             "the buffer outgrew what can be re-read; cutting at the last pause"
         );
         let before_the_pause: Vec<f32> = self.buffer.drain(..at).collect();
         self.pauses.forget();
         self.last_pass = Instant::now();
-        if let Some(said) = one_pass(
+        // What the head's pass heard decides what the cut carries across:
+        // see `Progressive::cut`. A head the recogniser heard nothing in has
+        // no transcript of its own, and the words already spoken are all
+        // still ahead, in the tail about to be re-read.
+        let head = match one_pass(
             &before_the_pause,
             model,
             &what.recognising,
             &mut self.progressive,
             tell,
         )? {
-            self.outbox.push_back(said);
-        }
-        if let Some(last) = release(&mut self.progressive, what.recognising.language, tell)
-        {
+            Pass::Silent => Head::Silent,
+            Pass::Read { said } => {
+                if let Some(said) = said {
+                    self.outbox.push_back(said);
+                }
+                Head::Read
+            }
+        };
+        if let Some(last) = release(
+            &mut self.progressive,
+            Release::Cut(head),
+            what.recognising.language,
+            tell,
+        ) {
             self.outbox.push_back(last);
         }
         Ok(Outgrown::Cut)
@@ -550,19 +575,40 @@ fn say_the_pace(
     });
 }
 
-/// Report the stage back at rest, listening for the next stretch.
-fn listening_again(tell: &Reporter) {
-    tell.say(Event::Now {
-        stage: "stream",
-        doing: Doing::Listening,
-    });
-}
-
 fn seconds_of(samples: usize) -> Duration {
     let rate = u64::from(SampleRate::recognition().into_inner());
     Duration::from_millis(
         u64::try_from(samples).unwrap_or(0).saturating_mul(1000) / rate.max(1),
     )
+}
+
+/// How a stretch ends: the utterance ended, or the buffer was cut at a pause.
+///
+/// Two ends, two forgettings — see [`voice2tts_core::streaming::Progressive::cut`]
+/// for what a cut keeps that a finish does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Release {
+    /// The speaker stopped; everything held is released and forgotten.
+    Finish,
+    /// The buffer outgrew its target and was cut; the head is released and
+    /// what was spoken from the tail is carried into the next stretch.
+    Cut(Head),
+}
+
+/// What one pass produced.
+///
+/// `Silent` is distinct from "read, and nothing new settled": the stage that
+/// cuts at a pause has to know whether the head's pass left a transcript
+/// behind, because that decides what the cut carries across.
+#[derive(Debug)]
+enum Pass {
+    /// The recogniser heard nothing, or too little to read.
+    Silent,
+    /// The recogniser read it; a phrase settled, or nothing new did.
+    Read {
+        /// The phrase that settled, if one did.
+        said: Option<Said>,
+    },
 }
 
 /// Whatever a stretch was holding back, as a phrase for the composer.
@@ -579,10 +625,14 @@ fn seconds_of(samples: usize) -> Duration {
 /// was nothing held back.
 fn release(
     progressive: &mut voice2tts_core::streaming::Progressive,
+    how: Release,
     language: Heard,
     tell: &Reporter,
 ) -> Option<Said> {
-    let last = progressive.finish();
+    let last = match how {
+        Release::Finish => progressive.finish(),
+        Release::Cut(head) => progressive.cut(head),
+    };
     if last.trim().is_empty() {
         return None;
     }
@@ -670,7 +720,7 @@ fn one_pass(
     what: &Recognising,
     progressive: &mut voice2tts_core::streaming::Progressive,
     tell: &Reporter,
-) -> Result<Option<Said>, StreamFault> {
+) -> Result<Pass, StreamFault> {
     let audio = Pcm::new(buffer.to_vec(), SampleRate::recognition());
     let started = Instant::now();
     // What was already handed on goes in as the prompt, so a new stretch does
@@ -690,23 +740,25 @@ fn one_pass(
     // exactly the words it exists to save.
     let heard = match said {
         Transcript::Words(text) => text,
-        Transcript::TooShort(_) | Transcript::Silence => return Ok(None),
+        Transcript::TooShort(_) | Transcript::Silence => return Ok(Pass::Silent),
     };
     let passed = progressive.push(&heard, took, audio.duration());
     if !passed.has_speech() {
-        return Ok(None);
+        return Ok(Pass::Read { said: None });
     }
 
     tell.say(Event::Recognised {
         text: passed.speakable().to_owned(),
         language: what.language,
     });
-    Ok(Some(Said::new(
-        passed.speakable().to_owned(),
-        what.language,
-        Source::Microphone,
-        Instant::now(),
-    )))
+    Ok(Pass::Read {
+        said: Some(Said::new(
+            passed.speakable().to_owned(),
+            what.language,
+            Source::Microphone,
+            Instant::now(),
+        )),
+    })
 }
 
 #[cfg(test)]
@@ -760,7 +812,8 @@ mod tests {
             said_the_pace: false,
             outbox: VecDeque::new(),
             backlog_said: None,
-            dropped_before: 0,
+            drops: Drops::new(),
+            saying: None,
         }
     }
 
@@ -871,7 +924,12 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_secs(3),
         );
-        let last = release(&mut progressive, Heard::new(Language::English), &tell);
+        let last = release(
+            &mut progressive,
+            Release::Finish,
+            Heard::new(Language::English),
+            &tell,
+        );
         assert_eq!(
             last.as_ref().map(Said::text),
             Some("the last words"),
@@ -886,7 +944,13 @@ mod tests {
             "{said:?}"
         );
         assert!(
-            release(&mut progressive, Heard::new(Language::English), &tell).is_none(),
+            release(
+                &mut progressive,
+                Release::Finish,
+                Heard::new(Language::English),
+                &tell
+            )
+            .is_none(),
             "a second release found words that were already released"
         );
     }
@@ -977,7 +1041,7 @@ mod tests {
         assert!(
             lines.iter().any(|line| matches!(
                 line,
-                Event::NotSaid { stage: "stream", text, why: _ } if text == "stale"
+                Event::NotSaid { stage: Stage::Stream, text, why: _ } if text == "stale"
             )),
             "the stale phrase vanished without a word: {lines:?}"
         );
@@ -1007,7 +1071,7 @@ mod tests {
         assert!(
             lines.iter().any(|line| matches!(
                 line,
-                Event::NotSaid { stage: "stream", text, why: _ } if text == "three"
+                Event::NotSaid { stage: Stage::Stream, text, why: _ } if text == "three"
             )),
             "the third phrase vanished: {lines:?}"
         );

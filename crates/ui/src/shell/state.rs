@@ -18,7 +18,7 @@ use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
 use voice2tts_engine::downloads::{self, Have, Published, Row};
-use voice2tts_engine::events::{Delivering, Event, Ticket};
+use voice2tts_engine::events::{Delivering, Event, Stage, Ticket};
 use voice2tts_engine::places::Places;
 
 use crate::Spoken;
@@ -227,7 +227,7 @@ pub(super) struct ShellState {
     /// channel, and folding them any other way is how "hearing" and
     /// "thinking" flapped ten times a second. What the person sees is
     /// [`ShellState::doing_now`]'s fold of this.
-    pub(super) doing: BTreeMap<&'static str, Doing>,
+    pub(super) doing: BTreeMap<Stage, Doing>,
     pub(super) history: Vec<Spoken>,
     /// The review on screen, if any.
     pub(super) review: Option<Review>,
@@ -419,13 +419,20 @@ impl ShellState {
                 // Anybody's would close a modal about a DIFFERENT utterance
                 // -- one the stage is still waiting on -- the moment a stop
                 // key cut the previous sentence's playback.
-                if stage == "review" {
+                if stage == Stage::Review {
                     self.review = None;
                 }
                 // The history carries the outcome too. A sentence that was
                 // composed and then not said fills in its waiting row; one
-                // lost in composing never had a row, and gets one now.
-                if let Some(row) = self.oldest_pending() {
+                // lost before composing never had a row, and gets one now.
+                // Which is which is the engine's to say -- see
+                // `Stage::after_composing`. Filling the oldest waiting row
+                // for every stage was the shipped bug: a phrase the stream
+                // dropped stamped "not said" on a sentence the voice was
+                // about to speak.
+                if stage.after_composing()
+                    && let Some(row) = self.oldest_pending()
+                {
                     row.status = format!("not said: {why}").into();
                     row.pending = false;
                 } else {
@@ -486,6 +493,13 @@ impl ShellState {
     /// board instead of whatever the last one was doing when it ended.
     pub(super) fn rested(&mut self) {
         self.doing.clear();
+        // A row still waiting when the session ends will not be filled by
+        // anybody: the stages say what they could not say on the way out,
+        // and this is the net under them.
+        for row in self.history.iter_mut().filter(|row| row.pending) {
+            row.status = "not said: the session ended first".into();
+            row.pending = false;
+        }
         // The next session watches its own microphone afresh; a warning
         // about the last one's would stand in front of a device that has
         // since been changed in the settings. Its commentary -- the pace it
@@ -643,7 +657,7 @@ mod tests {
 
         state.saw(
             Event::NotSaid {
-                stage: "speak",
+                stage: Stage::Speak,
                 text: "the first sentence".to_owned(),
                 why: "stopped part way through".to_owned(),
             },
@@ -662,7 +676,7 @@ mod tests {
         let _shown = reviewing(&mut state, "no thanks");
         state.saw(
             Event::NotSaid {
-                stage: "review",
+                stage: Stage::Review,
                 text: "no thanks".to_owned(),
                 why: "discarded".to_owned(),
             },
@@ -691,7 +705,7 @@ mod tests {
         for _again in 0..3 {
             state.saw(
                 Event::Stopped {
-                    stage: "speak",
+                    stage: Stage::Speak,
                     why: "the device went away".to_owned(),
                 },
                 Instant::now(),
@@ -788,6 +802,58 @@ mod tests {
         assert!(state.problem().is_none());
     }
 
+    /// A `NotSaid` from before the composer is about a sentence that never
+    /// had a row. It gets one of its own, and the sentence that IS waiting
+    /// for the voice keeps waiting -- the first version stamped the dropped
+    /// phrase's fate onto it.
+    #[test]
+    fn a_not_said_from_before_composing_does_not_take_somebody_elses_row() {
+        let mut state = fresh();
+        state.saw(
+            Event::Composed {
+                text: "the one the voice has".to_owned(),
+                language: SpokenLanguage::new(Language::English),
+                source: Source::Microphone,
+                heard: "the one the voice has".to_owned(),
+            },
+            Instant::now(),
+        );
+        state.saw(
+            Event::NotSaid {
+                stage: Stage::Stream,
+                text: "a dropped phrase".to_owned(),
+                why: "dropped at your request".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert_eq!(state.history.len(), 2, "{:?}", state.history);
+        let waiting = state.history.last().expect("two rows");
+        assert!(waiting.pending, "the voice's sentence was written off");
+        let dropped = state.history.first().expect("two rows");
+        assert_eq!(dropped.said.as_str(), "a dropped phrase");
+        assert!(dropped.status.as_str().contains("dropped"));
+    }
+
+    /// Rows still waiting when the session ends are told so, not left
+    /// "waiting for the voice" until the window closes.
+    #[test]
+    fn resting_settles_every_row_still_waiting() {
+        let mut state = fresh();
+        state.saw(
+            Event::Composed {
+                text: "never reached".to_owned(),
+                language: SpokenLanguage::new(Language::English),
+                source: Source::Typed,
+                heard: "never reached".to_owned(),
+            },
+            Instant::now(),
+        );
+        state.rested();
+        let row = state.history.first().expect("one row");
+        assert!(!row.pending);
+        assert!(row.status.as_str().contains("not said"), "{}", row.status);
+    }
+
     /// The fold: the most active stage wins, and a stage saying "idle"
     /// hands the display back instead of leaving its last word standing.
     #[test]
@@ -797,14 +863,14 @@ mod tests {
 
         state.saw(
             Event::Now {
-                stage: "listen",
+                stage: Stage::Listen,
                 doing: Doing::Listening,
             },
             Instant::now(),
         );
         state.saw(
             Event::Now {
-                stage: "speak",
+                stage: Stage::Speak,
                 doing: Doing::Speaking,
             },
             Instant::now(),
@@ -815,7 +881,7 @@ mod tests {
         // this replaces was last-writer-wins between exactly these two.
         state.saw(
             Event::Now {
-                stage: "speak",
+                stage: Stage::Speak,
                 doing: Doing::Idle,
             },
             Instant::now(),
@@ -1016,7 +1082,7 @@ mod tests {
         // And a sentence the voice gave up on says so in its row.
         state.saw(
             Event::NotSaid {
-                stage: "speak",
+                stage: Stage::Speak,
                 text: "second".to_owned(),
                 why: "stopped part way through".to_owned(),
             },

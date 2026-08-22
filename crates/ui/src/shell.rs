@@ -26,7 +26,16 @@
 
 // The crate-level lints are relaxed for the generated Slint module alone --
 // see this crate's Cargo.toml. Hand-written code holds the workspace line.
-#![warn(clippy::pedantic, clippy::nursery)]
+#![warn(clippy::pedantic, clippy::nursery, clippy::wildcard_enum_match_arm)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable
+    )
+)]
 
 use std::cell::RefCell;
 use std::fmt::Write as _;
@@ -119,6 +128,9 @@ struct Shell {
     /// Everything the window shows, and every event's landing place.
     state: ShellState,
     running: Option<Running>,
+    /// What the running session loaded, kept from the moment it started so
+    /// that Remove can be refused for it. `None` whenever `running` is.
+    started_with: Option<voice2tts_engine::downloads::InUse>,
     /// A loopback test running on a worker thread.
     ///
     /// On a thread because it opens two devices and plays for a second, and a
@@ -177,6 +189,7 @@ impl Shell {
             places,
             runtime,
             running: None,
+            started_with: None,
             checking: Job::named("voice2tts-loopback"),
             asking: Job::named("voice2tts-update"),
             setting_up: Job::named("voice2tts-setup"),
@@ -205,11 +218,15 @@ impl Shell {
     }
 
     /// Act on whatever the global keys have done.
-    fn keys_since(&mut self) {
+    /// Whether anything happened: a key that changed the notice is a key
+    /// that needs a paint, and the first version left "press Start first"
+    /// unpainted until something else moved.
+    fn keys_since(&mut self) -> bool {
         let Some(keys) = self.keys.as_ref() else {
-            return;
+            return false;
         };
         let happened = keys.since();
+        let moved = !happened.is_empty();
         for one in happened {
             match one {
                 // The flag, not a message. See `Shared::hold`: a level cannot
@@ -233,6 +250,7 @@ impl Shell {
                 }
             }
         }
+        moved
     }
 
     /// Rebuild the plan from whatever is on disk now.
@@ -448,15 +466,22 @@ impl Shell {
     /// Remove one installed thing from the Models page.
     ///
     /// Immediate, on the row's button: the engine deletes exactly that
-    /// thing's files and nothing else, and anything removed can be fetched
-    /// again from the list below.
+    /// thing's files and nothing else -- and refuses what the running
+    /// session holds, which is its rule, not this window's -- and anything
+    /// removed can be fetched again from the list below.
     fn remove_model(&mut self, kind: ModelKind, key: &str, window: &MainWindow) {
         let kind = match kind {
             ModelKind::Recogniser => voice2tts_engine::downloads::Kind::Recogniser,
             ModelKind::Voice => voice2tts_engine::downloads::Kind::Voice,
             ModelKind::Pair => voice2tts_engine::downloads::Kind::Translation,
         };
-        match voice2tts_engine::downloads::remove(&self.places, kind, key) {
+        let in_use = self
+            .running
+            .as_ref()
+            .and(self.started_with.as_ref())
+            .cloned()
+            .unwrap_or_else(voice2tts_engine::downloads::InUse::nothing);
+        match voice2tts_engine::downloads::remove(&self.places, kind, key, &in_use) {
             Ok(()) => self.state.fetch_progress = format!("Removed {key}."),
             Err(why) => {
                 self.state.fetch_progress.clone_from(&why);
@@ -485,7 +510,7 @@ impl Shell {
             // Nothing can be proved without the runtime, and proving is the
             // point. The first-run panel is the way in.
             self.state.fetch_progress =
-                String::from("Download what is missing first — see the Speak page.");
+                String::from("Download what is missing first — see the panel below.");
             return;
         };
         let kind = match kind {
@@ -592,6 +617,10 @@ impl Shell {
             Ok((session, advice)) => {
                 self.state.advice.session_built(advice);
                 self.state.notice.clear();
+                self.started_with = Some(voice2tts_engine::downloads::InUse::of(
+                    &self.state.settings,
+                    plan,
+                ));
                 self.running = Some(session.start());
             }
             Err(why) => {
@@ -627,6 +656,7 @@ impl Shell {
 
     /// Stop the graph and wait for it.
     fn stop(&mut self) {
+        self.started_with = None;
         if let Some(running) = self.running.take() {
             // Said while stopping -- the review reporting its on-screen
             // utterance as not said, mostly. Fed through the same transition
@@ -730,7 +760,7 @@ impl Shell {
             // Handed back rather than dropped, so the words are still on
             // screen and somebody can press the button again.
             Err(back) => {
-                self.state.notice = format!("The engine is busy; {back:?} was not said.");
+                self.state.notice = format!("The engine is busy; \"{back}\" was not said.");
             }
         }
     }
@@ -741,7 +771,10 @@ impl Shell {
             crate::clipboard::Copied::Text(text) => self.say(&text, Source::Clipboard),
             // An empty clipboard and a busy one are different, and only one of
             // them is worth trying again. 0.7 reported both as silence.
-            other => self.state.notice = other.describe(),
+            nothing @ (crate::clipboard::Copied::Nothing
+            | crate::clipboard::Copied::Unavailable(_)) => {
+                self.state.notice = nothing.describe();
+            }
         }
     }
 
@@ -758,8 +791,16 @@ impl Shell {
         let Some(running) = self.running.as_ref() else {
             return;
         };
-        if running.decide(make(ticket)) == voice2tts_engine::link::Handed::NobodyLeft {
-            self.state.notice = String::from("That review had already closed.");
+        match running.decide(make(ticket)) {
+            voice2tts_engine::session::Decided::Taken => {}
+            voice2tts_engine::session::Decided::Busy => {
+                self.state.notice = String::from(
+                    "The last answer is still being read; try again in a moment.",
+                );
+            }
+            voice2tts_engine::session::Decided::NobodyReviewing => {
+                self.state.notice = String::from("That review had already closed.");
+            }
         }
     }
 
@@ -1019,7 +1060,11 @@ fn look(
     // With no runtime there is nothing to prove a voice with, so none are
     // offered. That is the honest answer on a fresh install: the window says
     // what is missing rather than listing voices it cannot load.
-    let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&places.voices());
+    // The scan's own advice -- a voice directory that would not read, a
+    // config that is not a config -- goes out with the device advice rather
+    // than being dropped on the floor, which is where it went before.
+    let (catalogue, scanned) = voice2tts_models::voices::Catalogue::scan(&places.voices());
+    advice.extend(scanned);
     let voices: Vec<String> = runtime.map_or_else(Vec::new, |held| {
         catalogue
             .installed()
@@ -1073,9 +1118,14 @@ fn cables_among(found: &Found) -> Vec<voice2tts_core::cable::Cable> {
     voice2tts_core::cable::cables(&outputs, &inputs)
 }
 
-/// The settings file as text, for comparing two of them.
+/// The settings file as text, for comparing two of them and for the report.
+///
+/// A file that will not serialise says so in the text rather than coming
+/// out empty: an empty Settings section in a bug report reads as "nothing
+/// set", which is the opposite of what happened.
 fn written(settings: &RawSettings) -> String {
-    toml::to_string(settings).unwrap_or_default()
+    toml::to_string(settings)
+        .unwrap_or_else(|why| format!("# the settings could not be written out: {why}\n"))
 }
 
 /// Open the window and run until the app is quit.
@@ -1709,13 +1759,19 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
             return;
         };
         let mut shell = held.borrow_mut();
-        shell.keys_since();
+        let pressed = shell.keys_since();
         let answered = shell.check_finished();
         let fetched = shell.setup_moved(&window);
         let told = shell.update_answered();
         let downloaded = shell.fetch_moved(&window);
         let listed = shell.published_answered();
-        let moved = shell.catch_up() || answered || fetched || told || downloaded || listed;
+        let moved = shell.catch_up()
+            || pressed
+            || answered
+            || fetched
+            || told
+            || downloaded
+            || listed;
         shell.render_live(&window, &tray);
         if moved {
             shell.render(&window);

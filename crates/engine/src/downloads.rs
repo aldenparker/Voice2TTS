@@ -34,7 +34,8 @@ use std::fmt;
 use std::path::Path;
 
 use voice2tts_core::language::Language;
-use voice2tts_core::plan::{Grade, Recogniser, Understands};
+use voice2tts_core::plan::{Grade, Plan, Recogniser, Understands};
+use voice2tts_core::settings::Settings;
 use voice2tts_fetch::catalogue;
 use voice2tts_fetch::fetch::Progress;
 use voice2tts_fetch::library;
@@ -501,7 +502,7 @@ fn fetch_model<S: Fn(Step)>(places: &Places, key: &str, published: &Published, s
 /// The vocabulary goes by two names: the conversions this build offers ship
 /// `vocabulary.txt`, and the hub's newer ones -- `large-v3`, the distil
 /// models -- ship `vocabulary.json`. `CTranslate2` reads either.
-fn complete(at: &Path) -> bool {
+pub(crate) fn complete(at: &Path) -> bool {
     ["config.json", "model.bin", "tokenizer.json"]
         .iter()
         .all(|piece| at.join(piece).is_file())
@@ -599,18 +600,101 @@ fn fetch_pair<S: Fn(Step)>(places: &Places, key: &str, published: &[Available], 
     }
 }
 
+/// What a running session has loaded, so that [`remove`] can refuse it.
+///
+/// Built from the settings and the plan the session was *started* from — the
+/// engine's own description of what it loaded — rather than from whatever the
+/// settings say now, which may have changed since. Removing a model the
+/// session is reading is not a clean failure: on Windows the open `model.bin`
+/// survives `remove_dir_all`, the siblings do not, and what is left is a
+/// directory [`installed`] still lists and the next start falls over on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InUse {
+    recogniser: Option<String>,
+    voice: Option<String>,
+    pairs: Vec<String>,
+}
+
+impl InUse {
+    /// What a session started from these settings and this plan holds open.
+    #[must_use]
+    pub fn of(settings: &Settings, plan: &Plan) -> Self {
+        let pairs = plan.route().map_or_else(Vec::new, |route| {
+            route
+                .hops()
+                .iter()
+                .map(|hop| format!("{}_{}", hop.source().code(), hop.target().code()))
+                .collect()
+        });
+        Self::holding(
+            Some(settings.model().to_owned()),
+            plan.voice().map(str::to_owned),
+            pairs,
+        )
+    }
+
+    /// Nothing is running.
+    #[must_use]
+    pub const fn nothing() -> Self {
+        Self {
+            recogniser: None,
+            voice: None,
+            pairs: Vec::new(),
+        }
+    }
+
+    /// Exactly these, named: for a caller that knows what is loaded without
+    /// a plan to read it from.
+    #[must_use]
+    pub const fn holding(
+        recogniser: Option<String>,
+        voice: Option<String>,
+        pairs: Vec<String>,
+    ) -> Self {
+        Self {
+            recogniser,
+            voice,
+            pairs,
+        }
+    }
+
+    /// Whether this thing is among what is loaded.
+    fn holds(&self, kind: Kind, key: &str) -> bool {
+        match kind {
+            Kind::Recogniser => self.recogniser.as_deref() == Some(key),
+            Kind::Voice => self.voice.as_deref() == Some(key),
+            Kind::Translation => self.pairs.iter().any(|pair| pair == key),
+        }
+    }
+}
+
 /// Remove one installed thing.
 ///
 /// Deletes exactly the files that thing is made of — a model's directory, a
 /// voice's two files, a pair's directory — and refuses a key that is not a
 /// plain name, because a key with a path in it would delete something else.
+/// Refuses, too, anything the running session holds open ([`InUse`]): the
+/// rule lives here rather than in the window, because the engine is what
+/// knows what a session loaded.
 ///
 /// # Errors
 ///
-/// A sentence naming what could not be removed and why.
-pub fn remove(places: &Places, kind: Kind, key: &str) -> Result<(), String> {
+/// A sentence naming what could not be removed and why — including "stop the
+/// session first".
+pub fn remove(
+    places: &Places,
+    kind: Kind,
+    key: &str,
+    in_use: &InUse,
+) -> Result<(), String> {
     if key.is_empty() || key.contains(['/', '\\']) || key.contains("..") {
         return Err(format!("{key:?} is not the name of something installed"));
+    }
+    if in_use.holds(kind, key) {
+        return Err(format!(
+            "{key} is in use by the running session; stop it first, then remove it"
+        ));
     }
     let could_not = |at: &Path, why: std::io::Error| {
         format!("{} could not be removed: {why}", at.display())
@@ -765,7 +849,7 @@ mod tests {
         std::fs::create_dir_all(&model).expect("writable");
         std::fs::write(model.join("model.bin"), b"weights").expect("writable");
 
-        remove(&places, Kind::Voice, "gone-medium").expect("removed");
+        remove(&places, Kind::Voice, "gone-medium", &InUse::nothing()).expect("removed");
         assert!(!voices.join("gone-medium.onnx").exists());
         assert!(!voices.join("gone-medium.onnx.json").exists());
         assert!(
@@ -773,10 +857,34 @@ mod tests {
             "a neighbour was removed"
         );
 
-        remove(&places, Kind::Recogniser, "tiny").expect("removed");
+        remove(&places, Kind::Recogniser, "tiny", &InUse::nothing()).expect("removed");
         assert!(!model.exists());
 
-        assert!(remove(&places, Kind::Recogniser, "../settings.toml").is_err());
-        assert!(remove(&places, Kind::Voice, "").is_err());
+        let nothing = InUse::nothing();
+        assert!(remove(&places, Kind::Recogniser, "../settings.toml", &nothing).is_err());
+        assert!(remove(&places, Kind::Voice, "", &nothing).is_err());
+    }
+
+    /// What the running session has loaded stays on disk, and the refusal
+    /// says what to do about it. Everything else still goes.
+    #[test]
+    fn what_the_running_session_holds_is_not_removed() {
+        let places = scratch("remove-in-use");
+        let model = places.model("tiny");
+        std::fs::create_dir_all(&model).expect("writable");
+        std::fs::write(model.join("model.bin"), b"weights").expect("writable");
+        let other = places.model("base");
+        std::fs::create_dir_all(&other).expect("writable");
+
+        let in_use =
+            InUse::holding(Some("tiny".to_owned()), None, vec!["en_de".to_owned()]);
+        let refused = remove(&places, Kind::Recogniser, "tiny", &in_use)
+            .expect_err("the running session's model was removed from under it");
+        assert!(refused.contains("stop it first"), "{refused}");
+        assert!(model.exists());
+        assert!(remove(&places, Kind::Translation, "en_de", &in_use).is_err());
+
+        remove(&places, Kind::Recogniser, "base", &in_use).expect("not in use");
+        assert!(!other.exists());
     }
 }

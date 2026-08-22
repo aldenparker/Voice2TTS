@@ -28,8 +28,8 @@ use std::time::Instant;
 
 use voice2tts_core::language::Heard;
 
-use crate::events::{Event, Source};
-use crate::link::{self, Handed, Inbox, Sender, Waited};
+use crate::events::{Event, Source, Stage};
+use crate::link::{self, Inbox, Offered, Sender, Waited};
 use crate::stages::{
     self, Captured, Composing, Listening, Recognising, Reporter, Said, Shared, Speaking,
     ToSpeak, Verdict,
@@ -89,7 +89,7 @@ pub struct Running {
     typed: Sender<Said>,
     /// What the stages have to say.
     events: Inbox<Event>,
-    threads: Vec<(&'static str, JoinHandle<()>)>,
+    threads: Vec<(Stage, JoinHandle<()>)>,
     /// The head of the graph. Dropping it is what tells the stages to finish.
     utterances: Option<Sender<Captured>>,
     /// Where a person's answer about one utterance goes.
@@ -154,7 +154,7 @@ impl Session {
         started(
             &mut threads,
             &tell,
-            "compose",
+            Stage::Compose,
             spawn("voice2tts-compose", move || {
                 stages::compose(
                     &composing,
@@ -180,7 +180,7 @@ impl Session {
                 started(
                     &mut threads,
                     &tell,
-                    "review",
+                    Stage::Review,
                     spawn("voice2tts-review", move || {
                         stages::review(
                             patience,
@@ -205,7 +205,7 @@ impl Session {
         started(
             &mut threads,
             &tell,
-            "speak",
+            Stage::Speak,
             spawn("voice2tts-speak", move || {
                 stages::speak(&speaking, &speak_shared, &speak_tell, &ready);
             }),
@@ -282,17 +282,25 @@ impl Running {
 
     /// Answer the review that is waiting.
     ///
-    /// Returns [`Handed::NobodyLeft`] when nothing is being reviewed, which is
-    /// the honest answer to "approve what?" — an interface that has drifted out
-    /// of step with the graph finds out rather than believing it spoke.
+    /// [`Decided::NobodyReviewing`] when nothing is being reviewed, which is
+    /// the honest answer to "approve what?" — an interface that has drifted
+    /// out of step with the graph finds out rather than believing it spoke.
+    /// [`Decided::Busy`] when the answer before this one has not been read
+    /// yet: a different thing, and the first version folded the two into
+    /// "nobody left", so a double click read as "that review had closed".
     ///
     /// The *deadline* is not here. It is in [`crate::stages::review()`], so a
     /// window that never answers cannot hold the graph open.
-    pub fn decide(&self, verdict: Verdict) -> Handed {
-        self.verdicts.as_ref().map_or(Handed::NobodyLeft, |to| {
-            to.offer(verdict)
-                .map_or(Handed::NobodyLeft, |()| Handed::On)
-        })
+    pub fn decide(&self, verdict: Verdict) -> Decided {
+        self.verdicts
+            .as_ref()
+            .map_or(Decided::NobodyReviewing, |to| {
+                match to.try_hand_on(verdict) {
+                    Offered::Taken => Decided::Taken,
+                    Offered::Full(_back) => Decided::Busy,
+                    Offered::NobodyLeft(_back) => Decided::NobodyReviewing,
+                }
+            })
     }
 
     /// Say whether the talk key is down.
@@ -362,7 +370,7 @@ impl Running {
                 // A panicked stage is a bug, and the app is stopping anyway.
                 // Reported rather than propagated: taking the whole process
                 // down while shutting it down helps nobody.
-                tracing::error!(stage = name, "a stage panicked");
+                tracing::error!(stage = %name, "a stage panicked");
             }
         }
         tracing::info!("stopped");
@@ -383,10 +391,22 @@ impl Drop for Running {
         drop(self.verdicts.take());
         for (name, handle) in self.threads.drain(..) {
             if handle.join().is_err() {
-                tracing::error!(stage = name, "a stage panicked");
+                tracing::error!(stage = %name, "a stage panicked");
             }
         }
     }
+}
+
+/// What became of an answer to a review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decided {
+    /// The review stage has it.
+    Taken,
+    /// The previous answer has not been read yet; ask again in a moment.
+    Busy,
+    /// Nothing is being reviewed — the graph has no review stage, or it has
+    /// gone.
+    NobodyReviewing,
 }
 
 /// The two stage descriptions a microphone can be turned into words by, and
@@ -421,11 +441,7 @@ struct Wiring<'a> {
 /// listens and recognises together, because the growing buffer and the model
 /// reading it are in a tight loop and a channel between them would carry the
 /// same audio back and forth twice a second for nothing.
-fn hearing(
-    what: Hearing,
-    wiring: Wiring<'_>,
-    threads: &mut Vec<(&'static str, JoinHandle<()>)>,
-) {
+fn hearing(what: Hearing, wiring: Wiring<'_>, threads: &mut Vec<(Stage, JoinHandle<()>)>) {
     let Hearing {
         listening,
         recognising,
@@ -450,7 +466,7 @@ fn hearing(
             started(
                 threads,
                 tell,
-                "listen",
+                Stage::Listen,
                 spawn("voice2tts-listen", move || {
                     stages::listen(&listening, &listen_shared, &listen_tell, &listen_out);
                 }),
@@ -461,7 +477,7 @@ fn hearing(
             started(
                 threads,
                 tell,
-                "recognise",
+                Stage::Recognise,
                 spawn("voice2tts-recognise", move || {
                     stages::recognise(
                         &recognising,
@@ -488,7 +504,7 @@ fn hearing(
             started(
                 threads,
                 tell,
-                "stream",
+                Stage::Stream,
                 spawn("voice2tts-stream", move || {
                     stages::stream(&together, &stream_shared, &stream_tell, &said);
                 }),
@@ -522,15 +538,15 @@ where
 /// purpose. What must not happen is the 0.7 shape: carrying on as if the
 /// stage existed, and joining something that never ran.
 fn started(
-    threads: &mut Vec<(&'static str, JoinHandle<()>)>,
+    threads: &mut Vec<(Stage, JoinHandle<()>)>,
     tell: &Reporter,
-    stage: &'static str,
+    stage: Stage,
     outcome: Result<JoinHandle<()>, std::io::Error>,
 ) {
     match outcome {
         Ok(handle) => threads.push((stage, handle)),
         Err(why) => {
-            tracing::error!(stage, %why, "a stage thread could not be started");
+            tracing::error!(%stage, %why, "a stage thread could not be started");
             tell.say(Event::Stopped {
                 stage,
                 why: why.to_string(),

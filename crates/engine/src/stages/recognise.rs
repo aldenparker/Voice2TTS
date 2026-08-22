@@ -6,7 +6,7 @@ use voice2tts_core::units::BeamSize;
 use voice2tts_models::recognise::{Recogniser, Transcript};
 
 use super::{Captured, Reporter, Said, Shared, keep_going, wait_once};
-use crate::events::{Doing, Event, Source};
+use crate::events::{Doing, Event, Source, Stage};
 use crate::link::{Handed, Inbox, Sender, Waited};
 
 /// Everything the recognition stage needs to rebuild itself.
@@ -46,7 +46,7 @@ pub fn recognise(
     out: &Sender<Said>,
 ) {
     keep_going(
-        "recognise",
+        Stage::Recognise,
         shared,
         tell,
         || Recogniser::load(&what.model, what.device, what.compute, what.threads),
@@ -66,15 +66,31 @@ pub fn recognise(
                     continue;
                 }
                 tell.say(Event::Now {
-                    stage: "recognise",
+                    stage: Stage::Recognise,
                     doing: Doing::Thinking,
                 });
-                let heard = model.hear(
+                let heard = match model.hear(
                     captured.utterance().audio(),
                     what.language,
                     what.task,
                     what.beam,
-                )?;
+                ) {
+                    Ok(heard) => heard,
+                    // The stage restarts; the utterance does not come back.
+                    // Said so, and the indicator put down, before the fault
+                    // goes up: the first version left "thinking" standing
+                    // and the utterance vanished without a word.
+                    Err(why) => {
+                        tell.say(Event::HeardNothing {
+                            why: format!("an utterance could not be recognised: {why}"),
+                        });
+                        tell.say(Event::Now {
+                            stage: Stage::Recognise,
+                            doing: Doing::Idle,
+                        });
+                        return Err(why);
+                    }
+                };
                 match heard {
                     Transcript::Words(text) => {
                         tell.say(Event::Recognised {
@@ -101,7 +117,7 @@ pub fn recognise(
                 // Resting is reported, not inferred: without this the window
                 // said "thinking" until some other stage happened to speak.
                 tell.say(Event::Now {
-                    stage: "recognise",
+                    stage: Stage::Recognise,
                     doing: Doing::Idle,
                 });
             }
