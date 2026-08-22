@@ -63,6 +63,14 @@ impl Verdict {
 /// A review nobody answered discards the text. That is the only safe default:
 /// the feature exists for the case where saying the wrong thing matters, and
 /// somebody who has walked away from the machine has not approved anything.
+///
+/// # Shutdown does not wait for the answer
+///
+/// The wait ticks rather than sleeping the whole timeout out, so a stop —
+/// the flag, or the verdict channel closing — is noticed within a tick
+/// rather than after up to ten minutes. Either way the utterance under
+/// review is discarded *and reported*: an app that quits over an open review
+/// has not approved anything either.
 pub fn review(
     patience: ReviewTimeout,
     shared: &Shared,
@@ -93,7 +101,13 @@ pub fn review(
             if left.is_zero() {
                 break None;
             }
-            match verdicts.next_within(left) {
+            if shared.stopping() {
+                stopped_over(tell, &wanted);
+                return;
+            }
+            // One tick at a time, not the whole `left`: a stop request must
+            // not sit behind a ten-minute wait for an answer.
+            match verdicts.next_within(left.min(super::LISTEN_TICK)) {
                 // An answer about a review that is no longer on screen: a
                 // double click, or a decision that landed just after its own
                 // timeout. Ignored by NAME rather than by timing, because
@@ -104,10 +118,15 @@ pub fn review(
                     );
                 }
                 Waited::Got(one) => break Some(one),
-                Waited::Nothing => break None,
+                Waited::Nothing => {}
                 // The interface is gone. Everything after this would wait the
-                // full timeout and then discard, which is a slow shutdown.
-                Waited::Closed => return,
+                // full timeout and then discard, which is a slow shutdown --
+                // and the utterance on screen is discarded, which has to be
+                // said, not just done.
+                Waited::Closed => {
+                    stopped_over(tell, &wanted);
+                    return;
+                }
             }
         };
 
@@ -135,6 +154,17 @@ pub fn review(
             }
         }
     }
+}
+
+/// Report the review that was on screen when the app stopped.
+///
+/// Its own function because two exits share it, and the one that forgot the
+/// message was a shipped bug: the utterance vanished without a word.
+fn stopped_over(tell: &Reporter, wanted: &ToSpeak) {
+    tell.say(Event::NotSaid {
+        text: wanted.text().to_owned(),
+        why: "the app stopped before anybody answered".to_owned(),
+    });
 }
 
 #[cfg(test)]
@@ -269,6 +299,61 @@ mod tests {
         shared.stop();
         drop(into);
         let _joined = thread.join();
+    }
+
+    /// The shutdown bug, as a test. Stopping while a review waits for its
+    /// answer must not park Save or quit behind the review timeout — ten
+    /// minutes at the maximum setting — and the utterance on screen has to be
+    /// reported discarded, not silently dropped.
+    #[test]
+    fn stopping_mid_review_returns_promptly_and_says_so() {
+        let (into, _answer, _spoken, news, shared, thread) = reviewing(600);
+        assert_eq!(into.hand_on(ready("still on screen")), Handed::On);
+        let _shown = ticket_of(&news);
+
+        let asked = Instant::now();
+        shared.stop();
+        drop(into);
+        let _joined = thread.join();
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "stopping waited {:?} on an unanswered review",
+            asked.elapsed()
+        );
+
+        let said: Vec<String> = news.take_ready().iter().map(ToString::to_string).collect();
+        assert!(
+            said.iter()
+                .any(|line| line.contains("before anybody answered")),
+            "the discarded review went unreported: {said:?}"
+        );
+    }
+
+    /// The same promise when the interface disappears instead: the verdict
+    /// channel closing is how `Running::stop` wakes this stage.
+    #[test]
+    fn a_closed_verdict_channel_ends_the_wait_and_says_so() {
+        let (into, answer, _spoken, news, shared, thread) = reviewing(600);
+        assert_eq!(into.hand_on(ready("still on screen")), Handed::On);
+        let _shown = ticket_of(&news);
+
+        let asked = Instant::now();
+        drop(answer);
+        let _joined = thread.join();
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "the closed channel was not noticed for {:?}",
+            asked.elapsed()
+        );
+        let said: Vec<String> = news.take_ready().iter().map(ToString::to_string).collect();
+        assert!(
+            said.iter()
+                .any(|line| line.contains("before anybody answered")),
+            "{said:?}"
+        );
+
+        shared.stop();
+        drop(into);
     }
 
     /// The reason answers are named. An answer about a review that has already

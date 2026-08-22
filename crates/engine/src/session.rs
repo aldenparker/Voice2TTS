@@ -310,6 +310,12 @@ impl Running {
         // Dropping the head of the graph is what tells each stage in turn to
         // finish. The flag alone would leave a stage blocked on its inbox.
         drop(self.utterances.take());
+        // And the verdict sender, which is the review stage's OTHER inbox: a
+        // review waiting for an answer waits on this channel, up to the full
+        // review timeout. This is the only sender, so dropping it wakes that
+        // wait immediately -- without it, Save and quit stall for up to ten
+        // minutes behind a modal nobody is going to answer.
+        drop(self.verdicts.take());
 
         for (name, handle) in self.threads.drain(..) {
             if handle.join().is_err() {
@@ -333,6 +339,7 @@ impl Drop for Running {
         }
         self.shared.stop();
         drop(self.utterances.take());
+        drop(self.verdicts.take());
         for (name, handle) in self.threads.drain(..) {
             if handle.join().is_err() {
                 tracing::error!(stage = name, "a stage panicked");
