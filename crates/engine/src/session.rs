@@ -144,7 +144,9 @@ impl Session {
         let composing = self.composing;
         let compose_shared = shared.clone();
         let compose_tell = tell.clone();
-        threads.push((
+        started(
+            &mut threads,
+            &tell,
             "compose",
             spawn("voice2tts-compose", move || {
                 stages::compose(
@@ -155,7 +157,7 @@ impl Session {
                     &to_speak,
                 );
             }),
-        ));
+        );
 
         // Review, when it is on, is a stage between composing and speaking --
         // not a callback the speaking stage makes into an interface. That is
@@ -168,7 +170,9 @@ impl Session {
                 let (approved, waiting) = link::link::<ToSpeak>();
                 let review_shared = shared.clone();
                 let review_tell = tell.clone();
-                threads.push((
+                started(
+                    &mut threads,
+                    &tell,
                     "review",
                     spawn("voice2tts-review", move || {
                         stages::review(
@@ -180,19 +184,25 @@ impl Session {
                             &approved,
                         );
                     }),
-                ));
+                );
                 (Some(answered), waiting)
             }
         };
 
         let speaking = self.speaking;
         let speak_shared = shared.clone();
-        threads.push((
+        // The speak closure gets a clone rather than the reporter itself:
+        // if this spawn is the one that fails, `started` still needs
+        // something to say so through.
+        let speak_tell = tell.clone();
+        started(
+            &mut threads,
+            &tell,
             "speak",
             spawn("voice2tts-speak", move || {
-                stages::speak(&speaking, &speak_shared, &tell, &ready);
+                stages::speak(&speaking, &speak_shared, &speak_tell, &ready);
             }),
-        ));
+        );
 
         tracing::info!(stages = threads.len(), "the graph is running");
         Running {
@@ -406,16 +416,20 @@ fn hearing(
             let listen_shared = shared.clone();
             let listen_tell = tell.clone();
             let listen_out = utterances.clone();
-            threads.push((
+            started(
+                threads,
+                tell,
                 "listen",
                 spawn("voice2tts-listen", move || {
                     stages::listen(&listening, &listen_shared, &listen_tell, &listen_out);
                 }),
-            ));
+            );
 
             let recognise_shared = shared.clone();
             let recognise_tell = tell.clone();
-            threads.push((
+            started(
+                threads,
+                tell,
                 "recognise",
                 spawn("voice2tts-recognise", move || {
                     stages::recognise(
@@ -426,7 +440,7 @@ fn hearing(
                         &said,
                     );
                 }),
-            ));
+            );
         }
         Some(pacing) => {
             let together = stages::Overlapping::builder()
@@ -440,34 +454,58 @@ fn hearing(
             // receiver here rather than leaving it open is what makes
             // "nobody is listening" true rather than merely unlikely.
             drop(heard_audio);
-            threads.push((
+            started(
+                threads,
+                tell,
                 "stream",
                 spawn("voice2tts-stream", move || {
                     stages::stream(&together, &stream_shared, &stream_tell, &said);
                 }),
-            ));
+            );
         }
     }
 }
 
 /// Start one named stage thread.
 ///
-/// Spawning fails when the operating system is out of threads, which is a state
-/// the app cannot fix and must not pretend about. A stage that could not start
-/// becomes a thread that finishes immediately, so the graph shuts down cleanly
-/// rather than joining something that never existed — and the log says which
-/// one, which is the part somebody can act on.
-fn spawn<W>(name: &str, work: W) -> JoinHandle<()>
+/// # Errors
+///
+/// The operating system's reason — it is out of threads, which is a state the
+/// app cannot fix and must not pretend about. [`started`] is where the answer
+/// goes; the fallback this used to have was a bare `std::thread::spawn` of
+/// nothing, which can itself panic in exactly the situation this fails in.
+fn spawn<W>(name: &str, work: W) -> Result<JoinHandle<()>, std::io::Error>
 where
     W: FnOnce() + Send + 'static,
 {
     std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(work)
-        .unwrap_or_else(|why| {
-            tracing::error!(stage = name, %why, "a stage thread could not be started");
-            std::thread::spawn(|| {})
-        })
+}
+
+/// Put a started stage on the join list, or say which one never started.
+///
+/// A stage that could not start is reported as [`Event::Stopped`] and its
+/// closure is dropped — which closes the channel ends it owned, so the rest
+/// of the graph winds down exactly as it does when a stage finishes on
+/// purpose. What must not happen is the 0.7 shape: carrying on as if the
+/// stage existed, and joining something that never ran.
+fn started(
+    threads: &mut Vec<(&'static str, JoinHandle<()>)>,
+    tell: &Reporter,
+    stage: &'static str,
+    outcome: Result<JoinHandle<()>, std::io::Error>,
+) {
+    match outcome {
+        Ok(handle) => threads.push((stage, handle)),
+        Err(why) => {
+            tracing::error!(stage, %why, "a stage thread could not be started");
+            tell.say(Event::Stopped {
+                stage,
+                why: why.to_string(),
+            });
+        }
+    }
 }
 
 #[cfg(test)]
