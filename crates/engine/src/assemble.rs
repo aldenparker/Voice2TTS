@@ -180,6 +180,12 @@ pub fn session_for(
     // Before the voice is loaded, and before any stage thread exists. See
     // `find_the_dictionaries`.
     advice.extend(find_the_dictionaries(places));
+    // "This machine will not say how parallel it is" is worth a line in the
+    // window -- resolve() itself runs deep inside model loading with nowhere
+    // to report to. See `voice2tts_models::threads`.
+    advice.extend(voice2tts_models::threads::unknown_parallelism(
+        settings.threads(),
+    ));
 
     // Loaded from the route the plan chose, so the chain and the plan cannot
     // disagree about what is going to happen. `None` when nothing is being

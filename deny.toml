@@ -1,0 +1,59 @@
+# cargo-deny, run by CI as `cargo deny check bans`.
+#
+# NOT a blanket no-duplicates rule. The lock file carries dozens of transitive
+# duplicates (two `syn`s in build scripts cost nothing), and a rule that is
+# always red is a rule nobody reads. What is watched is a second copy of the
+# crates where two versions mean two incompatible types with the same name —
+# the failure that cost an hour in the M0 spike, with an error that said
+# "trait not satisfied" rather than "you have two ndarrays".
+#
+# Each currently-tolerated duplicate is skipped BY VERSION, with the reason it
+# is harmless: every one is a dependency's private copy whose types never
+# cross into our code. Pinned to the exact version, deliberately — when the
+# dependency bumps its copy, the skip stops matching, the check goes red, and
+# somebody re-asks "does anything cross the boundary now?" instead of
+# inheriting an answer from a different version.
+
+[bans]
+multiple-versions = "allow"
+
+[[bans.deny]]
+name = "ndarray"
+deny-multiple-versions = true
+
+[[bans.deny]]
+name = "libloading"
+deny-multiple-versions = true
+
+[[bans.deny]]
+name = "thiserror"
+deny-multiple-versions = true
+
+[[bans.deny]]
+name = "toml"
+deny-multiple-versions = true
+
+[[bans.skip]]
+# `ort` rc.13 privately holds a newer ndarray. Harmless today: no ndarray
+# value crosses into `ort` or `ct2rs` -- `models::whisper` flattens to
+# `&mut [f32]` first. The pin that matters is `mel_spec` <-> our code.
+name = "ndarray"
+version = "=0.17.2"
+
+[[bans.skip]]
+# `ort`'s own loader. Ours (0.8) asks the CUDA question in `models::cuda`;
+# `ort` opening ONNX Runtime with its private copy shares no types with it.
+name = "libloading"
+version = "=0.9.0"
+
+[[bans.skip]]
+# `single-instance` still derives its one error from thiserror 1. No error
+# type of ours touches it.
+name = "thiserror"
+version = "=1.0.69"
+
+[[bans.skip]]
+# Slint's build tooling reads its own config with toml 1. The settings file
+# is read and written only with our 0.9.
+name = "toml"
+version = "=1.1.4"

@@ -71,6 +71,18 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # Principle 11: one version of every dependency that matters. The list of
+  # crates where a duplicate is a real failure -- two incompatible types with
+  # one name -- lives in deny.toml, with the reason beside each entry.
+  duplicates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans
+
   # The documentation is half the point of 0.8: the app should be readable end
   # to end. Broken intra-doc links are the first sign that it has stopped being.
   docs:

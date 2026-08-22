@@ -34,10 +34,13 @@
 //! # Backpressure is per link, and stated
 //!
 //! 0.7 had one bounded queue and one unbounded one, and the reasoning lived in
-//! a comment. Every link here is **bounded and blocking**, because each one
-//! carries whole sentences somebody said and dropping one loses words.
+//! a comment. Every *data* link here is **bounded and blocking**, because each
+//! one carries whole sentences somebody said and dropping one loses words. The
+//! news link to the interface is the stated exception: deeper, and lossy by
+//! design — a stage must never block on a window that stopped reading, so an
+//! overflowing event is dropped and logged. See [`link`].
 //!
-//! The one place audio *is* dropped is the capture ring in
+//! The one place *audio* is dropped is the capture ring in
 //! [`voice2tts_audio::capture`], where a late window is genuinely worse than no
 //! window — and it is counted there rather than swallowed.
 

@@ -224,13 +224,18 @@ nowhere to log to. The constraint does the design work.
 
 ---
 
-## 11. One version of every dependency
+## 11. One version of every dependency that matters
 
-**Tier: CI.**
+**Tier: CI.** `cargo deny check bans`, against the named list in `deny.toml`.
 
 Two versions of one crate are two incompatible types with the same name, and the
 error says "trait not satisfied" rather than "you have two ndarrays". That cost
 an hour in the M0 spike.
+
+Named list, not a blanket rule: the lock carries dozens of transitive
+duplicates that cost nothing (two `syn`s in build scripts), and a check that
+is always red is a check nobody reads. `deny.toml` bans a second copy of the
+crates where types cross a boundary, with the reason beside each entry.
 
 ---
 

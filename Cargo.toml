@@ -159,8 +159,12 @@ libloading = "0.8"
 # Tiny, pure, and the alternative is losing a vowel.
 unicode-normalization = "0.1"
 
-# Whisper's mel spectrogram, which `ct2rs` computes privately. Pinned to the
-# versions `ct2rs` itself uses, or `ndarray` becomes two different types.
+# Whisper's mel spectrogram. The `ndarray` pin that matters is between
+# `mel_spec` and our own code in `models::whisper`, which pass arrays to each
+# other; nothing of ndarray's ever crosses into `ct2rs` or `ort` (`whisper.rs`
+# flattens to `&mut [f32]` first), so `ort` privately holding a newer ndarray
+# is two copies in the lock and zero shared types. `deny.toml` holds that
+# line: a duplicate that DOES cross a boundary fails CI with the reason.
 mel_spec = "0.3"
 ndarray = "0.16"
 anyhow = "1"
