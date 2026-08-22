@@ -66,6 +66,10 @@ priority = "optional"
 depends = "libasound2, libfontconfig1, libxkbcommon0, libdbus-1-3, libgl1"
 assets = [
     ["target/release/voice2tts", "usr/bin/", "755"],
+    # Not optional. espeak-ng is compiled in; its dictionaries are not, and
+    # without them nothing can be spoken at all. `/usr/share/voice2tts` is where
+    # `models::espeak` looks after `/usr/bin`.
+    ["target/release/espeak-ng-data/**/*", "usr/share/voice2tts/espeak-ng-data/", "644"],
     ["../../packaging/linux/voice2tts.desktop", "usr/share/applications/", "644"],
     ["../../crates/ui/ui/art/tray.png", "usr/share/icons/hicolor/64x64/apps/voice2tts.png", "644"],
     ["../../README.md", "usr/share/doc/voice2tts/README", "644"],
@@ -74,6 +78,7 @@ assets = [
 [package.metadata.generate-rpm]
 assets = [
     { source = "target/release/voice2tts", dest = "/usr/bin/voice2tts", mode = "755" },
+    { source = "target/release/espeak-ng-data/*", dest = "/usr/share/voice2tts/espeak-ng-data/", mode = "644" },
     { source = "packaging/linux/voice2tts.desktop", dest = "/usr/share/applications/voice2tts.desktop", mode = "644" },
     { source = "crates/ui/ui/art/tray.png", dest = "/usr/share/icons/hicolor/64x64/apps/voice2tts.png", mode = "644" },
 ]

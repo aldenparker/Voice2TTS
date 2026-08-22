@@ -20,7 +20,7 @@
 //! graph somebody has to stop again — and, worse, one that has already told the
 //! person it is listening.
 
-use voice2tts_core::advice::Advice;
+use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::Endpointing;
 use voice2tts_core::language::Language;
 use voice2tts_core::modes::{RecognitionMode, WhisperTask};
@@ -155,6 +155,9 @@ pub fn session_for(
 
     let (device, gpu_advice) = device_for(settings);
     advice.extend(gpu_advice);
+    // Before the voice is loaded, and before any stage thread exists. See
+    // `find_the_dictionaries`.
+    advice.extend(find_the_dictionaries(places));
 
     // Loaded from the route the plan chose, so the chain and the plan cannot
     // disagree about what is going to happen. `None` when nothing is being
@@ -221,6 +224,23 @@ pub fn session_for(
         .build();
 
     Ok((session, advice))
+}
+
+/// Point espeak-ng at its pronunciation data, once, before any thread exists.
+///
+/// Called wherever [`voice2tts_models::runtime::Onnx::load`] is, and for the
+/// same reason: both are "prove the thing this app cannot run without, at
+/// startup, where it can be reported". A missing runtime and missing
+/// dictionaries are the same class of failure and deserve the same treatment.
+///
+/// Returns advice rather than failing, because the app is still worth opening:
+/// somebody with no pronunciation data can still change their settings, read
+/// the plan and see what is wrong — which is exactly what they need to do.
+#[must_use]
+pub fn find_the_dictionaries(places: &Places) -> Option<Advice> {
+    voice2tts_models::espeak::point_at_the_data(Some(places.root()))
+        .err()
+        .map(|why| Advice::serious(why.to_string(), Where::Voice))
 }
 
 /// Where the models will run, and what to say if it is not where you asked.

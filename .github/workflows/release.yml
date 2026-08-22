@@ -90,6 +90,12 @@ jobs:
           # itself when it is absent -- so this is deliberately best-effort.
           Get-ChildItem target/release/*.dll -ErrorAction SilentlyContinue |
             Copy-Item -Destination dist/
+          # This one is NOT best-effort. Without espeak-ng-data the app cannot
+          # say a word, so a build that did not stage it must not be published.
+          if (-not (Test-Path target/release/espeak-ng-data/phontab)) {
+            throw "espeak-ng-data was not staged; the binary cannot speak"
+          }
+          Copy-Item target/release/espeak-ng-data dist/ -Recurse
 
       - name: Installer
         shell: pwsh
@@ -136,6 +142,10 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # Same check as Windows, and for the same reason.
+      - name: Everything the binary cannot speak without
+        run: test -f target/release/espeak-ng-data/phontab
+
       - name: Packaging tools
         run: cargo install cargo-deb cargo-generate-rpm --locked
 
@@ -155,6 +165,8 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications \
                    AppDir/usr/share/icons/hicolor/64x64/apps
           cp target/release/voice2tts AppDir/usr/bin/
+          mkdir -p AppDir/usr/share/voice2tts
+          cp -r target/release/espeak-ng-data AppDir/usr/share/voice2tts/
           cp packaging/linux/voice2tts.desktop AppDir/usr/share/applications/
           cp packaging/linux/voice2tts.desktop AppDir/
           cp crates/ui/ui/art/tray.png \

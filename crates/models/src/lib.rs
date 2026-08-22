@@ -41,6 +41,7 @@
 
 pub mod catalogue;
 pub mod cuda;
+pub mod espeak;
 pub mod fetch;
 pub mod library;
 pub mod phonemes;
