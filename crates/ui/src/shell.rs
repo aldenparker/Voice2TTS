@@ -40,9 +40,11 @@ use voice2tts_engine::stages::Verdict;
 use voice2tts_models::runtime::Onnx;
 
 use crate::choices;
-use crate::firstrun::{self, Step};
+use voice2tts_engine::firstrun::{self, Step};
+
 use crate::form::{self, Found};
 use crate::keys::{Keys, Pressed};
+use crate::steps;
 use crate::{Fact, Line, MainWindow, Spoken, Tray};
 
 /// Whether the window is shown at startup.
@@ -173,14 +175,14 @@ struct Shell {
 impl Shell {
     /// Read everything off the disk and work out what the app would do.
     fn open(places: Places) -> Result<Self, UiFault> {
-        let saved = configuration::raw(&places.settings())?;
-        let (settings, mut advice) = saved.clone().parse();
-        // Before any stage thread exists, which is the whole requirement. See
-        // `assemble::find_the_dictionaries`.
-        advice.extend(assemble::find_the_dictionaries(&places));
-        // Not `?`. A runtime that is not here yet is a first run, not a
-        // failure, and the window is exactly where somebody finds that out.
-        let runtime = Onnx::load(Some(places.root())).ok();
+        let (saved, settings, mut advice) = configuration::read(&places.settings())?;
+        // The startup ceremony -- espeak's data, then the runtime -- happens
+        // before any stage thread exists, which is the whole requirement.
+        // Not `?` on the runtime: one that is not here yet is a first run,
+        // not a failure, and the window is where somebody finds that out.
+        let (booted, boot_advice) = assemble::boot(&places);
+        advice.extend(boot_advice);
+        let runtime = booted.as_ref().ok().copied();
         let found = look(&places, runtime, &saved);
         let cables = cables_among(&found);
         let plan = runtime.map(|held| {
@@ -189,7 +191,8 @@ impl Shell {
             planned
         });
         let missing = firstrun::missing(
-            places.root(),
+            &places,
+            &booted,
             found.voices.len(),
             found.models.len(),
             settings.model(),
@@ -375,14 +378,19 @@ impl Shell {
     ///
     /// Saved, not merely set: a first run that is undone by closing the window
     /// is a first run somebody does twice.
-    fn chose_the_voice_it_fetched(&mut self) {
+    ///
+    /// *Which* voice is the engine's answer, carried on [`Step::Ready`] —
+    /// this method only applies it. The window used to pick the first voice
+    /// in its own list, which happened to agree and had no reason to keep
+    /// agreeing.
+    fn chose_the_voice_it_fetched(&mut self, fetched: Option<String>) {
         if self.editing.voice.is_some() {
             return;
         }
-        let Some(first) = self.found.voices.first() else {
+        let Some(key) = fetched else {
             return;
         };
-        self.editing.voice = Some(first.name().to_owned());
+        self.editing.voice = Some(key);
         self.saved.voice = self.editing.voice.clone();
         if let Err(why) = configuration::save(&self.places.settings(), &self.saved) {
             self.trouble = why.to_string();
@@ -395,8 +403,17 @@ impl Shell {
     /// refresh, and after Save. Not from `render`, which runs ten times a
     /// second — see the field.
     fn look_again(&mut self) {
+        // The cached runtime stands in for a fresh load when it is already
+        // here; when it is not, loading is the only way to distinguish "not
+        // here yet" from "here and will not load", and `missing` needs that
+        // difference to name the right fix.
+        let booted = match self.runtime {
+            Some(held) => Ok(held),
+            None => Onnx::load(Some(self.places.root())),
+        };
         self.missing = firstrun::missing(
-            self.places.root(),
+            &self.places,
+            &booted,
             self.found.voices.len(),
             self.found.models.len(),
             self.settings.model(),
@@ -408,14 +425,14 @@ impl Shell {
         if self.setting_up.is_some() {
             return;
         }
-        let root = self.places.root().to_path_buf();
+        let places = self.places.clone();
         let speaks = self.settings.heard().language();
         let model = self.settings.model().to_owned();
         let (told, waiting) = std::sync::mpsc::channel();
         let started = std::thread::Builder::new()
             .name("voice2tts-setup".to_owned())
             .spawn(move || {
-                firstrun::fetch_everything(&root, speaks, &model, &|step| {
+                firstrun::fetch_everything(&places, speaks, &model, &|step| {
                     // Nobody left to tell is not a failure: the window closed.
                     let _said = told.send(step);
                 });
@@ -436,11 +453,19 @@ impl Shell {
         };
         let mut moved = false;
         let mut finished = false;
+        let mut fetched_voice = None;
         for step in waiting.try_iter() {
-            self.progress = step.describe();
+            self.progress = steps::describe(&step);
             moved = true;
-            if matches!(step, Step::Ready | Step::Stopped(_)) {
-                finished = true;
+            match step {
+                Step::Ready {
+                    fetched_voice: chose,
+                } => {
+                    finished = true;
+                    fetched_voice = chose;
+                }
+                Step::Stopped(_) => finished = true,
+                Step::Fetching(_) => {}
             }
         }
         if finished {
@@ -451,7 +476,7 @@ impl Shell {
             self.runtime = Onnx::load(Some(self.places.root())).ok();
             self.found = look(&self.places, self.runtime, &self.editing);
             self.cables = cables_among(&self.found);
-            self.chose_the_voice_it_fetched();
+            self.chose_the_voice_it_fetched(fetched_voice);
             self.replan();
             self.look_again();
         }

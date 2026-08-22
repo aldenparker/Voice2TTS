@@ -20,7 +20,7 @@ use voice2tts_core::pcm::SampleRate;
 use voice2tts_core::plan::{self, Speakable};
 use voice2tts_core::settings::Settings;
 use voice2tts_models::recognise::{Recogniser, Transcript};
-use voice2tts_models::runtime::{self, Onnx};
+use voice2tts_models::runtime;
 use voice2tts_models::synth::Synthesiser;
 use voice2tts_models::voices::Catalogue;
 
@@ -94,14 +94,12 @@ fn announce(advice: &[Advice]) {
 
 /// Read the settings and say what was repaired.
 ///
-/// Also points espeak-ng at its dictionaries, because every command that reads
-/// settings is a command that might go on to speak, and that has to happen
-/// before any thread exists — see
-/// [`voice2tts_engine::assemble::find_the_dictionaries`].
+/// espeak's dictionaries are *not* pointed at here any more: that ride-along
+/// belongs to [`assemble::boot`], beside the runtime load, and every command
+/// that can speak calls it.
 fn settings_of(places: &Places) -> Result<Settings, Fault> {
-    let (settings, advice) = configuration::load(&places.settings())?;
+    let (_raw, settings, advice) = configuration::read(&places.settings())?;
     announce(&advice);
-    announce(assemble::find_the_dictionaries(places).as_slice());
     Ok(settings)
 }
 
@@ -119,7 +117,9 @@ pub(crate) fn voices(places: &Places, wanted: Option<String>) -> Result<(), Faul
         return get_voice(places, &key);
     }
     let settings = settings_of(places)?;
-    let runtime = Onnx::load(Some(places.root()))?;
+    let (runtime, boot_advice) = assemble::boot(places);
+    announce(&boot_advice);
+    let runtime = runtime?;
     let (catalogue, advice) = Catalogue::scan(&places.voices());
     announce(&advice);
 
@@ -397,7 +397,9 @@ pub(crate) fn setup(places: &Places) -> Result<(), Fault> {
 
     // Loaded rather than merely downloaded. "The file is there" is the claim
     // 0.7 made four times and it was wrong four times.
-    let runtime = Onnx::load(Some(places.root()))?;
+    let (runtime, boot_advice) = assemble::boot(places);
+    announce(&boot_advice);
+    let runtime = runtime?;
     report::line("ONNX Runtime loads.");
 
     let listener = voice2tts_models::vad::fetch(places.root())?;
@@ -436,7 +438,9 @@ pub(crate) fn run(
     use voice2tts_engine::link::Waited;
 
     let settings = settings_of(places)?;
-    let runtime = Onnx::load(Some(places.root()))?;
+    let (runtime, boot_advice) = assemble::boot(places);
+    announce(&boot_advice);
+    let runtime = runtime?;
 
     // The plan first, and shown. Everything after this point was decided by
     // something the person can read on the screen above it.
@@ -504,7 +508,9 @@ pub(crate) fn run(
 /// [`Fault`] when the settings cannot be read or ONNX Runtime will not load.
 pub(crate) fn show_plan(places: &Places) -> Result<(), Fault> {
     let settings = settings_of(places)?;
-    let runtime = Onnx::load(Some(places.root()))?;
+    let (runtime, boot_advice) = assemble::boot(places);
+    announce(&boot_advice);
+    let runtime = runtime?;
     let (plan, scan_advice) = assemble::plan_for(places, &settings, runtime, None);
     for line in plan.describe() {
         report::line(&line);
@@ -533,7 +539,9 @@ fn get_voice(places: &Places, key: &str) -> Result<(), Fault> {
     ));
     let model = offered.fetch(&places.voices())?;
 
-    let runtime = Onnx::load(Some(places.root()))?;
+    let (runtime, boot_advice) = assemble::boot(places);
+    announce(&boot_advice);
+    let runtime = runtime?;
     let (catalogue, advice) = Catalogue::scan(&places.voices());
     announce(&advice);
     let Some(installed) = catalogue.find(key) else {
@@ -757,7 +765,9 @@ pub(crate) fn say(
     rate: Option<SampleRate>,
 ) -> Result<(), Fault> {
     let settings = settings_of(places)?;
-    let runtime = Onnx::load(Some(places.root()))?;
+    let (runtime, boot_advice) = assemble::boot(places);
+    announce(&boot_advice);
+    let runtime = runtime?;
     let (catalogue, advice) = Catalogue::scan(&places.voices());
     announce(&advice);
 

@@ -32,8 +32,11 @@ use voice2tts_core::modes::SttDevice;
 use crate::fetch::{self, FetchFault, Wanted};
 
 /// Why the ONNX Runtime library could not be opened.
+///
+/// Exhaustive, like every enum here: the two ways it can be wrong need two
+/// different sentences from every caller, and a third way should break their
+/// matches on the day it appears.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum OnnxFault {
     /// Nothing that looked like the library was anywhere we know to look.
     #[error("cannot find {name}. Looked in: {}", .searched.join(", "))]

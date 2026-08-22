@@ -204,7 +204,7 @@ pub fn session_for(
         .listening(Listening::new(
             voice2tts_audio::devices::Chosen::from_setting(settings.microphone()),
             Endpointing::default(),
-            places.root().join("silero_vad.onnx"),
+            places.detector(),
             runtime,
             settings.trigger(),
         ))
@@ -264,6 +264,29 @@ pub fn find_the_dictionaries(places: &Places) -> Option<Advice> {
     voice2tts_models::espeak::point_at_the_data(Some(places.root()))
         .err()
         .map(|why| Advice::serious(why.to_string(), Where::Voice))
+}
+
+/// The startup ceremony: point espeak at its data, load ONNX Runtime.
+///
+/// One function because the two always travel together — anything that will
+/// load a model might go on to speak — and because the espeak call writes a
+/// process-wide environment variable, which is only sound before any stage
+/// thread exists. One reachable call path is how that stays true; the same
+/// ritual used to be spelled at three sites.
+///
+/// The runtime comes back as a `Result`, not flattened: the CLI propagates
+/// [`voice2tts_models::runtime::OnnxFault`] as a hard fault, while the window
+/// treats a missing runtime as a first run. Flattening here would force one
+/// of them to lie. The advice is espeak's, when its data cannot be found.
+#[must_use]
+pub fn boot(
+    places: &Places,
+) -> (
+    Result<Onnx, voice2tts_models::runtime::OnnxFault>,
+    Vec<Advice>,
+) {
+    let advice = find_the_dictionaries(places).into_iter().collect();
+    (Onnx::load(Some(places.root())), advice)
 }
 
 /// Where the models will run, and what to say if it is not where you asked.

@@ -61,20 +61,26 @@ pub enum SettingsFault {
 
 /// Read the settings, or start fresh if there are none yet.
 ///
-/// The advice is every repair that was made on the user's behalf. It is
-/// returned rather than logged because the caller has to *show* it — see
-/// [`voice2tts_core::settings`].
+/// One entry for both faces of the app: the raw file for the window (which
+/// edits the *file* — see `voice2tts_ui::form`), the checked value for
+/// everything that runs, and the advice for whoever has to show it. Two
+/// entries — `load` for the CLI, `raw` for the window — meant one of them
+/// read without logging and the other parsed a clone per call.
 ///
 /// # Errors
 ///
 /// [`SettingsFault`] when a file exists and cannot be used. A file that does
-/// not exist is not an error; it is a first run.
-pub fn load(path: &Path) -> Result<(Settings, Vec<Advice>), SettingsFault> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+/// not exist is not an error; it is a first run, and comes back as the
+/// defaults.
+pub fn read(path: &Path) -> Result<(RawSettings, Settings, Vec<Advice>), SettingsFault> {
+    let raw: RawSettings = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).map_err(|why| SettingsFault::NotSettings {
+            path: path.display().to_string(),
+            why: why.to_string(),
+        })?,
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
             tracing::info!(file = %path.display(), "no settings yet; starting with defaults");
-            return Ok(RawSettings::default().parse());
+            RawSettings::default()
         }
         Err(why) => {
             return Err(SettingsFault::Unreadable {
@@ -84,13 +90,7 @@ pub fn load(path: &Path) -> Result<(Settings, Vec<Advice>), SettingsFault> {
         }
     };
 
-    let raw: RawSettings =
-        toml::from_str(&text).map_err(|why| SettingsFault::NotSettings {
-            path: path.display().to_string(),
-            why: why.to_string(),
-        })?;
-
-    let (settings, advice) = raw.parse();
+    let (settings, advice) = raw.clone().parse();
     for one in &advice {
         // Logged AND returned. The log is for the bug report; the return value
         // is for the person looking at the window. 0.7 had only the first.
@@ -100,36 +100,7 @@ pub fn load(path: &Path) -> Result<(Settings, Vec<Advice>), SettingsFault> {
             tracing::info!(advice = %one, "the settings file was repaired");
         }
     }
-    Ok((settings, advice))
-}
-
-/// Read the settings file exactly as it is, with nothing checked.
-///
-/// For the settings window, which edits the *file* rather than the checked
-/// value — see `voice2tts_ui::form`. Everything else wants [`load`].
-///
-/// # Errors
-///
-/// [`SettingsFault`] when a file exists and cannot be used. A file that does
-/// not exist is not an error; it is a first run, and comes back as the
-/// defaults.
-pub fn raw(path: &Path) -> Result<RawSettings, SettingsFault> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(RawSettings::default());
-        }
-        Err(why) => {
-            return Err(SettingsFault::Unreadable {
-                path: path.display().to_string(),
-                why: why.to_string(),
-            });
-        }
-    };
-    toml::from_str(&text).map_err(|why| SettingsFault::NotSettings {
-        path: path.display().to_string(),
-        why: why.to_string(),
-    })
+    Ok((raw, settings, advice))
 }
 
 /// Write the settings file.
@@ -177,7 +148,7 @@ mod tests {
 
     #[test]
     fn no_file_is_a_first_run_not_a_failure() {
-        let (settings, advice) = load(&scratch("absent.toml")).expect("a first run");
+        let (_raw, settings, advice) = read(&scratch("absent.toml")).expect("a first run");
         assert!(advice.is_empty(), "{advice:?}");
         assert_eq!(settings.trigger(), TriggerMode::Ptt);
     }
@@ -186,7 +157,7 @@ mod tests {
     fn a_file_is_read() {
         let path = scratch("good.toml");
         std::fs::write(&path, "trigger = \"vad\"\n").expect("writable");
-        let (settings, advice) = load(&path).expect("valid settings");
+        let (_raw, settings, advice) = read(&path).expect("valid settings");
         assert!(advice.is_empty(), "{advice:?}");
         assert_eq!(settings.trigger(), TriggerMode::Vad);
     }
@@ -199,7 +170,7 @@ mod tests {
         let original = "trigger = \"vad\"\nthis line is not toml\n";
         std::fs::write(&path, original).expect("writable");
 
-        let refused = load(&path);
+        let refused = read(&path);
         assert!(
             matches!(refused, Err(SettingsFault::NotSettings { .. })),
             "{refused:?}"
@@ -233,7 +204,7 @@ mod tests {
         raw_settings.threads = Some(8);
         save(&path, &raw_settings).expect("writable");
 
-        let read_back = raw(&path).expect("what we just wrote");
+        let (read_back, _settings, _advice) = read(&path).expect("what we just wrote");
         assert_eq!(read_back.trigger.as_deref(), Some("vad"));
         assert_eq!(read_back.threads, Some(8));
 
@@ -246,7 +217,8 @@ mod tests {
     /// answer `load` gives, because they are the same question.
     #[test]
     fn no_file_reads_as_the_defaults() {
-        let raw_settings = raw(&scratch("never-written.toml")).expect("a first run");
+        let (raw_settings, _settings, _advice) =
+            read(&scratch("never-written.toml")).expect("a first run");
         assert_eq!(raw_settings.trigger, None);
     }
 
@@ -269,7 +241,7 @@ mod tests {
     fn repairs_come_back_rather_than_only_being_logged() {
         let path = scratch("repaired.toml");
         std::fs::write(&path, "trigger = \"telepathy\"\n").expect("writable");
-        let (settings, advice) = load(&path).expect("a repairable file");
+        let (_raw, settings, advice) = read(&path).expect("a repairable file");
         assert_eq!(settings.trigger(), TriggerMode::Ptt);
         assert_eq!(advice.len(), 1, "{advice:?}");
     }

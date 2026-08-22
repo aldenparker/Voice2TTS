@@ -37,7 +37,12 @@ use crate::runtime::Onnx;
 const SILERO_TAG: &str = "v5.1.2";
 
 /// The model's file name, both upstream and on disk.
-const SILERO_FILE: &str = "silero_vad.onnx";
+/// The detector's file name, spelled once.
+///
+/// `pub` because [`crate::vad::fetch()`] writes it and the engine's `Places`
+/// has to look for the same name — three hand-spelled copies of this string
+/// existed before it was exported.
+pub const SILERO_FILE: &str = "silero_vad.onnx";
 
 /// Its SHA-256, taken from the file that was downloaded and run.
 const SILERO_SHA256: &str =
