@@ -1534,7 +1534,6 @@ fn streaming_loop(
 
         if ended {
             release(&mut progressive, language, out);
-            progressive.reset();
             buffer.clear();
             tell.say(Event::Now(Doing::Listening));
         }
@@ -1554,7 +1553,10 @@ fn seconds_of(samples: usize) -> Duration {
 ///
 /// The last words of an utterance are the ones most likely to be waiting for a
 /// full stop that never comes, so they are the ones that go missing without
-/// this.
+/// this. `finish` also forgets the utterance, so the callers that reach here
+/// without a fresh pass first (half duplex, loop exit) drop audio that
+/// arrived after the last pass — the same as before the reset moved inside,
+/// and the price of never speaking a word twice.
 fn release(
     progressive: &mut voice2tts_core::streaming::Progressive,
     language: Heard,
