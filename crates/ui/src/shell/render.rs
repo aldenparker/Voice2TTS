@@ -11,7 +11,8 @@
 //!   countdown and the tray mirrors, which change with the clock rather
 //!   than with events.
 //! - `form::show` — the settings form, painted when the *file* side of the
-//!   form changes (open, revert, rule edits, refresh).
+//!   form changes (open, revert, rule edits, refresh, and the end of a first
+//!   run, which is when the pickers first have anything to list).
 //! - one-time init in [`super::run`] — properties asked of the system once,
 //!   like the autostart tick.
 //!

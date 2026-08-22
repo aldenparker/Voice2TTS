@@ -312,7 +312,13 @@ impl Shell {
     }
 
     /// Take whatever the first-run thread has said.
-    fn setup_moved(&mut self) -> bool {
+    ///
+    /// Takes the window because a finished first run changes the *file* side
+    /// of the form — new voices and models to list, and the voice that was
+    /// chosen — and `form::show` is the sanctioned writer for that. Without
+    /// the repaint the pickers stayed empty until the app was restarted: the
+    /// lists had been rebuilt in the state and nothing had told the window.
+    fn setup_moved(&mut self, window: &MainWindow) -> bool {
         let mut moved = false;
         let mut finished = false;
         let mut fetched_voice = None;
@@ -345,6 +351,10 @@ impl Shell {
         }
         if finished {
             self.setting_up.done();
+            // Whatever was typed into the form while the download ran is
+            // kept: read it against the lists the window currently shows,
+            // before those lists change under it.
+            form::read(window, &self.state.found, &mut self.state.editing);
             // Everything is here now, so the runtime loads, the voices prove
             // and the plan can be worked out. One reload rather than a special
             // case in each of them.
@@ -357,6 +367,9 @@ impl Shell {
             self.chose_the_voice_it_fetched(fetched_voice);
             self.replan();
             self.look_again();
+            // The pickers are filled from `found`, and only `form::show`
+            // fills them. This is the line whose absence left them blank.
+            form::show(window, &self.state.editing, &self.state.found);
         }
         moved
     }
@@ -1266,7 +1279,7 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         let mut shell = held.borrow_mut();
         shell.keys_since();
         let answered = shell.check_finished();
-        let fetched = shell.setup_moved();
+        let fetched = shell.setup_moved(&window);
         let told = shell.update_answered();
         let moved = shell.catch_up() || answered || fetched || told;
         shell.render_live(&window, &tray);
