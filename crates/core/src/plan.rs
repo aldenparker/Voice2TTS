@@ -286,7 +286,6 @@ pub struct Route {
 
 /// Why a proposed chain is not a route.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum BrokenRoute {
     /// A route with no hops translates nothing, which is `None`, not a route.
     #[error("a route needs at least one hop")]

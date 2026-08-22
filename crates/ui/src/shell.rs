@@ -83,7 +83,6 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// Why the window could not be opened at all.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum UiFault {
     /// The settings file exists and cannot be used.
     #[error(transparent)]
@@ -101,19 +100,6 @@ pub enum UiFault {
     /// where the first copy is rather than print an error.
     #[error("{}", crate::startup::already_running())]
     AlreadyRunning,
-}
-
-impl UiFault {
-    /// Whether this is the ordinary "you started it twice" case.
-    ///
-    /// A method rather than a `matches!` at the call site: `UiFault` is
-    /// `#[non_exhaustive]`, so a caller outside this crate cannot match on it
-    /// exhaustively, and this workspace forbids the wildcard arm that would
-    /// otherwise be needed.
-    #[must_use]
-    pub const fn is_already_running(&self) -> bool {
-        matches!(*self, Self::AlreadyRunning)
-    }
 }
 
 /// The impure rim: handles, sessions and worker threads.

@@ -117,7 +117,6 @@ impl Present {
 
 /// Why a device could not be found or listed.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum DeviceFault {
     /// The audio system itself would not answer.
     #[error("the {direction} devices cannot be listed: {why}")]

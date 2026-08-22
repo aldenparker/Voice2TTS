@@ -19,7 +19,6 @@ use voice2tts_core::settings::{RawSettings, Settings};
 
 /// Why the settings file could not be read.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SettingsFault {
     /// The file is there and cannot be read.
     #[error("{path} cannot be read: {why}")]

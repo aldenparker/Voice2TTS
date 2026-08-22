@@ -86,7 +86,6 @@ impl Transcript {
 
 /// Why recognition could not happen at all.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum RecogniseFault {
     /// The model directory is not one.
     #[error("{path} is not a converted Whisper model: {why}")]

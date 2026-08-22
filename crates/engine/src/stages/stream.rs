@@ -39,7 +39,6 @@ pub struct Overlapping {
 
 /// Why streaming stopped.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum StreamFault {
     /// The microphone, the detector, or the audio path.
     #[error(transparent)]

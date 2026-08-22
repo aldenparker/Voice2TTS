@@ -42,7 +42,6 @@ impl Speaking {
 
 /// Why speaking stopped.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SpeakFault {
     /// No output device, or not the one that was asked for.
     #[error(transparent)]

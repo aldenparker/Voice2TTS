@@ -697,7 +697,7 @@ pub(crate) fn window(places: &Places, hidden: voice2tts_ui::Hidden) -> Result<()
         // Not an error: starting the app twice is something people do by
         // accident all day, and an error for it would be rude. It says where
         // the first copy is and stops.
-        Err(why) if why.is_already_running() => {
+        Err(why @ voice2tts_ui::UiFault::AlreadyRunning) => {
             report::line(&why.to_string());
             Ok(())
         }

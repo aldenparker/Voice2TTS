@@ -145,7 +145,6 @@ pub enum Fetched {
 
 /// Why a download did not produce a usable file.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum FetchFault {
     /// The request failed, or the server said no.
     #[error("cannot download {url}: {why}")]

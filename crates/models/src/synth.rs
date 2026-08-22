@@ -26,7 +26,6 @@ use crate::voices::{Inference, Installed, VoiceConfig};
 
 /// Why a voice will not speak.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SynthFault {
     /// The weights would not load.
     #[error("{key} will not load: {why}")]

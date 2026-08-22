@@ -21,7 +21,6 @@ use crate::samples;
 
 /// Why a WAV file could not be read or written.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum WavFault {
     /// The file could not be opened, or is not a WAV.
     #[error("{path} cannot be read as a WAV file: {why}")]

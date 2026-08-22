@@ -53,7 +53,6 @@ impl Listening {
 
 /// Why listening stopped.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum ListenFault {
     /// No microphone, or not the one that was asked for.
     #[error(transparent)]

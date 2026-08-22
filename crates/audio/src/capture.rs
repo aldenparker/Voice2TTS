@@ -71,7 +71,6 @@ const RING_SECONDS: u32 = 2;
 
 /// Why capture could not start, or has stopped.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum CaptureFault {
     /// The device would not say what it can do.
     #[error("{device} will not report a capture format: {why}")]

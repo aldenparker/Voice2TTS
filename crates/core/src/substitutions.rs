@@ -309,7 +309,6 @@ impl Substituter {
 /// because by then the question has changed from "did this compile" to "what
 /// should the user be shown".
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum BadRule {
     /// A rule with nothing to look for would match at every position.
     #[error("the pattern is empty")]

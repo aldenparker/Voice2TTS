@@ -46,7 +46,6 @@ const BETWEEN_FEEDS: Duration = Duration::from_millis(16);
 
 /// Why playback could not start, or has stopped.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum PlaybackFault {
     /// The device would not say what it can do.
     #[error("{device} will not report a playback format: {why}")]
