@@ -27,23 +27,40 @@
 //! buffer grows faster than it can be read and the lag comes back worse than it
 //! started. Trimming is therefore mandatory rather than an optimisation.
 //!
-//! Decoding is a sequence of small dependent steps, so it is latency-bound and
-//! there is nothing for a GPU to bite on. Streaming is not a GPU feature.
+//! The first row is **not** inherited, and re-measuring it was worth the day.
+//! 0.7 concluded that decoding is a chain of small dependent steps with nothing
+//! for a GPU to bite on, and wrote down that streaming is not a GPU feature.
+//! That conclusion was about Python: with the interpreter between every step,
+//! the device the arithmetic happened on barely showed. Measured here it is the
+//! largest single difference in the whole app — see the table below.
 //!
 //! # What 0.8 measures
 //!
-//! One pass over a buffer of the stated length. Windows, 32 hardware threads,
-//! sixteen given to the model, int8, beam 1, oneDNN — the shipped
-//! configuration. Re-runnable: `crates/models/tests/streaming_cost.rs`.
+//! One pass over a buffer of the stated length, one binary, one recording, one
+//! afternoon. Windows, 32 hardware threads with sixteen given to the model, an
+//! RTX 5080, beam 1, oneDNN. Each device at its own default precision — int8 on
+//! the processor, float16 on the card — because that is what the app actually
+//! runs. Re-runnable: `crates/models/tests/streaming_cost.rs`.
 //!
-//! | buffer | `base.en` | `small` |
-//! |---|---|---|
-//! | 2 s | 420 ms | 1226 ms |
-//! | 5 s | 462 ms | 1396 ms |
-//! | 10 s | 570 ms | 1665 ms |
-//! | 15 s | 693 ms | 1993 ms |
-//! | 20 s | 799 ms | 2249 ms |
-//! | 30 s | 959 ms | 2794 ms |
+//! | buffer | `base.en` CPU | `base.en` CUDA | `small` CUDA |
+//! |---|---|---|---|
+//! | 2 s | 349 ms | 21 ms | 46 ms |
+//! | 5 s | 419 ms | 43 ms | 89 ms |
+//! | 10 s | 496 ms | 80 ms | 152 ms |
+//! | 15 s | 594 ms | 122 ms | 224 ms |
+//! | 20 s | 646 ms | 154 ms | 292 ms |
+//! | 30 s | 805 ms | 212 ms | 427 ms |
+//!
+//! **The card is four to sixteen times faster, and it changes which model you
+//! can stream with.** `small` on the card is three times quicker than `base.en`
+//! on sixteen processor threads — so a machine with a GPU should be running the
+//! better model, not the same one sooner. The first pass on the card costs
+//! about half a second more than the rest while cuBLAS warms up; every one
+//! after it is the number above.
+//!
+//! `small` on the processor is the fourth column that is not there: 1226 ms at
+//! two seconds, 2794 ms at thirty. It cannot stream, and the app says so
+//! instead of pretending — see [`Progressive::is_behind`].
 //!
 //! Read as a line, that is **a fixed cost plus a marginal one**:
 //!
@@ -65,20 +82,22 @@
 //!
 //! ## What that means for the interval, and what it costs to get wrong
 //!
-//! A pass has to finish inside the interval or the buffer wins. `base.en`
-//! cannot finish inside 500 ms at any useful buffer length — the floor on the
-//! buffer is seven seconds, and seven seconds costs about 510 ms — so a 500 ms
-//! interval would have every machine declaring itself
-//! [behind](Progressive::is_behind) and falling back to sentence mode. The
-//! interval is therefore **one second**, where `base.en` runs at about half its
-//! budget and has room for a machine that is busy.
+//! A pass has to finish inside the interval or the buffer wins. On a processor,
+//! `base.en` cannot finish inside 500 ms at any useful buffer length — the
+//! floor on the buffer is seven seconds, and seven seconds costs about 450 ms
+//! with nothing to spare — so a 500 ms interval would have every processor-only
+//! machine declaring itself [behind](Progressive::is_behind) and falling back
+//! to sentence mode. The interval is therefore **one second**, where `base.en`
+//! runs at about half its budget and has room for a machine that is busy.
 //!
-//! `small` does not stream on this machine and is not made to pretend: its
-//! floor-length pass costs about 1.5 s against a 1 s budget, so
-//! [`Progressive::is_behind`] reports it after three passes and the interface's
-//! job is to offer sentence recognition. That is the mode degrading out loud,
-//! which is the whole design — an app chosen for its latency that silently has
-//! none is worse than one that says it cannot manage.
+//! One interval for both devices, and that is a deliberate choice rather than
+//! an oversight. A card could stream at 250 ms and be twice as prompt; making
+//! the interval depend on the device would mean two latencies to reason about,
+//! two sets of numbers to keep true, and a mode that behaves differently on the
+//! machine somebody is describing to you than on the one you are testing. The
+//! adaptive trim in [`Progressive::target_buffer`] already spends the card's
+//! speed the useful way: it keeps a longer buffer, so more context settles the
+//! words, rather than re-reading a short one more often.
 //!
 //! ## The finding that was not about this module at all
 //!

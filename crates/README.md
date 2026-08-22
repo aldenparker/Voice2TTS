@@ -65,6 +65,38 @@ cargo doc --workspace --no-deps --open             # the docs are half the point
 cargo check -p voice2tts-core -p voice2tts-audio --target x86_64-unknown-linux-gnu
 ```
 
+### Building with the GPU
+
+Off by default: it needs the CUDA toolkit present and adds twelve minutes to a
+clean build. The release workflow turns it on; locally it is
+
+```bash
+# FORWARD SLASHES. CMake's legacy FindCUDA interpolates this into a string and
+# dies with `Invalid character escape '\P'` on `C:\Program Files\...`. M0
+# found this, wrote it down, and it cost an afternoon again in M8 -- so it is
+# here, next to the command, rather than only in ROADMAP.md.
+export CUDA_PATH="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9"
+
+# Name anything past Ampere explicitly. That same legacy module's architecture
+# table stops at CUDA 11.1, so the default emits SASS to 8.6 plus PTX and a
+# newer card pays a JIT on first load. `ct2rs` turns 10.0-and-above into an
+# explicit -gencode, which is the only way to reach one.
+export CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0"
+
+cargo build --release --features cuda
+```
+
+Then ask the app, which asks the loader:
+
+```bash
+voice2tts cuda        # says whether cuBLAS opens, and what to do if it does not
+```
+
+**Not `ct2rs/cudnn`.** See `crates/models/src/cuda.rs`: the only fetchable cuDNN
+for Windows ships no import library, so building against it needs a login-gated
+download on every machine, for ever -- to accelerate two convolution layers in
+front of an encoder that is otherwise all attention and GEMM.
+
 Two more that are run by hand, because they need hardware or a download:
 
 ```bash

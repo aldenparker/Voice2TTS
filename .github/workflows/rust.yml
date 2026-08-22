@@ -57,6 +57,10 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
 
+      # Without `--features cuda`, deliberately. It adds twelve minutes to
+      # every push for device code no GitHub runner can execute -- there is no
+      # NVIDIA hardware on any of them. The release workflow compiles it, and
+      # whether it RUNS is a question only real hardware answers.
       - name: Lint
         run: cargo clippy --workspace --all-targets
 

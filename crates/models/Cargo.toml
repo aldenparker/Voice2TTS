@@ -11,10 +11,23 @@ authors.workspace = true
 [features]
 default = []
 
-# The GPU. Off by default because CTranslate2's CUDA device code takes ten
-# minutes to compile from clean and nothing in the logic depends on it; the
-# release build turns it on. `cuda-dynamic-loading` is what makes that one
-# binary rather than two -- see ROADMAP.md, M0.
+# The GPU. Off by default because CTranslate2's device code takes twelve
+# minutes to compile from clean and needs the CUDA toolkit present; on in the
+# release workflow, which is where that cost belongs. `cuda-dynamic-loading` is
+# what makes it one binary rather than two: cuBLAS is opened by name at the
+# moment a model goes to the device, so the same build runs on a machine that
+# has never heard of NVIDIA.
+#
+# Measured on an RTX 5080 against sixteen oneDNN threads, thirty seconds of
+# buffer through `base.en`: 212 ms against 805 ms. It is the largest single
+# difference in the app, and `small` on the card beats `base.en` on the
+# processor by three times -- see `crates/core/src/streaming.rs`.
+#
+# NOT `ct2rs/cudnn`, and that was checked rather than assumed. See
+# `crates/models/src/cuda.rs`: the only fetchable cuDNN for Windows ships no
+# import library, so building against it would need a login-gated download on
+# every machine that builds, for ever -- to accelerate two convolution layers
+# in front of an encoder that is otherwise all attention and GEMM.
 cuda = ["ct2rs/cuda", "ct2rs/cuda-dynamic-loading"]
 
 [dependencies]

@@ -28,16 +28,27 @@ use crate::fetch::{self, FetchFault, Wanted};
 
 /// The libraries `CTranslate2` opens by name when it puts a model on the GPU.
 ///
-/// Taken from `CTranslate2/src/cuda/cublas_stub.cc`, which builds these names
-/// from the CUDA version it was compiled against. If a future CUDA changes the
-/// major version, this list is where it changes — and the failure is a message
-/// naming the file rather than an exception from inside a stub.
+/// **One**, and getting that right matters more than it looks. The name is
+/// built in `CTranslate2/src/cuda/cublas_stub.cc` from the CUDA version it was
+/// compiled against, and that stub is the only place in the whole library that
+/// opens anything by string. `cublasLt` appears nowhere in its source, and
+/// cuDNN is not in this build at all — see [`WHEELS`].
+///
+/// An earlier version of this list had all three. On a machine with the CUDA
+/// toolkit installed and no cuDNN — the ordinary state of a machine with a
+/// graphics card — it would report the GPU unusable and run everything on the
+/// processor, six times slower, because a file nothing opens was not there.
+/// Probing for more than is opened is not caution; it is a false negative.
+///
+/// If a future CUDA changes the major version, this is where it changes, and
+/// the failure is a message naming the file rather than an exception from
+/// inside a stub.
 #[cfg(target_os = "windows")]
-const LIBRARIES: &[&str] = &["cublas64_12.dll", "cublasLt64_12.dll", "cudnn64_9.dll"];
+const LIBRARIES: &[&str] = &["cublas64_12.dll"];
 
-/// The same, as Linux spells them.
+/// The same, as Linux spells it.
 #[cfg(not(target_os = "windows"))]
-const LIBRARIES: &[&str] = &["libcublas.so.12", "libcublasLt.so.12", "libcudnn.so.9"];
+const LIBRARIES: &[&str] = &["libcublas.so.12"];
 
 /// Whether the graphics card can be used, and why not when it cannot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +84,8 @@ impl Usable {
             Self::Yes | Self::NotBuiltIn => None,
             Self::Missing { ref names } => Some(format!(
                 "The graphics card cannot be used: {} could not be opened. \
-                 Run `voice2tts cuda` to fetch NVIDIA's runtime libraries, or \
-                 install them with your driver.",
+                 Run `voice2tts cuda --get` to fetch it from NVIDIA, or install \
+                 the CUDA toolkit. Recognition runs on the processor meanwhile.",
                 names.join(", ")
             )),
         }
@@ -141,27 +152,49 @@ fn opens(name: &str) -> bool {
     }
 }
 
-/// The packages NVIDIA publishes their runtime libraries in.
+/// The package NVIDIA publishes the runtime library in.
 ///
-/// # Why these come from a Python package index
+/// # Why this comes from a Python package index
 ///
 /// Because it is the only place NVIDIA publishes the runtime libraries on
 /// their own as a plain download. The alternative is a nine-gigabyte toolkit
-/// installer, or a driver bundle that varies by card. These are NVIDIA's own
-/// wheels, from their own account, fetched over TLS and checked against the
+/// installer, or a driver bundle that varies by card. This is NVIDIA's own
+/// wheel, from their own account, fetched over TLS and checked against the
 /// digest the index publishes — the same arrangement the voices use.
 ///
 /// It is also what `faster-whisper` tells its users to do, which matters: a
 /// machine that works for them works for us, because it is the same
-/// `CTranslate2` opening the same file names.
-const WHEELS: &[&str] = &["nvidia-cublas-cu12", "nvidia-cudnn-cu12"];
+/// `CTranslate2` opening the same file name.
+///
+/// # There is no cuDNN here, and that was checked rather than assumed
+///
+/// `CTranslate2` can use cuDNN for exactly one thing: the two 1-D convolutions
+/// at the front of Whisper's encoder. It is optional, and with it off the
+/// library compiles `conv1d_gpu.cu` instead — im2col followed by a cuBLAS GEMM,
+/// which is the standard way to do a convolution and not a stub.
+///
+/// Three things decided it, in this order:
+///
+/// 1. **It cannot be fetched.** The only automatable source of cuDNN for
+///    Windows is `nvidia-cudnn-cu12`, and that wheel ships eight headers, ten
+///    DLLs and **no import library**. `CTranslate2`'s `CMake` does
+///    `find_library(cudnn)` and stops with a fatal error without one, so
+///    building against it needs NVIDIA's login-gated developer archive — on
+///    every machine that builds, for ever. There is no development package on
+///    the index either.
+/// 2. **It would cost 740 MB** of DLLs on top of cuBLAS, for two layers.
+/// 3. **Those two layers are not where the time goes.** Everything after them
+///    is attention and GEMM, which cuDNN does not touch — and measured without
+///    it, a thirty-second buffer through `base.en` takes 212 ms on the card
+///    against 805 ms on sixteen processor threads.
+const WHEELS: &[&str] = &["nvidia-cublas-cu12"];
 
 /// Roughly how much has to be downloaded, for saying so before it starts.
 ///
-/// Both wheels together, on Windows, at the versions current when this was
-/// written. It is a lot, and somebody deserves to know before they agree to it
-/// rather than after.
-pub const MEGABYTES: u32 = 1300;
+/// The cuBLAS wheel, on Windows, at the version current when this was written.
+/// Still a lot, and somebody deserves to know before they agree to it rather
+/// than after.
+pub const MEGABYTES: u32 = 560;
 
 /// Fetch NVIDIA's runtime libraries and put them beside the binary.
 ///
@@ -325,17 +358,35 @@ mod tests {
         }
     }
 
-    /// Both halves are fetched. cuBLAS alone gets a model onto the device and
-    /// then fails inside the encoder, which does its convolutions through
-    /// cuDNN — a failure one step further in than the one that would have
-    /// explained it.
+    /// cuBLAS is fetched and cuDNN is not — see [`WHEELS`] for the three
+    /// reasons. A change that adds cuDNN has to change this test, and changing
+    /// it means reading why it says what it says.
     #[test]
-    fn both_libraries_are_fetched() {
+    fn cublas_is_fetched_and_cudnn_is_not() {
         assert!(
             WHEELS.iter().any(|one| one.contains("cublas")),
             "{WHEELS:?}"
         );
-        assert!(WHEELS.iter().any(|one| one.contains("cudnn")), "{WHEELS:?}");
+        assert!(
+            !WHEELS.iter().any(|one| one.contains("cudnn")),
+            "cuDNN cannot be built against from any package that can be fetched"
+        );
+    }
+
+    /// The probe asks for exactly what `CTranslate2` opens. Asking for more is
+    /// a false negative: it reported the GPU unusable on a machine where it
+    /// worked, because a file nothing opens was not there.
+    #[test]
+    fn only_what_ctranslate2_opens_is_probed() {
+        assert_eq!(LIBRARIES.len(), 1, "{LIBRARIES:?}");
+        assert!(
+            LIBRARIES.iter().all(|one| one.contains("cublas")),
+            "{LIBRARIES:?}"
+        );
+        assert!(
+            !LIBRARIES.iter().any(|one| one.contains("cudnn")),
+            "cuDNN is not in this build; probing for it forces the processor"
+        );
     }
 
     /// Every name is one the loader could actually be given. An empty entry or

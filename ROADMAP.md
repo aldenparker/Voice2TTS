@@ -356,21 +356,28 @@ model directly.
 LocalAgreement-2: a phrase is spoken only once two consecutive passes agree.
 
 **Exit met on Windows**, and the numbers are in `core::streaming`. One pass over
-a buffer, `base.en`, int8, sixteen threads:
+a buffer, beam 1, each device at its own default precision:
 
-| buffer | `base.en` | `small` |
-|---|---|---|
-| 2 s | 420 ms | 1226 ms |
-| 10 s | 570 ms | 1665 ms |
-| 30 s | 959 ms | 2794 ms |
+| buffer | `base.en` CPU | `base.en` CUDA | `small` CUDA |
+|---|---|---|---|
+| 2 s | 349 ms | 21 ms | 46 ms |
+| 10 s | 496 ms | 80 ms | 152 ms |
+| 30 s | 805 ms | 212 ms | 427 ms |
 
-Read as a line that is a fixed cost plus a marginal one: `base.en` is ~400 ms +
-19 ms per second of buffer, `small` ~1200 ms + 56 ms. The fixed part is
-Whisper's own — every buffer is padded to the thirty seconds its encoder was
-trained on — so **a pass over two seconds costs almost as much as a pass over
-twenty**. The interval is therefore one second rather than the half-second 0.7
-used, because that is what a pass can actually fit inside. `small` does not
-stream on this machine and says so instead of pretending.
+On the processor, read as a line that is a fixed cost plus a marginal one:
+`base.en` is ~300 ms + 17 ms per second of buffer, `small` ~1200 ms + 56 ms. The
+fixed part is Whisper's own — every buffer is padded to the thirty seconds its
+encoder was trained on — so **a pass over two seconds costs almost as much as a
+pass over twenty**. The interval is one second rather than the half-second 0.7
+used, because that is what a pass can fit inside on a machine with no card.
+
+**0.7's GPU finding does not survive re-measurement.** It said the GPU does not
+help streaming — 0.51× realtime against 0.49× — and that was a fact about
+Python: with the interpreter between every decoder step, the device the
+arithmetic happened on barely showed. Measured here the card is four to sixteen
+times faster, and it changes *which model you can stream with*: `small` on an
+RTX 5080 is three times quicker than `base.en` on sixteen processor threads.
+`small` cannot stream on the processor at all and says so instead of pretending.
 
 **The finding was not about streaming at all.** The first numbers were four to
 ten times worse and nothing in the module was wrong: `ct2rs` builds CTranslate2
@@ -427,16 +434,44 @@ work rather than to bind nothing.
 - Windows: one Inno Setup installer, per-user, no elevation
 - Linux: `.deb`, `.rpm`, AppImage. **Not Flatpak** — its sandbox fights both
   PipeWire device creation and global shortcuts
-- the CUDA runtime: `voice2tts cuda --get` fetches cuBLAS and cuDNN from
-  NVIDIA's own wheels, verified against the digests the index publishes
+- the CUDA runtime: `voice2tts cuda --get` fetches cuBLAS from NVIDIA's own
+  wheel, verified against the digest the index publishes. **Not cuDNN** — see
+  below
 - the updater: it **refuses** a release with no `.sha256` beside its installer,
   and never runs what it downloads
 - `release.yml` gates everything on a green verify job
 
-**Exit not met, and cannot be from here.** None of the packaging can be built or
-run on this machine: no Inno Setup, no Linux, no CUDA build, no card to try one
-on. Everything is written and none of it has been executed. That is the honest
-state and it is the first thing M9 has to fix.
+**The CUDA half is done and verified.** Built here against CUDA 12.9 on an
+RTX 5080, and the app reaches the card: `voice2tts cuda` says the runtime
+libraries opened, and 44 s of speech transcribes in 1.2 s end to end against
+2.1 s on the processor. Three things were learned doing it, all of which cost
+an afternoon and none of which is in anybody's documentation:
+
+- **`CUDA_PATH` must use forward slashes** — and M0 already knew that. It is
+  written twenty pages up, ending "any build script that sets a CMake path
+  variable on Windows has to normalise the separators". It cost an afternoon
+  again anyway, because a finding in a document is not a guard: nothing reads
+  it at the moment somebody types `cargo build`. It is now in
+  `crates/README.md` next to the command, which is the first place a person
+  looks, and in the release workflow, which is the only place CI does.
+- **The architecture list must name anything past Ampere explicitly.** That same
+  legacy module's table stops at CUDA 11.1, so `Common` emits SASS to 8.6 plus
+  PTX and every newer card pays a JIT. `ct2rs` turns an arch of 10.0 or above
+  into an explicit `-gencode`, which is the only way to reach one.
+- **cuDNN is not worth having, and the reason is not performance.** The only
+  fetchable cuDNN for Windows ships headers and DLLs and no import library, so
+  `CTranslate2`'s `find_library(cudnn)` cannot be satisfied without NVIDIA's
+  login-gated developer archive — on every machine that builds, for ever. It
+  accelerates two convolution layers in front of an encoder that is otherwise
+  all attention and GEMM, and without it the card is already six times the
+  processor. `crates/models/src/cuda.rs` has the full argument.
+
+A clean CUDA build costs 12 minutes for `CTranslate2` and about 14 for the
+binary, and adds 18 MB to it (157 → 175 MB).
+
+**The rest of the exit is not met and cannot be from here.** No Inno Setup, no
+Linux. The installers and the packages are written and none of them has been
+executed.
 
 ### M9 — 0.8.0
 
@@ -446,8 +481,11 @@ Beta on real hardware, then release. What has to happen first:
    for the target; that is not the same claim.
 2. **The installers.** Build them, install from them on a clean VM of each
    platform, and update from one release to the next.
-3. **A CUDA build.** Compile with the feature, run `voice2tts cuda --get`, and
-   check that `models::cuda` says yes and that a model reaches the device.
+3. **A CUDA build on a machine that is not this one.** This one works; a card
+   that is not an RTX 5080 and a driver that is not 610.47 have not been tried,
+   and neither has `voice2tts cuda --get` on a machine with no toolkit — here
+   cuBLAS came from the toolkit already on `PATH`, so the download path is
+   written and unexercised.
 4. **Speech.** Every microphone test here was typed, pasted or synthesised —
    nothing has been said into a microphone and heard come out.
 5. **`legacy/` deleted**, and `RUST_REWRITE.md` folded into this document.
@@ -501,8 +539,11 @@ Every legacy module, and where it goes. Nothing is dropped silently.
 4. **Wayland push-to-talk is unsolvable on wlroots.** Unchanged, and now the
    only known hole in M7. `global-hotkey` covers X11; the portal path is not
    written and the fallback must *say* the keys will not work.
-5. **CUDA build time.** Not re-measured this pass — no CUDA build was made.
-   M0's 10 m 43 s stands.
+5. **CUDA build time.** Measured: 12 minutes for `CTranslate2` and 14 for the
+   binary, from clean, with oneDNN in the same build. Real but bounded, and it
+   is paid by the release workflow rather than by every push — `rust.yml`
+   deliberately builds without the feature, because no GitHub runner has an
+   NVIDIA card to run the result on anyway.
 6. **A substituted dependency is subtly worse.** This is the one that bit, and
    not in the place expected. `rubato` and `cpal` were fine. `ct2rs` was not:
    it builds CTranslate2 with no oneDNN and no OpenMP, which made recognition
