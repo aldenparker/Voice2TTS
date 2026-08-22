@@ -16,8 +16,12 @@ authors = ["Alden Parker"]
 #
 #     core   depends on nothing of ours
 #     audio  depends on core
-#     models depends on core
-#     app    depends on all three
+#     fetch  depends on core
+#     models depends on core, fetch and audio (the resampler)
+#     engine depends on everything above
+#     ui     depends on everything above, and is the one crate whose lints
+#            are relaxed -- see its Cargo.toml for why
+#     app    depends on all of them
 #
 # core must never appear on the right-hand side of its own dependency list.
 # That is what stops the plan from needing a downloaded model to test, which is

@@ -52,8 +52,14 @@ jobs:
             libssl-dev
 
       # Static CRT on Windows, so the binary needs no Visual C++ redistributable.
-      # Set in .cargo/config.toml as well; repeated here only because RUSTFLAGS
-      # above replaces the environment's, not the file's.
+      # Set in .cargo/config.toml as well; repeated here only because the
+      # RUSTFLAGS above REPLACES the file's `target.*.rustflags` rather than
+      # adding to it -- and `ct2rs` always builds CTranslate2 against the static
+      # runtime, so without this the test binaries fail to link (LNK2038).
+      - name: Static CRT (Windows)
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-D warnings -C target-feature=+crt-static" >> $env:GITHUB_ENV
+
       - name: Format
         run: cargo fmt --all -- --check
 
