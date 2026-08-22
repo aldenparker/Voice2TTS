@@ -209,7 +209,12 @@ impl Devices {
             return Err(DeviceFault::NoneAtAll { direction });
         }
         tracing::debug!(?direction, count = present.len(), "devices listed");
-        Ok(Self { direction, present })
+        Ok(Self::found(direction, present))
+    }
+
+    /// The one place this type is built, literal and all.
+    const fn found(direction: Direction, present: Vec<Present>) -> Self {
+        Self { direction, present }
     }
 
     /// Everything that is here.
@@ -234,28 +239,35 @@ impl Devices {
     ///
     /// [`DeviceFault::NotHere`] naming what was wanted and what is present.
     pub fn resolve(&self, wanted: &Chosen) -> Result<&Present, DeviceFault> {
+        pick(
+            self.present
+                .iter()
+                .map(|one| (one.name(), one.is_default())),
+            wanted,
+        )
+        .and_then(|index| self.present.get(index))
+        .ok_or_else(|| self.nothing_matched(wanted))
+    }
+
+    /// What to say when [`Devices::resolve`] picked nothing.
+    ///
+    /// Two different failures and they are not interchangeable: nothing here
+    /// at all is the machine, and a name nothing answers to is the settings
+    /// file — so that one lists what *is* here.
+    fn nothing_matched(&self, wanted: &Chosen) -> DeviceFault {
         match *wanted {
-            Chosen::System => self
-                .present
-                .iter()
-                .find(|one| one.is_default())
-                .or_else(|| self.present.first())
-                .ok_or(DeviceFault::NoneAtAll {
-                    direction: self.direction,
-                }),
-            Chosen::Named(ref name) => self
-                .present
-                .iter()
-                .find(|one| one.name() == name)
-                .ok_or_else(|| DeviceFault::NotHere {
-                    direction: self.direction,
-                    wanted: name.clone(),
-                    present: self
-                        .present
-                        .iter()
-                        .map(|one| one.name().to_owned())
-                        .collect(),
-                }),
+            Chosen::System => DeviceFault::NoneAtAll {
+                direction: self.direction,
+            },
+            Chosen::Named(ref name) => DeviceFault::NotHere {
+                direction: self.direction,
+                wanted: name.clone(),
+                present: self
+                    .present
+                    .iter()
+                    .map(|one| one.name().to_owned())
+                    .collect(),
+            },
         }
     }
 
@@ -267,6 +279,42 @@ impl Devices {
     #[must_use]
     pub fn holds(&self, name: &str) -> bool {
         self.present.iter().any(|one| one.name() == name)
+    }
+}
+
+/// Which entry a setting picks, as an index into the list it was given.
+///
+/// The rule on its own, over nothing but names and which one the system calls
+/// the default. Separate from [`Devices::resolve`] because a `cpal` handle has
+/// no bearing on the decision, and because a rule that can only be exercised
+/// by whatever happens to be plugged into this machine is a rule with no test
+/// — which is how 0.7 shipped the coin toss in the module documentation.
+///
+/// [`Chosen::System`] prefers the device the system marks, and falls back to
+/// the first one: a machine with devices but no default is a real state, and
+/// refusing to open anything there would be worse than opening the first.
+/// [`Chosen::Named`] is exact, and matches nothing else.
+fn pick<'name, I>(entries: I, wanted: &Chosen) -> Option<usize>
+where
+    I: Iterator<Item = (&'name str, bool)>,
+{
+    let mut entries = entries.enumerate();
+    match *wanted {
+        Chosen::System => {
+            let mut first = None;
+            for (index, (_name, is_default)) in entries {
+                if is_default {
+                    return Some(index);
+                }
+                if first.is_none() {
+                    first = Some(index);
+                }
+            }
+            first
+        }
+        Chosen::Named(ref name) => entries
+            .find(|&(_index, (candidate, _is_default))| candidate == name)
+            .map(|(index, _entry)| index),
     }
 }
 
@@ -316,41 +364,80 @@ mod tests {
         assert_eq!(fault.to_string(), "this machine has no input devices");
     }
 
-    /// This one talks to the real audio system, so it asserts only what is true
-    /// on every machine including a headless runner: either there are devices,
-    /// or the fault says which of the two reasons it is.
+    /// Three plausible devices, the middle one marked as the system default.
+    ///
+    /// Written down rather than listed off this machine: the rule is about
+    /// names, and a test that asks the machine what it has is a test whose
+    /// meaning changes when somebody plugs in a headset.
+    fn three() -> [(&'static str, bool); 3] {
+        [
+            ("Speakers (Realtek)", false),
+            ("CABLE Input (VB-Audio Virtual Cable)", true),
+            ("Speakers (Echo Dot)", false),
+        ]
+    }
+
+    fn choosing(from: &[(&str, bool)], wanted: &Chosen) -> Option<usize> {
+        pick(from.iter().copied(), wanted)
+    }
+
+    /// The default is what the system says it is, not what sorts first.
     #[test]
-    fn listing_either_works_or_says_why() {
-        match Devices::list(Direction::Output) {
-            Ok(devices) => {
-                assert!(!devices.present().is_empty());
-                let chosen = devices.resolve(&Chosen::System).expect("a default");
-                assert!(!chosen.name().is_empty());
-                assert!(devices.holds(chosen.name()));
-            }
-            Err(why) => {
-                assert!(
-                    matches!(
-                        why,
-                        DeviceFault::NoneAtAll { .. } | DeviceFault::CannotList { .. }
-                    ),
-                    "{why}"
-                );
-            }
+    fn the_system_default_is_the_one_the_system_marked() {
+        assert_eq!(choosing(&three(), &Chosen::System), Some(1));
+    }
+
+    /// A machine can have devices and no default. Opening the first is better
+    /// than refusing to open anything, and it is what `resolve` promises.
+    #[test]
+    fn with_nothing_marked_the_first_device_is_used() {
+        let unmarked = [
+            ("Speakers (Realtek)", false),
+            ("Speakers (Echo Dot)", false),
+        ];
+        assert_eq!(choosing(&unmarked, &Chosen::System), Some(0));
+        assert_eq!(choosing(&[], &Chosen::System), None, "nothing to pick");
+    }
+
+    /// An exact name beats the default: somebody who chose a device chose it.
+    #[test]
+    fn a_named_device_wins_over_the_default() {
+        let asked = Chosen::Named("Speakers (Echo Dot)".to_owned());
+        assert_eq!(choosing(&three(), &asked), Some(2));
+    }
+
+    /// The 0.7 coin toss, as a test. "Speakers" is a prefix of two entries and
+    /// a case-insensitive match for a third; none of that is a match.
+    #[test]
+    fn a_name_nothing_has_never_resolves() {
+        for text in [
+            "Speakers",
+            "speakers (realtek)",
+            "Realtek",
+            "Speakers (Realtek) ",
+            "",
+        ] {
+            let asked = Chosen::Named(text.to_owned());
+            assert_eq!(
+                choosing(&three(), &asked),
+                None,
+                "{text:?} was matched to something"
+            );
         }
     }
 
-    /// A name nothing has must not resolve to something, whatever else is here.
+    /// And a miss is the fault that lists what is here, not the other one.
     #[test]
-    fn a_name_nothing_has_never_resolves() {
-        let Ok(devices) = Devices::list(Direction::Output) else {
-            return; // no devices here; the test above covers that
-        };
-        let asked = Chosen::Named("no device is called this".to_owned());
-        let refused = devices.resolve(&asked);
-        assert!(
-            matches!(refused, Err(DeviceFault::NotHere { .. })),
-            "it guessed"
-        );
+    fn a_miss_and_an_empty_machine_are_different_faults() {
+        let nothing = Devices::found(Direction::Output, Vec::new());
+        assert!(matches!(
+            nothing.nothing_matched(&Chosen::System),
+            DeviceFault::NoneAtAll { .. }
+        ));
+        let missing = Chosen::Named("Speakers".to_owned());
+        assert!(matches!(
+            nothing.nothing_matched(&missing),
+            DeviceFault::NotHere { .. }
+        ));
     }
 }

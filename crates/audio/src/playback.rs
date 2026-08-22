@@ -585,32 +585,4 @@ mod tests {
         assert!(said.contains("4096"), "{said}");
         assert!(said.contains("lost"), "{said}");
     }
-
-    /// Opens the real default output if there is one. A headless runner has
-    /// none, and that is a skip.
-    #[test]
-    fn a_real_output_accepts_audio_or_is_absent() {
-        use crate::devices::{Chosen, Devices, Direction};
-
-        let Ok(devices) = Devices::list(Direction::Output) else {
-            return;
-        };
-        let Ok(device) = devices.resolve(&Chosen::System) else {
-            return;
-        };
-        // Silent on purpose: this runs on somebody's machine.
-        let quiet = Gain::try_new(0.0).expect("muted is a legal gain");
-        let Ok(mut sink) = Sink::open(device, quiet) else {
-            return;
-        };
-
-        assert!(sink.stopped().is_none(), "it just opened");
-        let tenth = usize::try_from(sink.rate().into_inner()).unwrap_or(48_000) / 10;
-        let silence = Pcm::new(vec![0.0; tenth], sink.rate());
-        sink.play(&silence)
-            .expect("a tenth of a second fits in four seconds");
-
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(sink.played() > 0, "the device never asked for anything");
-    }
 }

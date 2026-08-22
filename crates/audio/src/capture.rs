@@ -361,38 +361,4 @@ mod tests {
             assert!(fault.to_string().contains("Microphone (USB)"), "{fault}");
         }
     }
-
-    /// This one opens the real default microphone if there is one. On a
-    /// headless runner there is not, and that is a skip rather than a failure —
-    /// which is the rule this codebase has about tests and hardware.
-    #[test]
-    fn a_real_microphone_produces_samples_or_is_absent() {
-        use crate::devices::{Chosen, Devices, Direction};
-
-        let Ok(devices) = Devices::list(Direction::Input) else {
-            return; // no microphone here
-        };
-        let Ok(device) = devices.resolve(&Chosen::System) else {
-            return;
-        };
-        let Ok(mut listening) = Capture::open(device) else {
-            return; // present but not openable; `stopped` covers that at runtime
-        };
-
-        assert!(!listening.device().is_empty());
-        assert!(listening.stopped().is_none(), "it just opened");
-
-        // Give the callback a moment. Not an assertion about how much arrives:
-        // a machine with a muted microphone produces silence, and silence is
-        // samples.
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let heard = listening.take();
-        assert_eq!(heard.rate(), listening.rate());
-        assert!(heard.is_finite(), "the driver produced NaNs");
-        assert_eq!(
-            listening.dropped(),
-            0,
-            "two seconds of ring, 200 ms of audio"
-        );
-    }
 }
