@@ -5,10 +5,12 @@ use std::time::{Duration, Instant};
 use voice2tts_audio::capture::Capture;
 use voice2tts_audio::devices::{Devices, Direction};
 use voice2tts_audio::resample;
-use voice2tts_core::endpoint::{Segmenter, WINDOW};
+use voice2tts_core::advice::{Advice, Where};
+use voice2tts_core::endpoint::{Probability, Segmenter, WINDOW};
 use voice2tts_core::language::Heard;
 use voice2tts_core::pcm::{Pcm, SampleRate};
-use voice2tts_models::recognise::Recogniser;
+use voice2tts_core::silence::{Hearing, Watch};
+use voice2tts_models::recognise::{Recogniser, Transcript};
 use voice2tts_models::vad::Silero;
 
 use super::listen::{ListenFault, Listening};
@@ -127,6 +129,10 @@ fn streaming_loop(
     let mut progressive = Progressive::new(what.pacing);
     let mut last_pass = Instant::now();
     let mut was_speaking = false;
+    // The same dead-microphone watch `listen` keeps: exact zeros look like a
+    // quiet room from in here, and without this the window says "listening"
+    // for as long as somebody keeps talking into a dead device.
+    let mut watch = Watch::new();
     tell.say(Event::Now(Doing::Listening));
 
     while !shared.stopping() {
@@ -156,14 +162,24 @@ fn streaming_loop(
             std::thread::sleep(LISTEN_TICK);
             continue;
         }
+        if watch.heard(arrived.samples(), arrived.duration()) == Hearing::NothingAtAll {
+            tell.say(Event::Advises(Advice::serious(
+                Watch::describe(heard.device()),
+                Where::Audio,
+            )));
+        }
         pending.extend_from_slice(
             &converting
                 .feed(arrived.samples())
                 .map_err(ListenFault::Resample)?,
         );
 
-        let mut ended =
-            accumulate(&mut pending, &mut detector, &mut segmenter, &mut buffer)?;
+        let mut ended = accumulate(
+            &mut pending,
+            &mut |window| detector.hear(window).map_err(ListenFault::Detector),
+            &mut segmenter,
+            &mut buffer,
+        )?;
 
         // The buffer grew past what can be re-read in time. Rather than cutting
         // into audio whose words may not have been spoken -- which is how a
@@ -255,22 +271,42 @@ fn release(
 /// Feed whole windows to the detector and keep the audio that is speech.
 ///
 /// Returns whether an utterance ended in this batch. Split out of [`stream`]
-/// because the loop it lives in is already long enough to hide something.
-fn accumulate(
+/// because the loop it lives in is already long enough to hide something —
+/// and generic over `hear` rather than taking the [`Silero`] directly, so
+/// the tests below can script the detector's answers instead of quietly
+/// depending on a downloaded model.
+///
+/// At the moment the segmenter's trigger fires, the buffer is extended from
+/// [`Segmenter::onset`] — everything captured so far, the pre-roll and the
+/// trigger run in one piece, current window included. Extending from the
+/// bare window instead was the shipped bug: the first quarter-second of
+/// every utterance existed only in the [`crate::Utterance`] that arrives
+/// after the words had already been read.
+///
+/// One known edge is left as it is: if utterance A ends and utterance B
+/// triggers inside the same batch, the caller's ended-branch `buffer.clear()`
+/// wipes B's onset. Fixing that needs per-window events out of this
+/// function, and the cost today is one pre-roll in a case that needs two
+/// utterances inside sixty-four milliseconds.
+fn accumulate<H>(
     pending: &mut Vec<f32>,
-    detector: &mut Silero,
+    hear: &mut H,
     segmenter: &mut Segmenter,
     buffer: &mut Vec<f32>,
-) -> Result<bool, StreamFault> {
+) -> Result<bool, StreamFault>
+where
+    H: FnMut(&[f32]) -> Result<Probability, ListenFault>,
+{
     let mut ended = false;
     while pending.len() >= WINDOW {
         let window: Vec<f32> = pending.drain(..WINDOW).collect();
-        let speech = detector.hear(&window).map_err(ListenFault::Detector)?;
-        // Kept when speech was in progress OR has just started: the segmenter
-        // holds a pre-roll, and the window that triggers it is already speech.
+        let speech = hear(&window)?;
         let was = segmenter.is_speaking();
         let finished = segmenter.push(&window, speech);
-        if was || segmenter.is_speaking() {
+        if segmenter.is_speaking() && !was {
+            // The trigger. The current window is already inside the onset.
+            buffer.extend_from_slice(segmenter.onset());
+        } else if was {
             buffer.extend_from_slice(&window);
         }
         if finished.is_some() {
@@ -298,7 +334,15 @@ fn one_pass(
     let said = model.hear(&audio, what.language, what.task, what.beam)?;
     let took = started.elapsed();
 
-    let passed = progressive.push(said.words().unwrap_or(""), took, audio.duration());
+    // An explicit match, not `words().unwrap_or("")`. A pass that heard
+    // nothing must not push an empty hypothesis: `finish` releases the last
+    // hypothesis's tail, and one blank pass at the wrong moment would erase
+    // exactly the words it exists to save.
+    let heard = match said {
+        Transcript::Words(text) => text,
+        Transcript::TooShort(_) | Transcript::Silence => return Ok(Handed::On),
+    };
+    let passed = progressive.push(&heard, took, audio.duration());
     if !passed.has_speech() {
         return Ok(Handed::On);
     }
@@ -312,4 +356,84 @@ fn one_pass(
         what.language,
         Source::Microphone,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use voice2tts_core::endpoint::Endpointing;
+
+    use super::*;
+
+    fn probability(value: f32) -> Probability {
+        Probability::try_new(value).expect("a legal probability")
+    }
+
+    /// Two windows of trigger, two of pre-roll, small enough to feed by hand.
+    fn rules() -> Endpointing {
+        Endpointing::builder()
+            .min_speech(Duration::from_millis(64))
+            .preroll(Duration::from_millis(64))
+            .build()
+    }
+
+    /// The bug this function shipped with: at the trigger, only the current
+    /// window reached the buffer, so the first quarter-second of every
+    /// utterance was read by the model only after the words had passed.
+    #[test]
+    fn the_trigger_carries_the_onset_into_the_buffer_exactly_once() {
+        let mut segmenter = Segmenter::new(rules(), SampleRate::recognition());
+        let mut buffer: Vec<f32> = Vec::new();
+
+        // Two quiet windows marked 2.0 -- a soft onset the detector missed --
+        // then two loud windows marked 1.0 that trigger.
+        let mut pending: Vec<f32> = Vec::new();
+        pending.extend(std::iter::repeat_n(2.0_f32, WINDOW * 2));
+        pending.extend(std::iter::repeat_n(1.0_f32, WINDOW * 2));
+
+        let script = [0.0_f32, 0.0, 0.9, 0.9];
+        let mut turn = 0_usize;
+        let mut hear = move |_window: &[f32]| {
+            let answer = script.get(turn).copied().unwrap_or(0.9);
+            turn += 1;
+            Ok(probability(answer))
+        };
+
+        let ended = accumulate(&mut pending, &mut hear, &mut segmenter, &mut buffer)
+            .expect("no fault in a scripted detector");
+        assert!(!ended, "the utterance is still going");
+        assert!(segmenter.is_speaking());
+
+        // Everything captured so far is in the buffer exactly once: the two
+        // quiet pre-roll windows and the two loud trigger windows.
+        assert_eq!(buffer.len(), WINDOW * 4, "a window was lost or doubled");
+        let quiet = buffer
+            .iter()
+            .filter(|sample| (**sample - 2.0).abs() < f32::EPSILON)
+            .count();
+        assert_eq!(quiet, WINDOW * 2, "the onset was clipped");
+
+        // And steady state appends one window per window, no re-delivery.
+        pending.extend(std::iter::repeat_n(3.0_f32, WINDOW));
+        let _still = accumulate(&mut pending, &mut hear, &mut segmenter, &mut buffer)
+            .expect("no fault");
+        assert_eq!(buffer.len(), WINDOW * 5);
+    }
+
+    /// Windows that are not speech never reach the buffer: the model re-reads
+    /// the buffer twice a second, and silence in it is pure cost.
+    #[test]
+    fn silence_before_the_trigger_stays_out_of_the_buffer() {
+        let mut segmenter = Segmenter::new(rules(), SampleRate::recognition());
+        let mut buffer: Vec<f32> = Vec::new();
+
+        let mut pending: Vec<f32> = Vec::new();
+        pending.extend(std::iter::repeat_n(0.5_f32, WINDOW * 8));
+        let mut hear = |_window: &[f32]| Ok(probability(0.0));
+        let ended = accumulate(&mut pending, &mut hear, &mut segmenter, &mut buffer)
+            .expect("no fault");
+        assert!(!ended);
+        assert!(buffer.is_empty(), "a quiet room filled the buffer");
+    }
 }
