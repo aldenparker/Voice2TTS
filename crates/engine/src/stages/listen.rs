@@ -10,7 +10,9 @@ use voice2tts_core::silence::{Hearing, Watch};
 use voice2tts_models::runtime::Onnx;
 use voice2tts_models::vad::Silero;
 
-use super::{LISTEN_TICK, Reporter, Shared, keep_going};
+use std::time::Instant;
+
+use super::{Captured, LISTEN_TICK, Reporter, Shared, keep_going};
 use crate::events::{Delivering, Doing, Event};
 use crate::link::{Handed, Sender};
 
@@ -72,12 +74,7 @@ pub enum ListenFault {
 /// Owns the capture stream, the detector and its state machine. Runs until
 /// [`Shared::stop`], rebuilding itself if the device goes away — which is the
 /// case that matters, because a headset being unplugged is a Tuesday.
-pub fn listen(
-    what: &Listening,
-    shared: &Shared,
-    tell: &Reporter,
-    out: &Sender<crate::Utterance>,
-) {
+pub fn listen(what: &Listening, shared: &Shared, tell: &Reporter, out: &Sender<Captured>) {
     keep_going(
         "listen",
         shared,
@@ -125,7 +122,8 @@ pub fn listen(
                     if !was_speaking {
                         was_speaking = true;
                         if let Some(pending_speech) = segmenter.suspend()
-                            && out.hand_on(pending_speech) == Handed::NobodyLeft
+                            && out.hand_on(Captured::new(pending_speech, Instant::now()))
+                                == Handed::NobodyLeft
                         {
                             return Ok(());
                         }
@@ -156,7 +154,8 @@ pub fn listen(
                     let window: Vec<f32> = pending.drain(..WINDOW).collect();
                     let speech = decide(what.trigger, held, &mut detector, &window)?;
                     if let Some(utterance) = segmenter.push(&window, speech)
-                        && out.hand_on(utterance) == Handed::NobodyLeft
+                        && out.hand_on(Captured::new(utterance, Instant::now()))
+                            == Handed::NobodyLeft
                     {
                         return Ok(());
                     }
@@ -181,7 +180,7 @@ pub fn listen(
 
             // Stopping is not a reason to throw away a half-finished sentence.
             if let Some(last) = segmenter.flush() {
-                let _handed = out.hand_on(last);
+                let _handed = out.hand_on(Captured::new(last, Instant::now()));
             }
             Ok(())
         },

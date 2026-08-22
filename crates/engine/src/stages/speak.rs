@@ -1,6 +1,6 @@
 //! The speaking stage: text in, sound out of a device.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use voice2tts_audio::devices::{Chosen, Devices, Direction};
 use voice2tts_audio::playback::{Played, Sink};
@@ -93,6 +93,10 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                     stage: "speak",
                     doing: Doing::Speaking,
                 });
+                // Synthesis is part of the wait. The latency runs from the
+                // end of the speech to the first sound out, and the first
+                // sound out is after the voice has made it.
+                let asked_at = wanted.since();
 
                 // A stop pressed while the previous sentence was finishing is
                 // about that sentence, not this one. Taken here so it cannot
@@ -102,6 +106,7 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                 let spoken = voice.speak(wanted.text());
                 match spoken {
                     Ok(audio) => {
+                        let first_sound = Instant::now();
                         match sink.play_while(&audio, || !shared.is_hushing()) {
                             // Fed whole is not heard whole: a sentence shorter
                             // than the device ring is handed over in one call,
@@ -116,6 +121,8 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                                             text: wanted.text().to_owned(),
                                             language: wanted.language(),
                                             source: wanted.source(),
+                                            latency: first_sound
+                                                .saturating_duration_since(asked_at),
                                         });
                                     }
                                     Drained::Hushed => {

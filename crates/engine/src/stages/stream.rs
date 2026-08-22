@@ -266,7 +266,14 @@ fn release(
         return;
     }
     tracing::debug!(text = %last, "releasing what was held back");
-    let _handed = out.hand_on(Said::new(last, language, Source::Microphone));
+    // Stamped here: a stretch has no single end, and the words are as
+    // fresh as the last pass that settled them.
+    let _handed = out.hand_on(Said::new(
+        last,
+        language,
+        Source::Microphone,
+        Instant::now(),
+    ));
 }
 
 /// Feed whole windows to the detector and keep the audio that is speech.
@@ -356,6 +363,7 @@ fn one_pass(
         passed.speakable().to_owned(),
         what.language,
         Source::Microphone,
+        Instant::now(),
     )))
 }
 

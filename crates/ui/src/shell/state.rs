@@ -139,6 +139,9 @@ impl AdviceBoard {
 pub(super) const NOT_ASKED: &str = "Press the button to ask the release page which pairs are published. Nothing is \
      asked until you do.";
 
+/// What a history row says until the voice has spoken it.
+const WAITING: &str = "waiting for the voice";
+
 /// The review on screen: which one, since when, and its text.
 ///
 /// The text lives here rather than only in the window property, so the state
@@ -289,13 +292,15 @@ impl ShellState {
                 let _previous = self.doing.insert(stage, doing);
             }
             Event::Recognised { text, language: _ } => self.heard = Some(text),
-            Event::Spoke {
+            Event::Composed {
                 text,
                 language,
                 source,
             } => {
+                // The row appears now, the moment the words exist, and is
+                // filled in when the voice has spoken them -- or has not.
                 // Only speech consumes the pending recognition: typed or
-                // pasted text spoken while somebody talks nearby must not
+                // pasted text composed while somebody talks nearby must not
                 // pair with whatever the microphone happened to hear.
                 let heard = match source {
                     Source::Microphone => self.heard.take().unwrap_or_else(|| text.clone()),
@@ -308,9 +313,28 @@ impl ShellState {
                         said: text.into(),
                         source: source.to_string().into(),
                         language: language.language().name().into(),
+                        status: WAITING.into(),
+                        pending: true,
                     },
                 );
                 self.history.truncate(REMEMBERED);
+            }
+            Event::Spoke {
+                text,
+                language: _,
+                source: _,
+                latency,
+            } => {
+                // The oldest row still waiting is the one the voice just
+                // spoke: the stages are a queue, and it drains in order. The
+                // text is taken from the event, because a review may have
+                // edited it on the way.
+                if let Some(row) = self.oldest_pending() {
+                    row.said = text.into();
+                    row.status =
+                        format!("spoken after {:.1} s", latency.as_secs_f32()).into();
+                    row.pending = false;
+                }
             }
             Event::HeardNothing { why } => self.trouble = why,
             Event::Reviewing {
@@ -335,6 +359,26 @@ impl ShellState {
                 // key cut the previous sentence's playback.
                 if stage == "review" {
                     self.review = None;
+                }
+                // The history carries the outcome too. A sentence that was
+                // composed and then not said fills in its waiting row; one
+                // lost in composing never had a row, and gets one now.
+                if let Some(row) = self.oldest_pending() {
+                    row.status = format!("not said: {why}").into();
+                    row.pending = false;
+                } else {
+                    self.history.insert(
+                        0,
+                        Spoken {
+                            heard: text.clone().into(),
+                            said: text.clone().into(),
+                            source: String::new().into(),
+                            language: String::new().into(),
+                            status: format!("not said: {why}").into(),
+                            pending: false,
+                        },
+                    );
+                    self.history.truncate(REMEMBERED);
                 }
                 self.trouble = format!("{why}: {text}");
             }
@@ -381,6 +425,14 @@ impl ShellState {
         // about the last one's would stand in front of a device that has
         // since been changed in the settings.
         self.advice.microphone(None);
+    }
+
+    /// The history row that has been waiting for the voice the longest.
+    ///
+    /// Newest rows sit at the front, so the oldest waiting one is the last
+    /// pending row — the head of the queue the stages are draining.
+    fn oldest_pending(&mut self) -> Option<&mut Spoken> {
+        self.history.iter_mut().rev().find(|row| row.pending)
     }
 
     /// Whether the window should be brought to the front, once.
@@ -623,9 +675,10 @@ mod tests {
     }
 
     /// The history pairs what was heard with what was said, newest first,
-    /// and never grows without bound.
+    /// appears the moment the words are ready, and never grows without
+    /// bound.
     #[test]
-    fn spoke_pairs_with_what_was_heard_and_stays_bounded() {
+    fn a_row_appears_when_the_words_are_ready_and_stays_bounded() {
         let mut state = fresh();
         state.saw(
             Event::Recognised {
@@ -635,8 +688,8 @@ mod tests {
             Instant::now(),
         );
         state.saw(
-            Event::Spoke {
-                text: "what was said".to_owned(),
+            Event::Composed {
+                text: "what will be said".to_owned(),
                 language: SpokenLanguage::new(Language::English),
                 source: Source::Microphone,
             },
@@ -644,11 +697,12 @@ mod tests {
         );
         let newest = state.history.first().expect("one utterance");
         assert_eq!(newest.heard.as_str(), "what was heard");
-        assert_eq!(newest.said.as_str(), "what was said");
+        assert_eq!(newest.said.as_str(), "what will be said");
+        assert!(newest.pending, "the voice has not spoken yet");
 
         for _more in 0..(REMEMBERED * 2) {
             state.saw(
-                Event::Spoke {
+                Event::Composed {
                     text: "again".to_owned(),
                     language: SpokenLanguage::new(Language::English),
                     source: Source::Typed,
@@ -661,5 +715,55 @@ mod tests {
             REMEMBERED,
             "the history grew unbounded"
         );
+    }
+
+    /// The voice fills the row in: how long it took, and the text as it was
+    /// actually said (a review may have edited it). Rows are a queue, so the
+    /// oldest waiting one is the one spoken.
+    #[test]
+    fn the_voice_fills_in_the_oldest_waiting_row() {
+        let mut state = fresh();
+        for text in ["first", "second"] {
+            state.saw(
+                Event::Composed {
+                    text: text.to_owned(),
+                    language: SpokenLanguage::new(Language::English),
+                    source: Source::Typed,
+                },
+                Instant::now(),
+            );
+        }
+        state.saw(
+            Event::Spoke {
+                text: "first, edited".to_owned(),
+                language: SpokenLanguage::new(Language::English),
+                source: Source::Typed,
+                latency: std::time::Duration::from_millis(1_840),
+            },
+            Instant::now(),
+        );
+        let oldest = state.history.last().expect("two rows");
+        assert_eq!(oldest.said.as_str(), "first, edited");
+        assert_eq!(oldest.status.as_str(), "spoken after 1.8 s");
+        assert!(!oldest.pending);
+        let newest = state.history.first().expect("two rows");
+        assert!(newest.pending, "the second is still waiting");
+
+        // And a sentence the voice gave up on says so in its row.
+        state.saw(
+            Event::NotSaid {
+                stage: "speak",
+                text: "second".to_owned(),
+                why: "stopped part way through".to_owned(),
+            },
+            Instant::now(),
+        );
+        let newest = state.history.first().expect("two rows");
+        assert!(
+            newest.status.as_str().contains("stopped part way"),
+            "{}",
+            newest.status
+        );
+        assert!(!newest.pending);
     }
 }

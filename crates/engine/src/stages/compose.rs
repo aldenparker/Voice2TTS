@@ -118,7 +118,16 @@ pub fn compose(
             continue;
         }
 
-        if out.hand_on(ToSpeak::new(ready, language, said.source())) == Handed::NobodyLeft {
+        // Said out loud the moment the words exist: the history shows them
+        // now, and fills in how they were spoken -- or not -- later.
+        tell.say(Event::Composed {
+            text: ready.clone(),
+            language,
+            source: said.source(),
+        });
+        if out.hand_on(ToSpeak::new(ready, language, said.source(), said.since()))
+            == Handed::NobodyLeft
+        {
             break;
         }
     }

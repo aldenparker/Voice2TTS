@@ -24,15 +24,15 @@
 //! simply dropped stops too, because its fields drop in the same way.
 
 use std::thread::JoinHandle;
+use std::time::Instant;
 
-use voice2tts_core::endpoint::Utterance;
 use voice2tts_core::language::Heard;
 
 use crate::events::{Event, Source};
 use crate::link::{self, Handed, Inbox, Sender, Waited};
 use crate::stages::{
-    self, Composing, Listening, Recognising, Reporter, Said, Shared, Speaking, ToSpeak,
-    Verdict,
+    self, Captured, Composing, Listening, Recognising, Reporter, Said, Shared, Speaking,
+    ToSpeak, Verdict,
 };
 
 /// Everything the graph needs, before any of it is running.
@@ -91,7 +91,7 @@ pub struct Running {
     events: Inbox<Event>,
     threads: Vec<(&'static str, JoinHandle<()>)>,
     /// The head of the graph. Dropping it is what tells the stages to finish.
-    utterances: Option<Sender<Utterance>>,
+    utterances: Option<Sender<Captured>>,
     /// Where a person's answer about one utterance goes.
     ///
     /// `None` when nothing is being reviewed, and [`Running::decide`] says so
@@ -113,7 +113,7 @@ impl Session {
         let (say, events) = link::news::<Event>();
         let tell = Reporter::new(say);
 
-        let (utterances, heard_audio) = link::link::<Utterance>();
+        let (utterances, heard_audio) = link::link::<Captured>();
         let (said, heard_words) = link::link::<Said>();
         let (to_speak, composed) = link::link::<ToSpeak>();
         // The typed path joins where recognised speech does: at the composer,
@@ -234,7 +234,9 @@ impl Running {
     /// dropping it is what lets the interface say "busy" with the words still
     /// in the box.
     pub fn say(&self, text: &str, language: Heard, source: Source) -> Result<(), String> {
-        let wanted = Said::new(text.to_owned(), language, source);
+        // Stamped now: for typed text the wait the person feels starts at
+        // the press of Enter.
+        let wanted = Said::new(text.to_owned(), language, source, Instant::now());
         self.typed
             .offer(wanted)
             .map_err(|back| back.text().to_owned())
@@ -385,8 +387,8 @@ struct Hearing {
 struct Wiring<'a> {
     shared: &'a Shared,
     tell: &'a Reporter,
-    utterances: &'a Sender<Utterance>,
-    heard_audio: Inbox<Utterance>,
+    utterances: &'a Sender<Captured>,
+    heard_audio: Inbox<Captured>,
     said: Sender<Said>,
 }
 

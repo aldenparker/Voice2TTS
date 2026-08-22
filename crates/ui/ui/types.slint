@@ -29,6 +29,11 @@ export struct Fact {
 }
 
 // One utterance, as it appears in the history list.
+//
+// A row appears the moment the words are ready -- recognised, corrected,
+// translated -- and `status` fills in afterwards: how long the voice took to
+// start, or why it never did. Waiting until the voice had finished meant a
+// history that said nothing for the length of every sentence.
 export struct Spoken {
     heard: string,
     said: string,
@@ -36,6 +41,10 @@ export struct Spoken {
     source: string,
     // The language it came out in, spelled for a person.
     language: string,
+    // "waiting for the voice", "spoken after 1.8 s", or "not said: why".
+    status: string,
+    // Whether the voice is still to come, for drawing the row quietly.
+    pending: bool,
 }
 
 // One substitution rule, in the form it is edited.

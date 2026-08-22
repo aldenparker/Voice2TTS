@@ -261,6 +261,7 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                     Text {
                                         text: one.said;
+                                        color: one.pending ? Theme.quiet : Palette.foreground;
                                         wrap: word-wrap;
                                     }
                                     if one.heard != one.said: Text {
@@ -271,7 +272,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: one.language + " · " + one.source;
+                                    text: one.language + " · " + one.source + " · " + one.status;
                                     color: Theme.quiet;
                                     font-size: 11px;
                                     vertical-alignment: center;

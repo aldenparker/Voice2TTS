@@ -141,8 +141,12 @@ pub fn review(
 
         match decided {
             Verdict::Say { ticket: _, text } => {
-                let handed =
-                    out.hand_on(ToSpeak::new(text, wanted.language(), wanted.source()));
+                let handed = out.hand_on(ToSpeak::new(
+                    text,
+                    wanted.language(),
+                    wanted.source(),
+                    wanted.since(),
+                ));
                 if handed == Handed::NobodyLeft {
                     break;
                 }
@@ -210,6 +214,7 @@ mod tests {
             text.to_owned(),
             Spoken::new(Language::English),
             Source::Microphone,
+            Instant::now(),
         )
     }
 
