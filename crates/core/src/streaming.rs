@@ -447,8 +447,8 @@ impl Progressive {
 
     /// Whether this machine cannot keep up with streaming.
     ///
-    /// [`TOO_SLOW`] over-budget passes in a row. One is a machine that was
-    /// busy; three is a machine that is going to keep being busy, and carrying
+    /// Three over-budget passes in a row -- `TOO_SLOW`, above. One is a machine
+    /// that was busy; three is a machine that will keep being busy, and carrying
     /// on means falling further behind on every phrase until the mode is worse
     /// than the one it replaced.
     ///
