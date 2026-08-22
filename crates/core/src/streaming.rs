@@ -394,29 +394,40 @@ impl Progressive {
         }
     }
 
-    /// Release everything that has settled, whether or not it reached a break.
+    /// Release the rest of the utterance and forget it.
     ///
-    /// Called when the speaker stops. Holding words back waiting for a full
-    /// stop that is never coming is how the last few words of every utterance
-    /// go missing.
+    /// Called when the speaker stops. What comes out is the *final
+    /// hypothesis's* tail, not merely what two passes agreed on: the last
+    /// pass ran on the endpoint-confirmed buffer, so its unstable words are
+    /// the best knowledge there will ever be, and holding them back for an
+    /// agreement that can no longer happen is how the last second of every
+    /// utterance went missing. When the final pass heard nothing at all, the
+    /// settled words are the fallback — silence must not erase them.
+    ///
+    /// The forgetting lives *inside* this method rather than beside it
+    /// because every caller either paired release with reset or was a bug:
+    /// one release-without-reset shipped, and re-spoke the whole utterance
+    /// on the next stretch. The measured cost survives — it is a property of
+    /// the model and the machine, not of one utterance.
     pub fn finish(&mut self) -> String {
-        let waiting: Vec<&str> = self
-            .settled
-            .iter()
-            .skip(self.spoken)
-            .map(String::as_str)
-            .collect();
-        let last = waiting.join(" ");
-        self.spoken = self.settled.len();
-        last
-    }
-
-    /// Forget everything. The measured cost survives, because it is a property
-    /// of the model and the machine rather than of this utterance.
-    pub fn reset(&mut self) {
+        let tail: Vec<&str> = if self.previous.len() > self.spoken {
+            self.previous
+                .iter()
+                .skip(self.spoken)
+                .map(String::as_str)
+                .collect()
+        } else {
+            self.settled
+                .iter()
+                .skip(self.spoken)
+                .map(String::as_str)
+                .collect()
+        };
+        let last = tail.join(" ");
         self.previous.clear();
         self.settled.clear();
         self.spoken = 0;
+        last
     }
 
     /// How much audio can be re-read inside the interval, as measured.
@@ -634,6 +645,80 @@ mod tests {
         assert_eq!(session.finish(), "", "and not a second time");
     }
 
+    /// Finishing releases the final hypothesis, not only what two passes
+    /// agreed on. The last pass ran on the endpoint-confirmed buffer, so its
+    /// unstable words are the best knowledge there will ever be — holding
+    /// them back for an agreement that can no longer happen is how the last
+    /// second of every utterance went missing.
+    #[test]
+    fn finishing_releases_the_final_hypothesis() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _first = session.push("we should try the other", cost, buffered);
+        // "approach" arrives only in the final pass; nothing ever seconds it.
+        let _second = session.push("we should try the other approach", cost, buffered);
+        assert_eq!(session.finish(), "we should try the other approach");
+    }
+
+    /// A final pass that heard nothing must not erase the tail: the settled
+    /// words are the fallback when the last hypothesis is empty.
+    #[test]
+    fn a_silent_final_pass_does_not_erase_the_tail() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _first = session.push("hold the door", cost, buffered);
+        let _second = session.push("hold the door", cost, buffered);
+        let _third = session.push("", cost, buffered);
+        assert_eq!(session.finish(), "hold the door");
+    }
+
+    /// After a finish the next stretch starts clean: nothing left over to
+    /// skip past, nothing stale to agree with. The forgetting lives inside
+    /// `finish` because a caller that released without forgetting re-spoke
+    /// the old utterance — that bug shipped, and now it cannot be written.
+    #[test]
+    fn finishing_leaves_nothing_for_the_next_stretch() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _first = session.push("the first stretch.", cost, buffered);
+        let _second = session.push("the first stretch.", cost, buffered);
+        let _done = session.finish();
+
+        let _third = session.push("a second stretch.", cost, buffered);
+        let fourth = session.push("a second stretch.", cost, buffered);
+        assert_eq!(
+            fourth.speakable(),
+            "a second stretch.",
+            "the new stretch, whole, with nothing from the old one"
+        );
+    }
+
+    /// A pass that rewords something already said aloud must not make finish
+    /// repeat it: the spoken count applies to the final hypothesis too.
+    #[test]
+    fn reworded_early_words_are_not_spoken_again() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _one = session.push("I can see it. and", cost, buffered);
+        let two = session.push("I can see it. and now", cost, buffered);
+        assert_eq!(two.speakable(), "I can see it.");
+        // The final pass rewrites a word that has already been spoken.
+        let _three = session.push("I could see it. and now then", cost, buffered);
+        assert_eq!(
+            session.finish(),
+            "and now then",
+            "finish must release only what follows the spoken words"
+        );
+    }
+
     /// The finding this module exists for: cost grows with buffer length and
     /// runs away. A slow model has to keep less audio than a fast one.
     #[test]
@@ -715,17 +800,17 @@ mod tests {
         assert!(!session.is_behind(), "it gave up after one bad moment");
     }
 
-    /// Resetting forgets the words and keeps the measurement: the cost is a
+    /// Finishing forgets the words and keeps the measurement: the cost is a
     /// property of the model and the machine, not of one utterance.
     #[test]
-    fn resetting_keeps_what_was_measured() {
+    fn finishing_keeps_what_was_measured() {
         let mut session = Progressive::new(Streaming::default());
         for _pass in 0..10_u8 {
             let _ignored =
                 session.push("a b c", Duration::from_secs(1), Duration::from_secs(10));
         }
         let measured = session.cost_per_second();
-        session.reset();
+        let _last = session.finish();
         assert!(session.settled().is_empty());
         assert!(
             (session.cost_per_second() - measured).abs() < f32::EPSILON,
