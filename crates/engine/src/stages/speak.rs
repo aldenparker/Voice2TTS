@@ -123,10 +123,10 @@ pub fn speak(what: &Speaking, shared: &Shared, tell: &Reporter, inbox: &Inbox<To
                     continue;
                 }
 
-                // Set before synthesis, not after: the listener has to stop
-                // feeding the detector before any sound comes out, or the first
-                // syllable of the app's own voice becomes the start of an
-                // utterance.
+                // Set before synthesis, not after: the window shows the voice
+                // at work from the moment the words reach it. The flag is for
+                // the window only now -- the microphone listens straight
+                // through the voice, see `Shared::is_speaking`.
                 shared.set_speaking(true);
                 tell.say(Event::Now {
                     stage: "speak",

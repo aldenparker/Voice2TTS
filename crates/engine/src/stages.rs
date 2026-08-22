@@ -524,7 +524,8 @@ mod tests {
         assert!(shared.stopping());
     }
 
-    /// Half duplex. Without this the app hears its own voice and answers it.
+    /// For the window, and every stage sees the same flag. It used to gate the
+    /// listener -- half duplex -- before echo cancellation took that job.
     #[test]
     fn speaking_is_visible_to_the_listener() {
         let shared = Shared::new();

@@ -497,15 +497,17 @@ fn fetch_model<S: Fn(Step)>(places: &Places, key: &str, published: &Published, s
 }
 
 /// Whether a model directory holds what a converted Whisper model is made of.
+///
+/// The vocabulary goes by two names: the conversions this build offers ship
+/// `vocabulary.txt`, and the hub's newer ones -- `large-v3`, the distil
+/// models -- ship `vocabulary.json`. `CTranslate2` reads either.
 fn complete(at: &Path) -> bool {
-    [
-        "config.json",
-        "model.bin",
-        "tokenizer.json",
-        "vocabulary.txt",
-    ]
-    .iter()
-    .all(|piece| at.join(piece).is_file())
+    ["config.json", "model.bin", "tokenizer.json"]
+        .iter()
+        .all(|piece| at.join(piece).is_file())
+        && ["vocabulary.txt", "vocabulary.json"]
+            .iter()
+            .any(|piece| at.join(piece).is_file())
 }
 
 fn fetch_voice<S: Fn(Step)>(

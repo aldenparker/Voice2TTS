@@ -269,10 +269,13 @@ pub struct Streaming {
     /// wildly optimistic pass cannot decide to keep a minute of audio.
     #[builder(default = Duration::from_secs(15))]
     longest: Duration,
-    /// Audio never trimmed away, at the end of the buffer.
+    /// The tail the adaptive target always leaves room for:
+    /// [`Progressive::target_buffer`] never falls below this plus two seconds.
     ///
-    /// The tail is where the unstable text lives. Cutting into it throws away
-    /// the context the recogniser needs to settle the words just before it.
+    /// The tail is where the unstable text lives, and a target that could
+    /// shrink into it would throw away the context the recogniser needs to
+    /// settle the words just before it. Where a cut actually falls is
+    /// [`Pauses`]'s business.
     #[builder(default = Duration::from_secs(5))]
     keep_tail: Duration,
     /// What fraction of the interval one pass should take.
@@ -317,7 +320,7 @@ impl Streaming {
         self.longest
     }
 
-    /// Audio never trimmed away.
+    /// The tail the target buffer always leaves room for.
     #[must_use]
     pub const fn keep_tail(&self) -> Duration {
         self.keep_tail
@@ -402,7 +405,8 @@ pub struct Passed {
     ///
     /// Empty when nothing new has settled, which is most passes.
     speakable: String,
-    /// Text that two passes agree on but which has not reached a break.
+    /// Everything two passes agree on, whether or not it reached a break —
+    /// including the words released as `speakable` this pass.
     settled: String,
     /// Text still moving. Shown to a person, never spoken.
     unstable: String,

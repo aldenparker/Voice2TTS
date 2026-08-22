@@ -8,11 +8,8 @@ use super::{Reporter, Said, Shared, ToSpeak, wait_once};
 use crate::events::{Doing, Event};
 use crate::link::{Handed, Inbox, Sender, Waited};
 
-/// Everything the composing stage needs.
-///
-/// No models yet: translation arrives in M4, and until then this is the two
-/// substitution lists and the fact that the words come out in the language they
-/// went in.
+/// Everything the composing stage needs: the two substitution lists, the
+/// translation chain when there is one, and the language the words come out in.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Composing {

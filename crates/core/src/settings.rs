@@ -1007,9 +1007,6 @@ mod tests {
         }
     }
 
-    /// An unknown key is the user's typo, not ours. `deny_unknown_fields`
-    /// catches it at the TOML layer rather than silently ignoring a setting
-    /// somebody believes they have changed.
     /// The two lists are separate because translation sits between them, and a
     /// file that carries both has to come back with both.
     #[test]
@@ -1035,6 +1032,9 @@ mod tests {
         assert!(!settings.target_rules()[0].enabled());
     }
 
+    /// An unknown key is the user's typo, not ours. `deny_unknown_fields`
+    /// catches it at the TOML layer rather than silently ignoring a setting
+    /// somebody believes they have changed.
     #[test]
     fn a_misspelled_key_is_not_silently_ignored() {
         let bad = toml::from_str::<RawSettings>(r#"triggr = "vad""#);

@@ -14,7 +14,7 @@
 //!
 //! # Everything the interface needs, on one channel
 //!
-//! The settings window, the tray icon, the history list and `--headless` all
+//! The settings window, the tray icon, the history list and `voice2tts run` all
 //! read the same stream. That is deliberate: a second way to find out what
 //! happened is a second thing that can disagree, which is how 0.7's window came
 //! to say "speaking" while the output device had been unplugged for a minute.
@@ -80,9 +80,9 @@ pub enum Doing {
     Hearing,
     /// Working out what was said, or what to say.
     Thinking,
-    /// Speaking. In sentence mode the microphone is deliberately not being
-    /// listened to meanwhile; streaming keeps listening — see
-    /// `stages::stream`.
+    /// Speaking. Both modes keep listening meanwhile: the echo canceller
+    /// takes the voice back out of what the microphone hears — see
+    /// [`voice2tts_audio::echo`].
     Speaking,
 }
 
@@ -320,7 +320,7 @@ pub enum Event {
 }
 
 impl fmt::Display for Event {
-    /// One line each, for `--headless` and for a log. The interface renders
+    /// One line each, for `voice2tts run` and for a log. The interface renders
     /// these its own way; this is what somebody reading a terminal sees.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
