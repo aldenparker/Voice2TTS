@@ -62,7 +62,7 @@ pub(crate) fn start(logs: &Path, verbose: bool) -> Logging {
         .without_time()
         .with_filter(console);
 
-    let (to_file, guard) = match tracing_appender::rolling::Builder::new()
+    let (to_file, guard, file_trouble) = match tracing_appender::rolling::Builder::new()
         .rotation(tracing_appender::rolling::Rotation::DAILY)
         .filename_prefix("voice2tts")
         .filename_suffix("log")
@@ -78,9 +78,9 @@ pub(crate) fn start(logs: &Path, verbose: bool) -> Logging {
                 .with_writer(writer)
                 .with_ansi(false)
                 .with_filter(EnvFilter::new("debug,ort=info"));
-            (Some(layer), Some(guard))
+            (Some(layer), Some(guard), None)
         }
-        Err(_why) => (None, None),
+        Err(why) => (None, None, Some(why.to_string())),
     };
 
     let started = tracing_subscriber::registry()
@@ -94,6 +94,15 @@ pub(crate) fn start(logs: &Path, verbose: bool) -> Logging {
             logs = %logs.display(),
             "logging started"
         );
+        // Said once, on the console, and then carried on without the file:
+        // a bug report with no log is worse than one with a line saying why.
+        if let Some(why) = file_trouble {
+            tracing::warn!(
+                %why,
+                logs = %logs.display(),
+                "the log directory could not be opened; logging to the console only"
+            );
+        }
     }
 
     Logging { _writer: guard }

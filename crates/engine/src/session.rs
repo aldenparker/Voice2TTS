@@ -261,7 +261,7 @@ impl Running {
 
     /// Wait for the next thing a stage has to say.
     ///
-    /// For `--headless`, which has nothing else to do. `None` means every stage
+    /// For `voice2tts run`, which has nothing else to do. `None` means every stage
     /// has finished.
     #[must_use]
     pub fn next_news(&self) -> Option<Event> {

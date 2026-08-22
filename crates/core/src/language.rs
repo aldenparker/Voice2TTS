@@ -147,6 +147,7 @@ macro_rules! languages {
 
 languages! {
     Arabic     => "ar", "Arabic";
+    Chinese    => "zh", "Chinese";
     Czech      => "cs", "Czech";
     Danish     => "da", "Danish";
     Dutch      => "nl", "Dutch";
@@ -165,7 +166,6 @@ languages! {
     Swedish    => "sv", "Swedish";
     Turkish    => "tr", "Turkish";
     Ukrainian  => "uk", "Ukrainian";
-    Chinese    => "zh", "Chinese";
 }
 
 impl Language {

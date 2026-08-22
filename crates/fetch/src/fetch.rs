@@ -161,6 +161,7 @@ impl Wanted {
 /// number instead of a word. `total` is what the server said the file is,
 /// when it said; a server that does not send a length still gets a count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Progress {
     done: u64,
     total: Option<u64>,
@@ -569,11 +570,6 @@ fn damage_sentence(damaged: usize, first: &str) -> String {
     }
 }
 
-/// Download to a path, returning what it hashed to.
-///
-/// Hashed as it is written rather than read back afterwards: the point is to
-/// know what arrived, and reading the file back would measure what the disk
-/// gave us instead.
 /// Fetch a small document into memory.
 ///
 /// For the two things that are answers rather than files: a releases index and
@@ -612,6 +608,11 @@ struct Digests {
     md5: String,
 }
 
+/// Download to a path, returning what it hashed to.
+///
+/// Hashed as it is written rather than read back afterwards: the point is to
+/// know what arrived, and reading the file back would measure what the disk
+/// gave us instead.
 fn stream_to(
     url: &str,
     to: &Path,

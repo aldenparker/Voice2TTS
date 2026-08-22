@@ -95,6 +95,16 @@ impl fmt::Debug for Present {
 }
 
 impl Present {
+    /// One listed device. Private: a `Present` is something [`Devices::list`]
+    /// found, never something a caller asserts is there.
+    const fn new(name: String, is_default: bool, handle: cpal::Device) -> Self {
+        Self {
+            name,
+            default: is_default,
+            handle,
+        }
+    }
+
     /// The name the operating system reports, which is what a settings file
     /// stores.
     #[must_use]
@@ -198,11 +208,7 @@ impl Devices {
             };
             let name = description.name().to_owned();
             let is_default = default.as_deref() == Some(name.as_str());
-            present.push(Present {
-                name,
-                default: is_default,
-                handle,
-            });
+            present.push(Present::new(name, is_default, handle));
         }
 
         if present.is_empty() {

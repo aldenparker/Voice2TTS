@@ -174,7 +174,7 @@ pub enum EndedBecause {
     Silence,
     /// It ran past [`Endpointing::longest`] and was cut mid-sentence.
     TooLong,
-    /// Listening stopped — the mode changed, or the app started speaking.
+    /// Listening stopped — the mode changed, or the graph is shutting down.
     Stopped,
 }
 

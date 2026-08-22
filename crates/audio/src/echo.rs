@@ -94,7 +94,7 @@ const SAMPLING_RATE_REQUEST: c_int = 24;
 const ECHO_STATE_REQUEST: c_int = 24;
 
 /// How much played audio the reference ring holds before the listener has to
-/// read it: five seconds at up to 96 kHz.
+/// read it: five seconds at 96 kHz, two and a half at 192.
 ///
 /// A listener that has not read it in five seconds has stalled, and the
 /// microphone's own ring is already saying so.

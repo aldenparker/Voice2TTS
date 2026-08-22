@@ -1040,10 +1040,6 @@ mod tests {
         );
     }
 
-    /// The plan and the synthesiser have to agree about which voice is
-    /// speaking. Without an override the plan reads the settings, and a
-    /// `--voice` on the command line would preview a voice that was not going
-    /// to be used — 0.7's settings window did exactly that.
     /// The plan names the device, and says why when it is the processor: a
     /// report that reads "streaming stopped on this machine" about a machine
     /// with a graphics card needs that line, and it was not there.
@@ -1076,6 +1072,10 @@ mod tests {
         );
     }
 
+    /// The plan and the synthesiser have to agree about which voice is
+    /// speaking. Without an override the plan reads the settings, and a
+    /// `--voice` on the command line would preview a voice that was not going
+    /// to be used — 0.7's settings window did exactly that.
     #[test]
     fn an_overridden_voice_is_the_one_the_plan_talks_about() {
         let library = vec![

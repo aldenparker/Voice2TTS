@@ -15,9 +15,9 @@
 //! `ct2rs::Whisper::new` reads `preprocessor_config.json` from the model
 //! directory, and the Systran faster-whisper models do not ship one —
 //! faster-whisper computes the mel spectrogram itself and never needed it.
-//! Found in M0. [`Recogniser::load`] writes it when it is absent, and says so
-//! when the directory is read-only rather than failing with a message about a
-//! file the user has never heard of.
+//! Found in M0. This crate computes the mel itself too, so the file is not
+//! needed at all: the constants are written down in [`crate::whisper`] rather
+//! than read from a file the user has never heard of.
 
 use std::path::Path;
 use std::time::Duration;
@@ -93,18 +93,6 @@ pub enum RecogniseFault {
         /// Which directory.
         path: String,
         /// What `CTranslate2` said.
-        why: String,
-    },
-    /// The model directory is missing the file `CTranslate2` reads and cannot
-    /// be written to.
-    #[error(
-        "{path} has no preprocessor_config.json and one cannot be written there ({why}). \
-         Re-download the model, or move it somewhere writable."
-    )]
-    CannotPrepare {
-        /// Which directory.
-        path: String,
-        /// What the filesystem said.
         why: String,
     },
     /// The audio is not at the rate the model needs.

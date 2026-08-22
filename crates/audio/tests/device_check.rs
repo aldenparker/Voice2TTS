@@ -83,7 +83,7 @@ fn the_default_microphone_delivers() {
     assert_eq!(
         listening.dropped(),
         0,
-        "two seconds of ring, half a second of audio"
+        "ten seconds of ring, half a second of audio"
     );
 }
 
