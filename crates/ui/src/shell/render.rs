@@ -90,7 +90,7 @@ impl super::Shell {
         let advice: Vec<Line> = self
             .state
             .advice
-            .iter()
+            .all()
             .chain(plan_advice)
             .map(|one| Line {
                 text: one.text().into(),

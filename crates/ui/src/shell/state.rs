@@ -7,6 +7,7 @@
 //! handles, the running session, the worker threads — stays in
 //! [`super::Shell`], which delegates every event to this.
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use voice2tts_core::advice::Advice;
@@ -23,6 +24,90 @@ use crate::form::Found;
 /// running all day must not grow without limit. 0.7's history had no bound at
 /// all.
 pub(super) const REMEMBERED: usize = 200;
+
+/// How many engine-reported advices are kept.
+///
+/// A ring, because `Event::Advises` can fire every few seconds for as long
+/// as a dead microphone stays plugged in, and an app left running all day
+/// must not grow a list without bound.
+const ENGINE_ADVICE_KEPT: usize = 32;
+
+/// Everything worth showing, kept by who said it.
+///
+/// One `Vec` was the bug: `replan` assigned the whole list, wiping the
+/// dictionary, hotkey and session advice every time Save rebuilt the plan,
+/// while `Event::Advises` pushed into it without bound. Here each source is
+/// replaced only by the operation that produces it, so nothing true
+/// vanishes and nothing stale survives.
+#[derive(Debug, Default)]
+pub(super) struct AdviceBoard {
+    /// From parsing the settings file. Replaced on open and on re-parse.
+    parse: Vec<Advice>,
+    /// From the startup ceremony — espeak's data, the runtime.
+    boot: Vec<Advice>,
+    /// From registering the global keys. Replaced on each rebind.
+    bind: Vec<Advice>,
+    /// From building the session. Replaced on each start.
+    session: Vec<Advice>,
+    /// From scanning the voices directory. Replaced with each plan.
+    scan: Vec<Advice>,
+    /// From applying the autostart choice. Replaced on each Save.
+    startup: Vec<Advice>,
+    /// What the engine said while running, newest kept, bounded.
+    engine: VecDeque<Advice>,
+}
+
+impl AdviceBoard {
+    /// Everything on the board, in a stable source order.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Advice> {
+        self.parse
+            .iter()
+            .chain(&self.boot)
+            .chain(&self.bind)
+            .chain(&self.session)
+            .chain(&self.scan)
+            .chain(&self.startup)
+            .chain(&self.engine)
+    }
+
+    /// Replace what parsing the settings said.
+    pub(super) fn parsed(&mut self, advice: Vec<Advice>) {
+        self.parse = advice;
+    }
+
+    /// Replace what the startup ceremony said.
+    pub(super) fn booted(&mut self, advice: Vec<Advice>) {
+        self.boot = advice;
+    }
+
+    /// Replace what key registration said.
+    pub(super) fn bound(&mut self, advice: Vec<Advice>) {
+        self.bind = advice;
+    }
+
+    /// Replace what building the session said.
+    pub(super) fn session_built(&mut self, advice: Vec<Advice>) {
+        self.session = advice;
+    }
+
+    /// Replace what the voice scan said.
+    pub(super) fn scanned(&mut self, advice: Vec<Advice>) {
+        self.scan = advice;
+    }
+
+    /// Replace what applying the autostart choice said.
+    pub(super) fn startup_applied(&mut self, advice: Vec<Advice>) {
+        self.startup = advice;
+    }
+
+    /// Keep something the engine said while running.
+    fn advised(&mut self, advice: Advice) {
+        self.engine.push_back(advice);
+        while self.engine.len() > ENGINE_ADVICE_KEPT {
+            let _oldest = self.engine.pop_front();
+        }
+    }
+}
 
 /// The review on screen: which one, since when, and its text.
 ///
@@ -51,8 +136,8 @@ pub(super) struct ShellState {
     pub(super) found: Found,
     /// What the app would do, once there is enough installed to say.
     pub(super) plan: Option<Plan>,
-    /// Everything worth saying about the settings and the plan.
-    pub(super) advice: Vec<Advice>,
+    /// Everything worth saying, kept by who said it.
+    pub(super) advice: AdviceBoard,
     /// Every virtual cable this machine offers, best first.
     pub(super) cables: Vec<voice2tts_core::cable::Cable>,
     /// What the stages are doing right now, as the last `Event::Now` said.
@@ -90,12 +175,14 @@ impl ShellState {
     pub(super) fn new(
         saved: RawSettings,
         settings: Settings,
-        advice: Vec<Advice>,
+        parse_advice: Vec<Advice>,
         found: Found,
         plan: Option<Plan>,
         missing: Option<String>,
     ) -> Self {
         let cables = super::cables_among(&found);
+        let mut advice = AdviceBoard::default();
+        advice.parsed(parse_advice);
         Self {
             editing: saved.clone(),
             saved,
@@ -169,7 +256,7 @@ impl ShellState {
                 }
                 self.trouble = format!("{why}: {text}");
             }
-            Event::Advises(advice) => self.advice.push(advice),
+            Event::Advises(advice) => self.advice.advised(advice),
             Event::Recovering { stage, why } => {
                 self.trouble = format!("{stage} is restarting: {why}");
             }
@@ -281,6 +368,57 @@ mod tests {
         let _shown = reviewing(&mut state, "look at this");
         assert!(state.take_wants_front());
         assert!(!state.take_wants_front(), "it asked twice");
+    }
+
+    /// The wipe that motivated the board: rebuilding the plan replaces the
+    /// parse and scan slots and must leave everything the keys and the
+    /// session said standing.
+    #[test]
+    fn replanning_does_not_wipe_the_other_sources() {
+        use voice2tts_core::advice::Where;
+
+        let mut board = AdviceBoard::default();
+        board.bound(vec![Advice::serious(
+            "no hotkey".to_owned(),
+            Where::Triggers,
+        )]);
+        board.session_built(vec![Advice::serious(
+            "sixteen threads".to_owned(),
+            Where::Advanced,
+        )]);
+
+        // What replan does: new parse advice, new scan advice.
+        board.parsed(vec![Advice::serious("bad key".to_owned(), Where::Words)]);
+        board.scanned(Vec::new());
+
+        let still: Vec<String> = board.all().map(ToString::to_string).collect();
+        assert!(
+            still.iter().any(|one| one.contains("no hotkey")),
+            "{still:?}"
+        );
+        assert!(
+            still.iter().any(|one| one.contains("sixteen threads")),
+            "{still:?}"
+        );
+    }
+
+    /// The engine's running commentary is kept, and bounded: a dead
+    /// microphone advises every few seconds all day long.
+    #[test]
+    fn engine_advice_is_bounded() {
+        use voice2tts_core::advice::Where;
+
+        let mut board = AdviceBoard::default();
+        for turn in 0..200_u32 {
+            board.advised(Advice::serious(format!("advice {turn}"), Where::Audio));
+        }
+        let kept: Vec<&Advice> = board.all().collect();
+        assert_eq!(kept.len(), ENGINE_ADVICE_KEPT, "the ring did not bound");
+        let newest = kept.last().expect("something kept").to_string();
+        assert!(
+            newest.contains("199"),
+            "the ring dropped the wrong end: {newest}"
+        );
     }
 
     /// The history pairs what was heard with what was said, newest first,
