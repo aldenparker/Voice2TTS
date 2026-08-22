@@ -222,7 +222,10 @@ impl Utterance {
 pub struct Segmenter {
     rules: Endpointing,
     rate: SampleRate,
-    /// Audio held from before the trigger, bounded by `preroll`.
+    /// Audio held from before the trigger, bounded by `preroll` plus
+    /// `min_speech`. Both, because the trigger run itself is `min_speech`
+    /// long and shares this queue — with a bound of `preroll` alone, the run
+    /// evicted almost everything `preroll` promised to keep.
     before: VecDeque<Vec<f32>>,
     /// Audio since the trigger.
     during: Vec<f32>,
@@ -244,7 +247,9 @@ impl Segmenter {
         Self {
             rules,
             rate,
-            before: VecDeque::with_capacity(windows_in(rules.preroll())),
+            before: VecDeque::with_capacity(
+                windows_in(rules.preroll()) + windows_in(rules.min_speech()),
+            ),
             during: Vec::new(),
             speaking: false,
             speech_windows: 0,
@@ -265,6 +270,19 @@ impl Segmenter {
         self.latest
     }
 
+    /// Everything captured since the trigger, pre-roll included.
+    ///
+    /// Empty until an utterance is in progress. This is what a caller that
+    /// consumes audio *during* an utterance — the streaming loop — seeds its
+    /// buffer with at the moment [`Segmenter::is_speaking`] turns true.
+    /// Without it that caller starts from the current window alone, and the
+    /// utterance's first quarter-second exists only in the [`Utterance`]
+    /// that arrives after the words have already been read.
+    #[must_use]
+    pub fn onset(&self) -> &[f32] {
+        &self.during
+    }
+
     /// Feed one window, and take an utterance if that window ended one.
     ///
     /// `window` should be [`WINDOW`] samples. A different length is not
@@ -280,7 +298,9 @@ impl Segmenter {
             // sentence. Without this the first syllable of every utterance is
             // lost, because detection cannot fire until speech is under way.
             self.before.push_back(window.to_vec());
-            while self.before.len() > windows_in(self.rules.preroll()) {
+            let retained =
+                windows_in(self.rules.preroll()) + windows_in(self.rules.min_speech());
+            while self.before.len() > retained {
                 let _oldest = self.before.pop_front();
             }
 
@@ -518,6 +538,66 @@ mod tests {
         assert_eq!(pending.ended(), EndedBecause::Stopped);
         assert!(!pending.audio().is_empty(), "the words were thrown away");
         assert!(!segmenter.is_speaking());
+    }
+
+    /// `preroll` promises audio from *before* the trigger. The trigger run is
+    /// itself `min_speech` long and shares the retained windows, so with a
+    /// bound of `preroll` alone it evicted all but ~64 ms of what was
+    /// promised. Retention has to cover both.
+    #[test]
+    fn the_preroll_survives_the_trigger_run() {
+        let rules = Endpointing::builder()
+            .min_speech(Duration::from_millis(256)) // eight windows
+            .preroll(Duration::from_millis(256)) // eight more
+            .build();
+        let mut segmenter = segmenter(rules);
+
+        // Quiet audio marked 2.0 — a soft first syllable the detector missed.
+        // Then eight loud windows trigger.
+        assert!(feed(&mut segmenter, 8, 0.0, 2.0).is_none());
+        assert!(feed(&mut segmenter, 8, 0.9, 1.0).is_none());
+        assert!(segmenter.is_speaking());
+
+        let done = feed(&mut segmenter, 40, 0.0, 0.0).expect("silence ends it");
+        let quiet_kept = done
+            .audio()
+            .samples()
+            .iter()
+            .filter(|s| (**s - 2.0).abs() < f32::EPSILON)
+            .count();
+        assert!(
+            quiet_kept >= WINDOW * 8,
+            "only {quiet_kept} pre-trigger samples survived of {}",
+            WINDOW * 8
+        );
+    }
+
+    /// What a caller that consumes audio during an utterance needs at the
+    /// moment of the trigger: everything captured so far, exactly once.
+    #[test]
+    fn the_onset_is_everything_captured_at_the_trigger() {
+        let rules = Endpointing::builder()
+            .min_speech(Duration::from_millis(256))
+            .preroll(Duration::from_millis(256))
+            .build();
+        let mut segmenter = segmenter(rules);
+
+        assert!(feed(&mut segmenter, 8, 0.0, 2.0).is_none());
+        assert!(segmenter.onset().is_empty(), "no onset before the trigger");
+        assert!(feed(&mut segmenter, 8, 0.9, 1.0).is_none());
+        assert!(segmenter.is_speaking());
+
+        let onset = segmenter.onset();
+        assert_eq!(
+            onset.len(),
+            WINDOW * 16,
+            "the pre-roll plus the trigger run"
+        );
+        assert!(
+            (onset.first().copied().unwrap_or(0.0) - 2.0).abs() < f32::EPSILON,
+            "it starts with the pre-roll"
+        );
+        assert!((onset.last().copied().unwrap_or(0.0) - 1.0).abs() < f32::EPSILON);
     }
 
     /// And suspending when nobody was talking is not an utterance of silence.
