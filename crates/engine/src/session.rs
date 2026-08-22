@@ -267,7 +267,7 @@ impl Running {
     /// the honest answer to "approve what?" — an interface that has drifted out
     /// of step with the graph finds out rather than believing it spoke.
     ///
-    /// The *deadline* is not here. It is in [`crate::stages::review`], so a
+    /// The *deadline* is not here. It is in [`crate::stages::review()`], so a
     /// window that never answers cannot hold the graph open.
     pub fn decide(&self, verdict: Verdict) -> Handed {
         self.verdicts.as_ref().map_or(Handed::NobodyLeft, |to| {

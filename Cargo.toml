@@ -308,7 +308,10 @@ allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
 undocumented_unsafe_blocks = "warn"
 unnecessary_safety_comment = "warn"
-self_named_module_files = "warn"       # `foo.rs`, never `foo/mod.rs`
+mod_module_files = "warn"    # `foo.rs` beside `foo/`, never `foo/mod.rs`. The
+                              # lint was `self_named_module_files` -- the OTHER
+                              # half of the pair, mandating the style this comment
+                              # rules out -- until M8's stages/ split made it fire.
 
 # --- Deliberately off ----------------------------------------------------
 # Bounds checks and checked arithmetic are the right default for software that
