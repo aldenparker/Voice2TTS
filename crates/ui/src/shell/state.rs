@@ -8,7 +8,9 @@
 //! [`super::Shell`], which delegates every event to this.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
 use std::time::Instant;
+use voice2tts_engine::events::Commentary;
 
 use voice2tts_engine::events::Doing;
 
@@ -29,20 +31,15 @@ use crate::form::Found;
 /// all.
 pub(super) const REMEMBERED: usize = 200;
 
-/// How many engine-reported advices are kept.
-///
-/// A ring, because `Event::Advises` can fire every few seconds for as long
-/// as a dead microphone stays plugged in, and an app left running all day
-/// must not grow a list without bound.
-const ENGINE_ADVICE_KEPT: usize = 32;
-
 /// Everything worth showing, kept by who said it.
 ///
 /// One `Vec` was the bug: `replan` assigned the whole list, wiping the
 /// dictionary, hotkey and session advice every time Save rebuilt the plan,
 /// while `Event::Advises` pushed into it without bound. Here each source is
 /// replaced only by the operation that produces it, so nothing true
-/// vanishes and nothing stale survives.
+/// vanishes and nothing stale survives — and the engine's running
+/// commentary is one line per subject, replaced by the next sentence on the
+/// same subject and cleared when the session ends.
 #[derive(Debug, Default)]
 pub(super) struct AdviceBoard {
     /// From parsing the settings file. Replaced on open and on re-parse.
@@ -66,8 +63,12 @@ pub(super) struct AdviceBoard {
     /// ends. As a ring entry it stayed on screen after the person had fixed
     /// the device — which teaches them the panel lies.
     microphone: Option<Advice>,
-    /// What the engine said while running, newest kept, bounded.
-    engine: VecDeque<Advice>,
+    /// What the engine said while running: the latest line per subject.
+    ///
+    /// A map, not a ring. The ring it replaces kept thirty-two lines and
+    /// showed "streaming is re-reading every…" once per session the person
+    /// had started, each with last session's numbers. One subject, one line.
+    engine: BTreeMap<Commentary, Advice>,
 }
 
 impl AdviceBoard {
@@ -82,7 +83,7 @@ impl AdviceBoard {
             .chain(&self.devices)
             .chain(&self.startup)
             .chain(self.microphone.as_slice())
-            .chain(&self.engine)
+            .chain(self.engine.values())
     }
 
     /// Replace what parsing the settings said.
@@ -125,12 +126,15 @@ impl AdviceBoard {
         self.microphone = warning;
     }
 
-    /// Keep something the engine said while running.
-    fn advised(&mut self, advice: Advice) {
-        self.engine.push_back(advice);
-        while self.engine.len() > ENGINE_ADVICE_KEPT {
-            let _oldest = self.engine.pop_front();
-        }
+    /// Keep something the engine said while running: the latest line on
+    /// that subject replaces the one before it.
+    fn advised(&mut self, about: Commentary, advice: Advice) {
+        let _previous = self.engine.insert(about, advice);
+    }
+
+    /// The session ended; its commentary goes with it.
+    fn session_over(&mut self) {
+        self.engine.clear();
     }
 }
 
@@ -434,7 +438,7 @@ impl ShellState {
                 }
                 self.notice = format!("{why}: {text}");
             }
-            Event::Advises(advice) => self.advice.advised(advice),
+            Event::Advises { about, advice } => self.advice.advised(about, advice),
             Event::Microphone { device, delivering } => match delivering {
                 Delivering::Silence => self.advice.microphone(Some(Advice::serious(
                     voice2tts_core::silence::Watch::describe(&device),
@@ -478,8 +482,10 @@ impl ShellState {
         self.doing.clear();
         // The next session watches its own microphone afresh; a warning
         // about the last one's would stand in front of a device that has
-        // since been changed in the settings.
+        // since been changed in the settings. Its commentary -- the pace it
+        // managed -- goes the same way, for the same reason.
         self.advice.microphone(None);
+        self.advice.session_over();
     }
 
     /// Something failed, and nothing in the settings reaches it.
@@ -879,20 +885,32 @@ mod tests {
         );
     }
 
-    /// The engine's running commentary is kept, and bounded: a dead
-    /// microphone advises every few seconds all day long.
+    /// The engine's running commentary is one line per subject -- the latest
+    /// -- and it ends with the session. The ring this replaces showed the
+    /// streaming pace once per session ever started.
     #[test]
-    fn engine_advice_is_bounded() {
-        let mut board = AdviceBoard::default();
-        for turn in 0..200_u32 {
-            board.advised(Advice::serious(format!("advice {turn}"), Where::Audio));
+    fn commentary_is_one_line_per_subject_and_ends_with_the_session() {
+        let mut state = fresh();
+        for turn in 0..5_u32 {
+            state.saw(
+                Event::Advises {
+                    about: Commentary::StreamingPace,
+                    advice: Advice::note(format!("pace {turn}"), Where::Recognition),
+                },
+                Instant::now(),
+            );
         }
-        let kept: Vec<&Advice> = board.all().collect();
-        assert_eq!(kept.len(), ENGINE_ADVICE_KEPT, "the ring did not bound");
-        let newest = kept.last().expect("something kept").to_string();
+        let shown: Vec<String> = state.advice.all().map(ToString::to_string).collect();
+        assert_eq!(shown.len(), 1, "{shown:?}");
         assert!(
-            newest.contains("199"),
-            "the ring dropped the wrong end: {newest}"
+            shown[0].contains("pace 4"),
+            "the latest line, not the first: {shown:?}"
+        );
+
+        state.rested();
+        assert!(
+            state.advice.all().next().is_none(),
+            "last session's commentary survived into the next"
         );
     }
 

@@ -135,6 +135,19 @@ pub enum Delivering {
     Sound,
 }
 
+/// What a piece of running commentary is about.
+///
+/// The window shows one line per subject — the latest — and clears them when
+/// the session ends: commentary describes the session that is running, and a
+/// sentence about last session's pace under this session's is a lie in a
+/// small font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Commentary {
+    /// How often streaming is managing to re-read the buffer, and on what
+    /// device.
+    StreamingPace,
+}
+
 /// Something worth telling the interface about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -226,8 +239,20 @@ pub enum Event {
         /// Discarded, or nobody answered in time.
         why: String,
     },
-    /// Something is wrong with the settings, not with the app.
-    Advises(Advice),
+    /// Running commentary: something worth a line while the graph runs.
+    ///
+    /// `about` names the subject, and the window keeps the latest sentence
+    /// per subject — so a stage that measures its pace every session puts one
+    /// line on the panel rather than one per session, which is what a list
+    /// that only ever grew produced. New commentary means a new
+    /// [`Commentary`] variant, and that is the point: the set of things the
+    /// engine comments on is closed and written down.
+    Advises {
+        /// What the line is about. One line per subject.
+        about: Commentary,
+        /// The line itself.
+        advice: Advice,
+    },
     /// Whether the microphone is delivering anything at all.
     ///
     /// A *level*, reported when it changes, rather than an [`Event::Advises`]
@@ -297,7 +322,17 @@ impl fmt::Display for Event {
                 ref text,
                 ref why,
             } => write!(f, "not said ({why}): {text}"),
-            Self::Advises(ref advice) => write!(f, "problem: {advice}"),
+            Self::Advises {
+                about: _,
+                ref advice,
+            } => {
+                let tag = if advice.is_serious() {
+                    "problem"
+                } else {
+                    "note"
+                };
+                write!(f, "{tag}: {advice}")
+            }
             Self::Microphone {
                 ref device,
                 delivering,
@@ -344,7 +379,10 @@ mod tests {
             Event::HeardNothing {
                 why: "the recording was 40 ms long".to_owned(),
             },
-            Event::Advises(Advice::serious("no voice is chosen", Where::Voice)),
+            Event::Advises {
+                about: Commentary::StreamingPace,
+                advice: Advice::serious("no voice is chosen", Where::Voice),
+            },
             Event::Recovering {
                 stage: "listen",
                 why: "the microphone was unplugged".to_owned(),
