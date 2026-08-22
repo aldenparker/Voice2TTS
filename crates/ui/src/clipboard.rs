@@ -8,9 +8,13 @@
 //! desktop client can hold it for a second at a time — and the app simply did
 //! nothing, with no way for anybody to tell which it was.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 /// What was on the clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Copied {
+pub enum Copied {
     /// Text, ready to say.
     Text(String),
     /// The clipboard is empty, or holds something that is not text.
@@ -42,7 +46,7 @@ impl Copied {
 /// A fresh handle each time rather than one held for the life of the app: on
 /// Windows an open clipboard handle is a lock other programs trip over, and
 /// holding one for hours to save a millisecond is a poor trade.
-pub(crate) fn read() -> Copied {
+pub fn read() -> Copied {
     let mut board = match arboard::Clipboard::new() {
         Ok(board) => board,
         Err(why) => return Copied::Unavailable(why.to_string()),

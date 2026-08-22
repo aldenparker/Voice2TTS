@@ -49,7 +49,9 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// Forty megabytes of compiled NAIST-JDIC, built into the binary and unpacked
 /// on first use. 0.7 downloaded this at runtime and three of its last four bug
 /// reports were that download.
-static JAPANESE: OnceLock<Option<JPreprocess<DefaultTokenizer>>> = OnceLock::new();
+/// The engine, or the reason it could not open — kept, so the failure the
+/// user sees names the actual problem instead of a guess.
+static JAPANESE: OnceLock<Result<JPreprocess<DefaultTokenizer>, String>> = OnceLock::new();
 
 /// The field in a `jpreprocess` frontend line that holds the katakana reading.
 ///
@@ -151,10 +153,10 @@ pub fn phonemise(text: &str, how: &Phonemiser) -> Result<String, PhonemeFault> {
 /// which means the binary is damaged rather than that something is missing.
 fn readings_of(text: &str) -> Result<String, PhonemeFault> {
     let engine = JAPANESE
-        .get_or_init(|| open_dictionary().ok())
+        .get_or_init(|| open_dictionary().map_err(|why| why.to_string()))
         .as_ref()
-        .ok_or_else(|| PhonemeFault::NoDictionary {
-            why: "the compiled-in NAIST-JDIC could not be opened".to_owned(),
+        .map_err(|why| PhonemeFault::NoDictionary {
+            why: format!("the compiled-in NAIST-JDIC could not be opened: {why}"),
         })?;
 
     let Ok(lines) = engine.run_frontend(text) else {

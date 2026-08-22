@@ -19,6 +19,10 @@
 //! a list with no way to say "I don't mind" forces a choice that then breaks
 //! when the machine changes.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 use voice2tts_core::advice::Where;
 use voice2tts_core::language::Language;
 use voice2tts_core::modes::{ComputeType, RecognitionMode, SttDevice, TriggerMode};
@@ -26,7 +30,7 @@ use voice2tts_core::settings::TRANSLATION_CODES;
 use voice2tts_core::substitutions::{Case, Match};
 
 /// The first entry of the microphone and output lists.
-pub(crate) const ANY_DEVICE: &str = "System default";
+pub const ANY_DEVICE: &str = "System default";
 
 /// A closed set of values, and the words shown for them.
 ///
@@ -34,7 +38,7 @@ pub(crate) const ANY_DEVICE: &str = "System default";
 /// word at index *n* means the value at index *n* — is the same property every
 /// time, and it is worth having exactly one implementation of it.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Choices<T: 'static> {
+pub struct Choices<T: 'static> {
     values: &'static [T],
 }
 
@@ -78,39 +82,39 @@ impl<T: Copy + 'static> Choices<T> {
 }
 
 /// How speech is started.
-pub(crate) const TRIGGERS: Choices<TriggerMode> = Choices {
+pub const TRIGGERS: Choices<TriggerMode> = Choices {
     values: TriggerMode::ALL,
 };
 
 /// When recognition happens.
-pub(crate) const RECOGNITIONS: Choices<RecognitionMode> = Choices {
+pub const RECOGNITIONS: Choices<RecognitionMode> = Choices {
     values: RecognitionMode::ALL,
 };
 
 /// Where the models run.
-pub(crate) const DEVICES: Choices<SttDevice> = Choices {
+pub const DEVICES: Choices<SttDevice> = Choices {
     values: SttDevice::ALL,
 };
 
 /// At what precision.
-pub(crate) const COMPUTES: Choices<ComputeType> = Choices {
+pub const COMPUTES: Choices<ComputeType> = Choices {
     values: ComputeType::ALL,
 };
 
 /// Every language the build knows, in the order a person scans a list.
-pub(crate) const LANGUAGES: Choices<Language> = Choices {
+pub const LANGUAGES: Choices<Language> = Choices {
     values: Language::ALL,
 };
 
 /// How a substitution rule finds its text.
-pub(crate) const MATCHES: Choices<Match> = Choices { values: Match::ALL };
+pub const MATCHES: Choices<Match> = Choices { values: Match::ALL };
 
 /// The words for the three ways of translating.
 ///
 /// Not a `Choices`, because [`voice2tts_core::settings::Translation`] carries
 /// its languages and so cannot be a bare list of values. The order here is the
 /// order the window shows and the order [`method_at`] reads back.
-pub(crate) const METHODS: [&str; 3] = [
+pub const METHODS: [&str; 3] = [
     "Not translated",
     "Translated by downloaded models",
     "Translated into English by the recogniser",
@@ -123,7 +127,7 @@ pub(crate) const METHODS: [&str; 3] = [
 /// construction, a word [`voice2tts_core::settings::RawSettings::parse`]
 /// accepts. Until this shared table the same three words were spelled here a
 /// second time, where nothing could notice them drift.
-pub(crate) fn method_at(index: i32) -> &'static str {
+pub fn method_at(index: i32) -> &'static str {
     usize::try_from(index)
         .ok()
         .and_then(|at| TRANSLATION_CODES.get(at))
@@ -137,7 +141,7 @@ pub(crate) fn method_at(index: i32) -> &'static str {
 /// surprise anybody: a file naming a method this build has never heard of has
 /// already produced advice in [`voice2tts_core::settings`], and the window
 /// should show the safe state rather than an arbitrary one.
-pub(crate) fn method_index(word: &str) -> i32 {
+pub fn method_index(word: &str) -> i32 {
     TRANSLATION_CODES
         .iter()
         .position(|code| *code == word)
@@ -150,12 +154,12 @@ pub(crate) fn method_index(word: &str) -> i32 {
 /// Only the model chain does: the recogniser can only produce English, and
 /// "off" has no far end. Named here, beside the tables, so the window's one
 /// use of the distinction is not a magic index in the save path.
-pub(crate) fn method_needs_target(index: i32) -> bool {
+pub fn method_needs_target(index: i32) -> bool {
     method_at(index) == "models"
 }
 
 /// The word shown for one way of matching.
-pub(crate) const fn match_word(kind: Match) -> &'static str {
+pub const fn match_word(kind: Match) -> &'static str {
     match kind {
         Match::Words => "whole words",
         Match::Anywhere => "anywhere",
@@ -164,12 +168,12 @@ pub(crate) const fn match_word(kind: Match) -> &'static str {
 }
 
 /// Whether a rule ignores case, as the checkbox sees it.
-pub(crate) const fn case_is_ignored(case: Case) -> bool {
+pub const fn case_is_ignored(case: Case) -> bool {
     matches!(case, Case::Ignore)
 }
 
 /// The checkbox, back into a value.
-pub(crate) const fn case_from(ignored: bool) -> Case {
+pub const fn case_from(ignored: bool) -> Case {
     if ignored { Case::Ignore } else { Case::Respect }
 }
 
@@ -179,7 +183,7 @@ pub(crate) const fn case_from(ignored: bool) -> Case {
 /// window is the only thing that knows what a tab is, and a number here would
 /// be a second copy of the tab order — which is the mistake this whole module
 /// is about.
-pub(crate) const fn tab_for(at: Where) -> &'static str {
+pub const fn tab_for(at: Where) -> &'static str {
     match at {
         Where::Triggers => "Speaking",
         Where::Translate => "Translation",
@@ -198,7 +202,7 @@ pub(crate) const fn tab_for(at: Where) -> &'static str {
 /// Written here so that [`tab_index`] can turn a title into the number the
 /// window wants, and so the test below can prove every [`Where`] names one
 /// that exists.
-pub(crate) const TABS: [&str; 8] = [
+pub const TABS: [&str; 8] = [
     "Speak",
     "Speaking",
     "Translation",
@@ -210,7 +214,7 @@ pub(crate) const TABS: [&str; 8] = [
 ];
 
 /// Which tab a title is.
-pub(crate) fn tab_index(title: &str) -> i32 {
+pub fn tab_index(title: &str) -> i32 {
     let found = TABS.iter().position(|one| *one == title).unwrap_or(0);
     i32::try_from(found).unwrap_or(0)
 }

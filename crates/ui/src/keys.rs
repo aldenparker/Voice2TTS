@@ -17,6 +17,10 @@
 //!
 //! 0.7's `hotkey.py` returned silently when a key failed to canonicalise.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use voice2tts_core::advice::{Advice, Where};
@@ -24,7 +28,7 @@ use voice2tts_core::hotkey::{Hotkey, Key, Modifier};
 
 /// What one of the three keys just did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pressed {
+pub enum Pressed {
     /// The talk key went down.
     TalkDown,
     /// The talk key came up.
@@ -39,7 +43,7 @@ pub(crate) enum Pressed {
 ///
 /// Dropping this unregisters them, which is why the shell holds one for the
 /// life of the process rather than binding them and forgetting.
-pub(crate) struct Keys {
+pub struct Keys {
     /// Held, not read. Dropping it is what unregisters the keys.
     _manager: GlobalHotKeyManager,
     talk: u32,
@@ -135,7 +139,7 @@ impl Keys {
     /// `None` for a key we did not register — which can happen, because the
     /// channel is global to the process and another library in it may have
     /// registered its own.
-    fn read(&self, event: GlobalHotKeyEvent) -> Option<Pressed> {
+    const fn read(&self, event: GlobalHotKeyEvent) -> Option<Pressed> {
         // The clipboard and stop keys act on press. Acting on release would
         // mean a key held down does nothing until let go, which reads as the
         // app having missed it.

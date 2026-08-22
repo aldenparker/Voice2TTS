@@ -182,12 +182,17 @@ pub enum FetchFault {
         got: String,
     },
     /// The archive arrived and does not contain what it was supposed to.
-    #[error("{archive} does not contain {wanted}")]
+    #[error("{archive} does not contain {wanted}{damage}")]
     NotInArchive {
         /// Which archive.
         archive: String,
         /// What was being looked for.
         wanted: String,
+        /// What could not even be looked at, as a sentence — empty when the
+        /// archive read cleanly. A member the zip reader refused might have
+        /// *been* the wanted file, and "does not contain" alone would send
+        /// somebody looking at the wrong end of the problem.
+        damage: String,
     },
 }
 
@@ -277,20 +282,28 @@ pub fn from_zip(archive: &Path, name: &str, to: &Path) -> Result<(), FetchFault>
         why: why.to_string(),
     })?;
 
-    let found = (0..zip.len()).find(|at| {
-        zip.by_index(*at)
-            .ok()
-            .and_then(|member| {
-                member
-                    .enclosed_name()
-                    .and_then(|path| path.file_name().map(|n| n == name))
-            })
-            .unwrap_or(false)
+    let mut damaged = 0_usize;
+    let mut first_damage = String::new();
+    let found = (0..zip.len()).find(|at| match zip.by_index(*at) {
+        Ok(member) => member
+            .enclosed_name()
+            .and_then(|path| path.file_name().map(|n| n == name))
+            .unwrap_or(false),
+        // Counted, not skipped in silence: a member the reader refuses might
+        // have been the one being looked for.
+        Err(why) => {
+            if damaged == 0 {
+                first_damage = why.to_string();
+            }
+            damaged += 1;
+            false
+        }
     });
     let Some(at) = found else {
         return Err(FetchFault::NotInArchive {
             archive: archive.display().to_string(),
             wanted: name.to_owned(),
+            damage: damage_sentence(damaged, &first_damage),
         });
     };
 
@@ -454,7 +467,17 @@ pub fn from_tgz(archive: &Path, name: &str, to: &Path) -> Result<(), FetchFault>
     Err(FetchFault::NotInArchive {
         archive: archive.display().to_string(),
         wanted: name.to_owned(),
+        damage: String::new(),
     })
+}
+
+/// The damage part of a `NotInArchive` message, or nothing.
+fn damage_sentence(damaged: usize, first: &str) -> String {
+    if damaged == 0 {
+        String::new()
+    } else {
+        format!(" ({damaged} of its members could not be read; the first said: {first})")
+    }
 }
 
 /// Download to a path, returning what it hashed to.

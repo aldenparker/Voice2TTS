@@ -33,6 +33,10 @@
 //! A file **written by hand** still says only what it wants to. `parse` fills
 //! in the rest, and nothing here rewrites a file that was not saved.
 
+// The crate-level lints are relaxed for the generated Slint module alone --
+// see this crate's Cargo.toml. Hand-written code holds the workspace line.
+#![warn(clippy::pedantic, clippy::nursery)]
+
 use voice2tts_core::settings::RawSettings;
 use voice2tts_core::substitutions::{Match, Rule};
 
@@ -54,7 +58,7 @@ use crate::choices::{
 /// So it stays in the list, marked, and selected. Nothing is lost by plugging
 /// the device back in, and nothing is silently changed by leaving it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Offered {
+pub enum Offered {
     /// It is here, and this is its name.
     Here(String),
     /// It is named in the settings and is not here.
@@ -84,7 +88,7 @@ impl Offered {
 /// a refresh finds all four.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub(crate) struct Found {
+pub struct Found {
     /// Microphones, exactly as the system reports them.
     pub(crate) microphones: Vec<Offered>,
     /// Output devices.
@@ -116,7 +120,7 @@ impl Found {
 ///
 /// Called once per list when the machine is looked at. See [`Offered`] for why
 /// a missing thing is an entry rather than an absence.
-pub(crate) fn including(present: Vec<String>, chosen: Option<&str>) -> Vec<Offered> {
+pub fn including(present: Vec<String>, chosen: Option<&str>) -> Vec<Offered> {
     let mut offered: Vec<Offered> = present.into_iter().map(Offered::Here).collect();
     if let Some(wanted) = chosen
         && !offered.iter().any(|one| one.name() == wanted)
@@ -168,7 +172,7 @@ fn worded(offered: &[Offered]) -> Vec<slint::SharedString> {
 ///
 /// Everything the window shows comes from here, in one pass, so there is no
 /// state that is "usually" in step.
-pub(crate) fn show(window: &MainWindow, raw: &RawSettings, found: &Found) {
+pub fn show(window: &MainWindow, raw: &RawSettings, found: &Found) {
     window.set_triggers(models_of(TRIGGERS.labels(|one| one.as_str().to_owned())));
     window.set_recognitions(models_of(
         RECOGNITIONS.labels(|one| one.as_str().to_owned()),
@@ -279,7 +283,7 @@ pub(crate) fn show(window: &MainWindow, raw: &RawSettings, found: &Found) {
 /// The rules are **not** read from the window: they are edited in place
 /// through their own callbacks, so the caller already holds them. Everything
 /// else is a picker or a number, and comes from here.
-pub(crate) fn read(window: &MainWindow, found: &Found, into: &mut RawSettings) {
+pub fn read(window: &MainWindow, found: &Found, into: &mut RawSettings) {
     into.trigger = Some(TRIGGERS.at(window.get_trigger()).as_str().to_owned());
     into.recognition = Some(
         RECOGNITIONS
@@ -338,7 +342,7 @@ fn rules_shown(rules: &[Rule]) -> slint::ModelRc<crate::RuleRow> {
 /// A row whose pattern is empty is still a rule: somebody is in the middle of
 /// typing it. `Substituter::compile` is what refuses an unusable one, out
 /// loud, and it is the only thing that gets to.
-pub(crate) fn rule_from(row: &crate::RuleRow) -> Rule {
+pub fn rule_from(row: &crate::RuleRow) -> Rule {
     Rule::builder()
         .pattern(row.pattern.to_string())
         .replacement(row.becomes.to_string())
@@ -348,7 +352,7 @@ pub(crate) fn rule_from(row: &crate::RuleRow) -> Rule {
 }
 
 /// A rule the Add button makes: empty, literal, any case.
-pub(crate) fn blank_rule() -> Rule {
+pub fn blank_rule() -> Rule {
     Rule::builder()
         .pattern(String::new())
         .replacement(String::new())

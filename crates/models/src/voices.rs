@@ -423,11 +423,35 @@ impl Catalogue {
             }
         };
 
-        let mut keys: Vec<String> = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter_map(|name| name.strip_suffix(".onnx").map(str::to_owned))
-            .collect();
+        let mut keys: Vec<String> = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            match entry.file_name().into_string() {
+                Ok(name) => {
+                    if let Some(key) = name.strip_suffix(".onnx") {
+                        keys.push(key.to_owned());
+                    }
+                }
+                // A file that looks like a voice and has a name this app
+                // cannot read would otherwise vanish without a trace --
+                // somebody put it there and deserves to know why it is not
+                // in the list.
+                Err(name) => {
+                    let shown = name.to_string_lossy().into_owned();
+                    let looks_like_a_voice = std::path::Path::new(&shown)
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("onnx"));
+                    if looks_like_a_voice {
+                        advice.push(Advice::serious(
+                            format!(
+                                "{shown} is not a file name this app can read, so that \
+                                 voice is not offered. Rename it to plain letters."
+                            ),
+                            Where::Voice,
+                        ));
+                    }
+                }
+            }
+        }
         keys.sort();
 
         for key in keys {
