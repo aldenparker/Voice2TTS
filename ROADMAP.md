@@ -461,7 +461,7 @@ Every legacy module, and where it goes. Nothing is dropped silently.
 | Legacy | 0.8 | Note |
 |---|---|---|
 | `capture`, `devices`, `output` | M3 `audio` | plus the liveness check 0.7's output never had |
-| `vad` | M3 | same Silero model, same endpointing |
+| `vad` | M3 | same Silero model, same endpointing. `mute_mic_during_playback` is gone as a *setting*: half duplex is unconditional now, because turning it off is how an app talks to itself |
 | `stt` | M2 `models` | outcome type, not `""` meaning four things |
 | `streaming` | M5 | re-measured, not inherited |
 | `translate` | M4 | same OPUS-MT models, same conversion |
