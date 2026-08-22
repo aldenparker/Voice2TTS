@@ -93,9 +93,15 @@ fn announce(advice: &[Advice]) {
 }
 
 /// Read the settings and say what was repaired.
+///
+/// Also points espeak-ng at its dictionaries, because every command that reads
+/// settings is a command that might go on to speak, and that has to happen
+/// before any thread exists — see
+/// [`voice2tts_engine::assemble::find_the_dictionaries`].
 fn settings_of(places: &Places) -> Result<Settings, Fault> {
     let (settings, advice) = configuration::load(&places.settings())?;
     announce(&advice);
+    announce(assemble::find_the_dictionaries(places).as_slice());
     Ok(settings)
 }
 

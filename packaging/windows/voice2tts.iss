@@ -13,8 +13,15 @@
 ;
 ; No models, no voices, and no ONNX Runtime. Those are fetched on the first run
 ; -- see crates/ui/src/firstrun.rs -- because bundling them would put a
-; gigabyte in the installer and pin everybody to one language. What ships is
-; the binary and the shortcuts.
+; gigabyte in the installer and pin everybody to one language.
+;
+; # What absolutely must be here
+;
+; espeak-ng-data. espeak-ng is compiled into the binary; its twelve megabytes of
+; pronunciation dictionaries are not, and without them the app cannot say a
+; single word -- it fails with "Error processing file ...\phontab" at the first
+; utterance. This was found by running a release build that had it staged
+; incompletely; see crates/models/src/espeak.rs.
 ;
 ; # Per-user, not per-machine
 ;
@@ -73,6 +80,9 @@ Source: "..\..\dist\{#Binary}"; DestDir: "{app}"; Flags: ignoreversion
 ; need `vcomp140.dll`; both are optional because neither is guaranteed, and
 ; the app fetches the runtime itself when it is absent.
 Source: "..\..\dist\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; The pronunciation dictionaries. Not optional: without them nothing speaks.
+Source: "..\..\dist\espeak-ng-data\*"; DestDir: "{app}\espeak-ng-data"; \
+    Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#Binary}"

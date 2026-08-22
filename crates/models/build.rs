@@ -70,17 +70,25 @@ fn main() {
 /// the one we want. `espeak-rs-sys` has no `links` key, so there is no
 /// `DEP_*` variable to ask instead.
 ///
-/// # Two directories, one of them a trap
+/// # Three directories, and two of them are traps
 ///
-/// The build leaves `espeak-ng-data` in three places. `out/share/` looks like
-/// the installed one and is **missing `lang/`** — the directory holding every
-/// language voice. Staging that copy gets espeak far enough to enumerate its
-/// 350 variant voices and print warnings about them, and then fail with
-/// `Failed to set voice: en-us`, which is a message about the one thing that
-/// is not wrong.
+/// The build leaves `espeak-ng-data` in three places and they are not the same
+/// data. Both traps cost an afternoon, and both were found by running the
+/// binary rather than by looking:
 ///
-/// So the test is not "does this directory exist" but "does it have `lang/`" —
-/// proved, not present, in a build script.
+/// - One copy is **missing `lang/`**, the directory holding every language
+///   voice. Staging it gets espeak far enough to enumerate its 350 variant
+///   voices, print warnings about all of them, and fail with `Failed to set
+///   voice: en-us` — a message about the one thing that is not wrong.
+/// - Another has `lang/` and `voices/` and is **missing `phontab`** and every
+///   `*_dict`. That one passed the first test, was picked for the release
+///   build, and produced `Error processing file '...\phontab'` from a binary
+///   whose debug twin worked perfectly.
+///
+/// So the test is not "does this directory exist", and it is not "does it have
+/// the two directories I checked last time" either. It is **does it have the
+/// file espeak opens first** — `phontab` — and, of the candidates that do, the
+/// one with the most in it. Proved, not present, in a build script.
 fn espeak_data() -> Option<PathBuf> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR")?);
     let builds = out.parent()?.parent()?;
@@ -95,7 +103,7 @@ fn espeak_data() -> Option<PathBuf> {
         })
         .collect();
 
-    let mut complete: Vec<PathBuf> = roots
+    let mut complete: Vec<(usize, PathBuf)> = roots
         .iter()
         .flat_map(|root| {
             [
@@ -104,10 +112,27 @@ fn espeak_data() -> Option<PathBuf> {
                 root.join("out").join("share").join("espeak-ng-data"),
             ]
         })
-        .filter(|path| path.join("lang").is_dir() && path.join("voices").is_dir())
+        .filter(|path| {
+            // `phontab` is the file espeak opens before anything else, and the
+            // one it names when it is not there. `lang/` is the other trap.
+            path.join("phontab").is_file() && path.join("lang").is_dir()
+        })
+        .map(|path| (entries_in(&path), path))
         .collect();
+
+    // The fullest, not the last alphabetically. Sorting by name picked
+    // `out/share` -- the incomplete one -- which is how a release build came to
+    // ship a copy that could not phonemise anything.
     complete.sort();
-    complete.pop()
+    complete.pop().map(|(_how_many, path)| path)
+}
+
+/// How many entries a directory has, counting one level down.
+///
+/// A rough measure of "is this the whole thing", and rough is enough: the
+/// candidates differ by a hundred files, not by one.
+fn entries_in(path: &Path) -> usize {
+    fs::read_dir(path).map_or(0, |found| found.filter_map(Result::ok).count())
 }
 
 /// `<target>/<profile>`, where the binaries end up.

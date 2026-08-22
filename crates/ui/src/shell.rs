@@ -174,7 +174,10 @@ impl Shell {
     /// Read everything off the disk and work out what the app would do.
     fn open(places: Places) -> Result<Self, UiFault> {
         let saved = configuration::raw(&places.settings())?;
-        let (settings, advice) = saved.clone().parse();
+        let (settings, mut advice) = saved.clone().parse();
+        // Before any stage thread exists, which is the whole requirement. See
+        // `assemble::find_the_dictionaries`.
+        advice.extend(assemble::find_the_dictionaries(&places));
         // Not `?`. A runtime that is not here yet is a first run, not a
         // failure, and the window is exactly where somebody finds that out.
         let runtime = Onnx::load(Some(places.root())).ok();
