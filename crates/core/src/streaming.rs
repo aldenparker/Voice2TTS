@@ -175,6 +175,8 @@
 
 use std::time::Duration;
 
+use nutype::nutype;
+
 use crate::endpoint::{Probability, windows_in};
 
 /// How much released text is kept as context for the next pass.
@@ -240,6 +242,97 @@ fn break_at(words: &[&str], on: &[char]) -> usize {
         .map_or(0, |at| at.saturating_add(1))
 }
 
+/// The letters of a word, lowered, with punctuation and spacing gone.
+///
+/// What two transcripts of the same speech agree on even when they tokenise
+/// it differently: "Fox." and "fox" and the "fox" inside "quickfox" are the
+/// same letters.
+fn letters(word: &str) -> String {
+    word.chars()
+        .filter(|letter| letter.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// How many of `words` the letters of `spoken` cover, from the start.
+///
+/// `Some(n)` when `spoken`, run together, opens `words` run together — or
+/// when `words` run together opens `spoken`, the transcript having come back
+/// shorter — and `n` is the count of words inside that span, a straddling
+/// word included. `None` when the letters disagree: a spoken word has been
+/// rewritten, and position is all that is left to go on.
+pub fn covered(spoken: &[&str], words: &[&str]) -> Option<usize> {
+    let said: String = spoken.iter().map(|word| letters(word)).collect();
+    if said.is_empty() {
+        return Some(0);
+    }
+    let mut seen = String::new();
+    for (index, word) in words.iter().enumerate() {
+        seen.push_str(&letters(word));
+        if seen.len() >= said.len() {
+            return seen.starts_with(&said).then_some(index.saturating_add(1));
+        }
+    }
+    said.starts_with(&seen).then_some(words.len())
+}
+
+/// How many of `words` the longest tail of `carried` covers, from the start.
+///
+/// After a cut the next stretch's transcript begins somewhere inside what
+/// was carried — wherever the pause fell — so the match is the longest
+/// suffix of the carry that opens it. Zero when none does: the stretch
+/// starts with words nobody has heard.
+fn tail_that_opens(carried: &[String], words: &[&str]) -> usize {
+    (0..carried.len())
+        .find_map(|from| {
+            let tail: Vec<&str> = carried
+                .get(from..)
+                .unwrap_or(&[])
+                .iter()
+                .map(String::as_str)
+                .collect();
+            covered(&tail, words).filter(|count| *count > 0)
+        })
+        .unwrap_or(0)
+}
+
+/// The spoken words that lie past the head's transcript.
+///
+/// Empty unless the head's letters open the spoken letters — every word of
+/// the head has been said and the speaking went on past it. A spoken word
+/// straddling the head's end is counted as beyond it, since half of it will
+/// be heard again.
+fn spoken_beyond(spoken: &[String], head: &[String]) -> Vec<String> {
+    let head_letters: String = head.iter().map(|word| letters(word)).collect();
+    let said: String = spoken.iter().map(|word| letters(word)).collect();
+    if !said.starts_with(&head_letters) || said.len() <= head_letters.len() {
+        return Vec::new();
+    }
+    let mut seen = 0_usize;
+    let mut beyond = Vec::new();
+    for word in spoken {
+        let length = letters(word).len();
+        if seen.saturating_add(length) > head_letters.len() {
+            beyond.push(word.clone());
+        }
+        seen = seen.saturating_add(length);
+    }
+    beyond
+}
+
+/// A fraction of something, more than none of it and at most all of it.
+///
+/// What `Streaming`'s target is: the share of the interval one pass may take.
+/// A bare `f32` here needed a defensive `.max(0.05)` at every use to keep a
+/// zero from dividing; a `Share` cannot be zero, so the uses say what they
+/// mean.
+#[nutype(
+    validate(finite, greater = 0.0, less_or_equal = 1.0),
+    derive(Debug, Clone, Copy, PartialEq, PartialOrd, Display, Default),
+    default = 0.6
+)]
+pub struct Share(f32);
+
 /// When to read the buffer again, and how much of it to keep.
 ///
 /// Built by [`Streaming::builder`]: every field has a measured default and only
@@ -285,8 +378,8 @@ pub struct Streaming {
     /// buffers differ by about a third. It sets the pace the other way too:
     /// when a pass takes longer than its share, the next is due after
     /// pass-time divided by this ([`Progressive::next_pass_in`]).
-    #[builder(default = 0.6)]
-    target: f32,
+    #[builder(default)]
+    target: Share,
     /// How many words must pile up before a clause break counts.
     ///
     /// Below this, waiting for a full stop is worth the delay.
@@ -443,16 +536,37 @@ impl Passed {
 /// Fed the transcript of each pass; returns what may be spoken. It never
 /// returns the same word twice, which is the property the whole mode rests on:
 /// a word that is spoken and then contradicted cannot be taken back.
+///
+/// # Spoken words are found by their letters, not counted
+///
+/// Every pass is a fresh transcript of the whole buffer, and the recogniser
+/// does not tokenise the same speech the same way twice: "twenty five" comes
+/// back as "25", "can not" as "cannot". The first version found what was new
+/// by *counting* — everything past the number of words already settled — so a
+/// re-tokenised prefix shifted the count and a word was dropped or said twice.
+/// Now the spoken words are located in each transcript by their letters
+/// ([`covered`]); counting is only the fallback for a transcript that has
+/// rewritten something already said aloud, where the letters cannot match.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Progressive {
     rules: Streaming,
     /// The previous pass's words, for the agreement test.
     previous: Vec<String>,
-    /// Every word two passes have agreed on, in order.
-    settled: Vec<String>,
-    /// How many of `settled` have been handed to the voice.
-    spoken: usize,
+    /// Every word handed to the voice in this stretch, in order.
+    spoken: Vec<String>,
+    /// Words two passes agreed on that have not reached a break.
+    ///
+    /// What [`Progressive::finish`] falls back to when the final pass heard
+    /// nothing: silence must not erase them.
+    held: Vec<String>,
+    /// Spoken words that will be heard again at the start of the next stretch.
+    ///
+    /// Set by [`Progressive::cut`]. The audio after a pause becomes the next
+    /// stretch and is re-read from its first sample, so any sentence already
+    /// spoken from it comes back at the head of that stretch's first
+    /// transcript. Matched there once, by letters, and then forgotten.
+    carry: Vec<String>,
     /// Measured seconds of work per second of buffer.
     ///
     /// Measured rather than assumed, because it varies more than any constant
@@ -471,6 +585,19 @@ pub struct Progressive {
     context: String,
 }
 
+/// What a stretch's head held when the buffer was cut at a pause.
+///
+/// Told to [`Progressive::cut`] by the stage, which is the only thing that
+/// knows whether the head's own pass produced a transcript.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Head {
+    /// The head was read: its transcript is the previous pass.
+    Read,
+    /// The head was silence or too short to read: the previous pass is still
+    /// the whole buffer's, and nothing in it can be released as the head's.
+    Silent,
+}
+
 impl Progressive {
     /// A session following these rules.
     #[must_use]
@@ -478,8 +605,9 @@ impl Progressive {
         Self {
             rules,
             previous: Vec::new(),
-            settled: Vec::new(),
-            spoken: 0,
+            spoken: Vec::new(),
+            held: Vec::new(),
+            carry: Vec::new(),
             // Seeded pessimistically, so the first few passes are cautious.
             cost_per_second: 0.10,
             pass_time: 0.0,
@@ -487,10 +615,10 @@ impl Progressive {
         }
     }
 
-    /// Everything agreed so far, spoken or not.
+    /// Words two passes agreed on that have not been handed to the voice.
     #[must_use]
-    pub fn settled(&self) -> &[String] {
-        &self.settled
+    pub fn held(&self) -> &[String] {
+        &self.held
     }
 
     /// The measured cost, in seconds of work per second of buffer.
@@ -512,20 +640,9 @@ impl Progressive {
             agreed(&before, &words).len()
         };
         let stable = words.get(..stable_count).unwrap_or(&[]);
-
-        // Agreement is measured from the start of the buffer every time, so
-        // what is *new* is whatever is past what has already settled.
-        for word in stable.iter().skip(self.settled.len()) {
-            self.settled.push((*word).to_owned());
-        }
+        let skip = self.already_spoken_in(stable);
+        let waiting: Vec<&str> = stable.get(skip..).unwrap_or(&[]).to_vec();
         self.previous = words.iter().map(|word| (*word).to_owned()).collect();
-
-        let waiting: Vec<&str> = self
-            .settled
-            .iter()
-            .skip(self.spoken)
-            .map(String::as_str)
-            .collect();
 
         // A sentence break is worth waiting for; a clause break will do once
         // enough words have piled up that waiting longer is worse.
@@ -537,7 +654,17 @@ impl Progressive {
         let speakable = waiting.get(..take).unwrap_or(&[]).join(" ");
         let settled = waiting.join(" ");
         let unstable = words.get(stable_count..).unwrap_or(&[]).join(" ");
-        self.spoken = self.spoken.saturating_add(take);
+        self.spoken
+            .extend(waiting.iter().take(take).map(|word| (*word).to_owned()));
+        // A pass that agreed on nothing leaves the held words alone: it may
+        // be silence, and silence must not erase them.
+        if stable_count > 0 {
+            self.held = waiting
+                .iter()
+                .skip(take)
+                .map(|word| (*word).to_owned())
+                .collect();
+        }
         self.remember(&speakable);
 
         Passed {
@@ -555,7 +682,7 @@ impl Progressive {
     /// the best knowledge there will ever be, and holding them back for an
     /// agreement that can no longer happen is how the last second of every
     /// utterance went missing. When the final pass heard nothing at all, the
-    /// settled words are the fallback — silence must not erase them.
+    /// held words are the fallback — silence must not erase them.
     ///
     /// The forgetting lives *inside* this method rather than beside it
     /// because every caller either paired release with reset or was a bug:
@@ -563,25 +690,94 @@ impl Progressive {
     /// on the next stretch. The measured cost survives — it is a property of
     /// the model and the machine, not of one utterance.
     pub fn finish(&mut self) -> String {
-        let tail: Vec<&str> = if self.previous.len() > self.spoken {
-            self.previous
-                .iter()
-                .skip(self.spoken)
-                .map(String::as_str)
-                .collect()
-        } else {
-            self.settled
-                .iter()
-                .skip(self.spoken)
-                .map(String::as_str)
-                .collect()
-        };
-        let last = tail.join(" ");
-        self.remember(&last);
-        self.previous.clear();
-        self.settled.clear();
-        self.spoken = 0;
+        let last = self.unspoken_tail();
+        self.forget_the_stretch();
+        self.carry.clear();
         last
+    }
+
+    /// The buffer was cut at a pause: the head is finished as its own
+    /// stretch, and the tail carries on as the next one.
+    ///
+    /// Releases what the head holds that has not been spoken, as
+    /// [`Progressive::finish`] would — and then, unlike `finish`, keeps the
+    /// spoken words that lie *beyond* the head. The tail is about to be
+    /// re-read from its first sample, so a sentence already spoken from it
+    /// comes back at the front of the next stretch's transcript; carried
+    /// across and matched there once, it cannot be said again. The first
+    /// version finished at a cut as at an utterance end, and a sentence
+    /// spoken past the last pause was spoken twice.
+    ///
+    /// A head the recogniser heard nothing in ([`Head::Silent`]) has no
+    /// transcript of its own: nothing is released, because the previous pass
+    /// still describes the whole buffer and its unspoken words are in the
+    /// tail — which is about to be heard again — and everything spoken is
+    /// carried.
+    pub fn cut(&mut self, head: Head) -> String {
+        let last = match head {
+            Head::Read => {
+                let head_words = self.previous.clone();
+                let last = self.unspoken_tail();
+                self.carry = spoken_beyond(&self.spoken, &head_words);
+                last
+            }
+            Head::Silent => {
+                self.carry = std::mem::take(&mut self.spoken);
+                String::new()
+            }
+        };
+        self.forget_the_stretch();
+        last
+    }
+
+    /// The previous pass's words that have not been handed to the voice, or
+    /// the held words when that pass heard nothing.
+    fn unspoken_tail(&mut self) -> String {
+        let previous = std::mem::take(&mut self.previous);
+        if previous.is_empty() {
+            return self.held.join(" ");
+        }
+        let words: Vec<&str> = previous.iter().map(String::as_str).collect();
+        let skip = self.already_spoken_in(&words);
+        let tail = words.get(skip..).unwrap_or(&[]).join(" ");
+        self.remember(&tail);
+        tail
+    }
+
+    /// Nothing of this stretch's words survives into the next.
+    fn forget_the_stretch(&mut self) {
+        self.previous.clear();
+        self.spoken.clear();
+        self.held.clear();
+    }
+
+    /// How many of `words` have already been handed to the voice.
+    ///
+    /// By letters first: the spoken words, run together, are looked for at
+    /// the start of `words` run together, and every word inside that span is
+    /// skipped — a word straddling its end included, since half of it has
+    /// been said and saying the whole is saying it twice. When a transcript
+    /// has rewritten a spoken word the letters no longer match, and the
+    /// count of spoken words is the fallback, as the first version always
+    /// did. A carry from a cut is matched here once, by the longest tail of
+    /// it that opens `words`, and becomes the spoken prefix from then on.
+    fn already_spoken_in(&mut self, words: &[&str]) -> usize {
+        if words.is_empty() {
+            return 0;
+        }
+        if !self.carry.is_empty() {
+            let carried = std::mem::take(&mut self.carry);
+            let skip = tail_that_opens(&carried, words);
+            self.spoken = words
+                .get(..skip)
+                .unwrap_or(&[])
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect();
+            return skip;
+        }
+        let spoken: Vec<&str> = self.spoken.iter().map(String::as_str).collect();
+        covered(&spoken, words).unwrap_or_else(|| self.spoken.len().min(words.len()))
     }
 
     /// The tail of everything handed on so far: the recogniser's prompt.
@@ -619,7 +815,7 @@ impl Progressive {
     /// the recent words, and above by [`Streaming::longest`].
     #[must_use]
     pub fn target_buffer(&self) -> Duration {
-        let affordable = self.rules.interval.as_secs_f32() * self.rules.target
+        let affordable = self.rules.interval.as_secs_f32() * self.rules.target.into_inner()
             / self.cost_per_second.max(0.001);
         let floor = self.rules.keep_tail.as_secs_f32() + 2.0;
         let ceiling = self.rules.longest.as_secs_f32();
@@ -678,7 +874,7 @@ impl Progressive {
     #[must_use]
     pub fn next_pass_in(&self) -> Duration {
         let floor = self.rules.interval.as_secs_f32();
-        let paced = self.pass_time / self.rules.target.max(0.05);
+        let paced = self.pass_time / self.rules.target.into_inner();
         Duration::from_secs_f32(paced.max(floor))
     }
 
@@ -923,6 +1119,116 @@ mod tests {
         );
     }
 
+    /// The recogniser re-tokenised words that were already spoken. Finding
+    /// the new words by count, past the old tokenisation's length, lost one
+    /// — "And" — or said one twice; by letters, the new words are the new
+    /// words.
+    #[test]
+    fn a_retokenised_prefix_neither_drops_nor_repeats_a_word() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _one = session.push("The quick brown fox.", cost, buffered);
+        let two = session.push("The quick brown fox.", cost, buffered);
+        assert_eq!(two.speakable(), "The quick brown fox.");
+
+        // Four spoken words come back as three, then the sentence goes on.
+        let _three = session.push("The quickbrown fox. And so on.", cost, buffered);
+        let four = session.push("The quickbrown fox. And so on.", cost, buffered);
+        assert_eq!(four.speakable(), "And so on.", "{four:?}");
+        assert_eq!(session.finish(), "");
+    }
+
+    /// A spoken word re-tokenised into a longer one is not said again as
+    /// part of it: the half that was said is the half that counts.
+    #[test]
+    fn a_word_straddling_what_was_spoken_is_not_said_again() {
+        assert_eq!(
+            covered(&words("the quick"), &words("the quickbrown fox")),
+            Some(2),
+            "quickbrown is skipped: quick was said"
+        );
+        assert_eq!(
+            covered(&words("twenty five"), &words("25 is the answer")),
+            None,
+            "digits are not letters; position is all that is left"
+        );
+        assert_eq!(covered(&[], &words("anything")), Some(0));
+        assert_eq!(
+            covered(&words("hold the door"), &words("hold")),
+            Some(1),
+            "a shorter transcript is covered whole"
+        );
+    }
+
+    /// The stage cut the buffer at a pause. Whatever was spoken from beyond
+    /// the pause will be heard again at the start of the next stretch, and
+    /// must not be said again.
+    #[test]
+    fn words_spoken_past_the_cut_are_not_spoken_again() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _one = session.push("Hello there. How are you?", cost, buffered);
+        let two = session.push("Hello there. How are you?", cost, buffered);
+        assert_eq!(two.speakable(), "Hello there. How are you?");
+
+        // The pause fell after "there." — the head's own pass hears that.
+        let _head = session.push("Hello there.", cost, buffered);
+        assert_eq!(
+            session.cut(Head::Read),
+            "",
+            "nothing in the head was unspoken"
+        );
+
+        // The tail, re-read from the pause: the spoken sentence comes back.
+        let _three = session.push("How are you? Doing today", cost, buffered);
+        let four = session.push("How are you? Doing today", cost, buffered);
+        assert!(!four.speakable().contains("How are you"), "{four:?}");
+        assert_eq!(session.finish(), "Doing today");
+    }
+
+    /// And when the head held no words at all, the previous pass still
+    /// describes the whole buffer: nothing is released as the head's, and
+    /// everything spoken is carried into the tail's stretch.
+    #[test]
+    fn a_silent_head_releases_nothing_and_carries_everything() {
+        let mut session = Progressive::new(Streaming::default());
+        let cost = Duration::from_millis(50);
+        let buffered = Duration::from_secs(3);
+
+        let _one = session.push("Hello there. How are", cost, buffered);
+        let two = session.push("Hello there. How are", cost, buffered);
+        assert_eq!(two.speakable(), "Hello there.");
+        assert_eq!(session.cut(Head::Silent), "");
+
+        let _three = session.push("Hello there. How are you", cost, buffered);
+        let four = session.push("Hello there. How are you", cost, buffered);
+        assert_eq!(four.settled(), "How are you", "{four:?}");
+        assert_eq!(session.finish(), "How are you");
+    }
+
+    /// The tail may start mid-sentence: the recogniser opens with the end of
+    /// what was carried, not the whole of it.
+    #[test]
+    fn a_carry_is_matched_by_its_tail() {
+        assert_eq!(
+            tail_that_opens(&words_owned("How are you?"), &words("are you? Doing")),
+            2
+        );
+        assert_eq!(
+            tail_that_opens(&words_owned("How are you?"), &words("Doing today")),
+            0,
+            "the stretch starts with words nobody has heard"
+        );
+    }
+
+    fn words_owned(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_owned).collect()
+    }
+
     /// The finding this module exists for: cost grows with buffer length and
     /// runs away. A slow model has to keep less audio than a fast one.
     #[test]
@@ -1057,7 +1363,7 @@ mod tests {
     fn a_slow_machine_paces_itself_and_says_so() {
         let rules = Streaming::builder()
             .interval(Duration::from_millis(500))
-            .target(0.5)
+            .target(Share::try_new(0.5).expect("a legal share"))
             .build();
         let mut session = Progressive::new(rules);
         assert_eq!(session.next_pass_in(), Duration::from_millis(500));
@@ -1107,7 +1413,7 @@ mod tests {
         }
         let measured = session.cost_per_second();
         let _last = session.finish();
-        assert!(session.settled().is_empty());
+        assert!(session.held().is_empty());
         assert!(
             (session.cost_per_second() - measured).abs() < f32::EPSILON,
             "the measurement was thrown away"
