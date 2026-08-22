@@ -25,6 +25,11 @@ arboard = { workspace = true }
 # Putting a bug report into a GitHub issue URL. Already in the tree under
 # `url`, so this is a name, not a second copy.
 percent-encoding = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# `ShellExecuteW`, for opening a URL or a folder. `explorer <url>` opened the
+# Documents folder when the URL had a query string -- see `shell::open`.
+windows-sys = { workspace = true }
 global-hotkey = { workspace = true }
 auto-launch = { workspace = true }
 single-instance = { workspace = true }

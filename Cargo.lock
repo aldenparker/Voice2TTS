@@ -8215,6 +8215,7 @@ dependencies = [
  "voice2tts-engine",
  "voice2tts-fetch",
  "voice2tts-models",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
