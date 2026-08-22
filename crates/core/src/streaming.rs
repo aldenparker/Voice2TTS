@@ -152,6 +152,21 @@
 //! count: a prompt made of an unstable hypothesis would teach the model its
 //! own mistakes.
 //!
+//! # A stretch that outgrows its target is cut at a pause
+//!
+//! When the buffer passes [`Progressive::target_buffer`] something has to go.
+//! The first version ended the stretch wherever the clock happened to be —
+//! mid-word as often as not — released the last hypothesis's tail as final,
+//! and started the next buffer on the second half of the word. Now the stage
+//! keeps a [`Pauses`] beside the segmenter: the end of the most recent quiet
+//! run of at least [`Streaming::pause_to_cut`], as an offset into the buffer.
+//! Everything before that point is finished as its own stretch — one pass,
+//! released — and everything after it carries on as the new buffer, so the
+//! cut falls in silence and no word is split. `whisper_streaming` trims at
+//! the timestamp of the last committed sentence; with no timestamps in play,
+//! the nearest pause is the honest equivalent. Only when no pause is known
+//! does the stretch end where it stands, as before.
+//!
 //! # Why this is in `core`
 //!
 //! Everything here is a function of words and durations. The recogniser is the
@@ -159,6 +174,8 @@
 //! that has downloaded nothing — and that is the question with the bugs in it.
 
 use std::time::Duration;
+
+use crate::endpoint::{Probability, windows_in};
 
 /// How much released text is kept as context for the next pass.
 ///
@@ -272,6 +289,13 @@ pub struct Streaming {
     /// Below this, waiting for a full stop is worth the delay.
     #[builder(default = 12)]
     clause_after: usize,
+    /// How long a quiet run has to be before the buffer may be cut at its end.
+    ///
+    /// Shorter than the segmenter's `min_silence` — that one ends the
+    /// utterance — and longer than the gap inside a word. Two hundred
+    /// milliseconds is a breath between phrases; see [`Pauses`].
+    #[builder(default = Duration::from_millis(200))]
+    pause_to_cut: Duration,
 }
 
 impl Default for Streaming {
@@ -297,6 +321,76 @@ impl Streaming {
     #[must_use]
     pub const fn keep_tail(&self) -> Duration {
         self.keep_tail
+    }
+
+    /// How long a quiet run has to be before the buffer may be cut at its end.
+    #[must_use]
+    pub const fn pause_to_cut(&self) -> Duration {
+        self.pause_to_cut
+    }
+}
+
+/// Where the buffer can be cut without cutting a word: the end of the most
+/// recent pause long enough to count.
+///
+/// The segmenter carries an utterance through any quiet shorter than its
+/// `min_silence`. This watches the same windows, with the same threshold, and
+/// remembers where the most recent quiet run of at least
+/// [`Streaming::pause_to_cut`] ended, as a sample offset into the stage's
+/// buffer. A stretch that outgrows its target is split *there* — see the
+/// module doc — rather than wherever the clock happened to be.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Pauses {
+    threshold: Probability,
+    /// Windows of quiet that make a pause.
+    needed: usize,
+    /// Quiet windows seen in a row, so far.
+    quiet_run: usize,
+    /// The buffer length at the end of the most recent pause, if any.
+    cut_at: Option<usize>,
+}
+
+impl Pauses {
+    /// Watch for pauses of at least `at_least`, counting a window as quiet
+    /// when its speech probability is under `threshold` — the segmenter's
+    /// own threshold, so the two never disagree about what silence is.
+    #[must_use]
+    pub fn new(threshold: Probability, at_least: Duration) -> Self {
+        Self {
+            threshold,
+            needed: windows_in(at_least),
+            quiet_run: 0,
+            cut_at: None,
+        }
+    }
+
+    /// One window was appended to the buffer, which is now `buffer_len`
+    /// samples long, and the detector gave it this probability of speech.
+    pub fn saw(&mut self, speech: Probability, buffer_len: usize) {
+        if speech.into_inner() >= self.threshold.into_inner() {
+            self.quiet_run = 0;
+            return;
+        }
+        self.quiet_run = self.quiet_run.saturating_add(1);
+        if self.quiet_run >= self.needed {
+            // The END of the quiet so far: as the pause goes on, the cut
+            // moves with it, and stays where it was once speech resumes.
+            self.cut_at = Some(buffer_len);
+        }
+    }
+
+    /// Where to cut: the end of the most recent pause, if one has been seen.
+    #[must_use]
+    pub const fn cut_at(&self) -> Option<usize> {
+        self.cut_at
+    }
+
+    /// The buffer was cut, cleared, or the utterance ended: every offset is
+    /// stale, and the next pause is counted afresh.
+    pub const fn forget(&mut self) {
+        self.quiet_run = 0;
+        self.cut_at = None;
     }
 }
 
@@ -875,6 +969,45 @@ mod tests {
         let session = Progressive::new(Streaming::default());
         assert!(!session.should_trim(Duration::from_secs(2)));
         assert!(session.should_trim(Duration::from_mins(2)));
+    }
+
+    /// The cut falls at the end of the most recent pause long enough to
+    /// count, never inside one that was too short, and it moves with the
+    /// pause until speech resumes. Forgetting clears it.
+    #[test]
+    fn the_cut_is_at_the_end_of_the_last_real_pause() {
+        let loud = Probability::try_new(0.9).expect("legal");
+        let quiet = Probability::try_new(0.1).expect("legal");
+        let threshold = Probability::try_new(0.5).expect("legal");
+        // Two windows make a pause.
+        let mut pauses = Pauses::new(threshold, crate::endpoint::WINDOW_TIME * 2);
+        assert_eq!(pauses.cut_at(), None);
+
+        pauses.saw(loud, 512);
+        pauses.saw(quiet, 1024);
+        assert_eq!(pauses.cut_at(), None, "one quiet window is not a pause");
+        pauses.saw(loud, 1536);
+        pauses.saw(quiet, 2048);
+        pauses.saw(quiet, 2560);
+        assert_eq!(pauses.cut_at(), Some(2560), "two quiet windows are");
+        pauses.saw(quiet, 3072);
+        assert_eq!(
+            pauses.cut_at(),
+            Some(3072),
+            "and the cut moves with the pause"
+        );
+        pauses.saw(loud, 3584);
+        pauses.saw(loud, 4096);
+        assert_eq!(
+            pauses.cut_at(),
+            Some(3072),
+            "speech resuming leaves it where it was"
+        );
+
+        pauses.forget();
+        assert_eq!(pauses.cut_at(), None);
+        pauses.saw(quiet, 512);
+        assert_eq!(pauses.cut_at(), None, "the count started afresh");
     }
 
     /// The prompt for the next pass is what was handed on — spoken words and

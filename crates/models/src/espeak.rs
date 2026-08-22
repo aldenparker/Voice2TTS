@@ -187,6 +187,12 @@ fn candidates(also: Option<&Path>) -> Vec<PathBuf> {
 fn compiled_in() -> Option<PathBuf> {
     use std::ffi::CStr;
 
+    // espeak's path buffer is one global, and `espeak_Initialize` rewrites it
+    // while a voice is loading. Held for the same reason `phonemes` holds it:
+    // the library has one engine, and two threads in it are a corruption.
+    let _one_engine = crate::phonemes::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut path_data: *const std::os::raw::c_char = std::ptr::null();
     #[expect(
         unsafe_code,
@@ -307,11 +313,17 @@ mod tests {
     #[test]
     fn the_refusal_lists_real_paths_every_time() {
         let first = searched_now(None);
-        let second = searched_now(None);
         assert!(!first.is_empty(), "an empty search list explains nothing");
         assert_ne!(first, "nowhere it could reach", "{first}");
+        // The real places are the same on every call. The compiled-in prefix
+        // at the end is left out of the comparison: other tests in this
+        // process initialise espeak concurrently and rewrite the static it is
+        // read from -- in the app it is read once, before any thread exists.
+        let real =
+            |listed: Vec<PathBuf>| -> Vec<PathBuf> { listed.into_iter().take(2).collect() };
         assert_eq!(
-            first, second,
+            real(candidates(None)),
+            real(candidates(None)),
             "the list changed between two identical calls"
         );
     }
