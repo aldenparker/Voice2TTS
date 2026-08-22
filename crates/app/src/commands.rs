@@ -147,6 +147,11 @@ pub(crate) fn voices(places: &Places, wanted: Option<String>) -> Result<(), Faul
             installed.config().rate()
         ));
     }
+
+    // What can be had, the same way `models` and `pairs` list theirs. A
+    // download nobody can discover is a download nobody uses.
+    report::line("");
+    offer_voices();
     Ok(())
 }
 
@@ -535,7 +540,7 @@ fn get_voice(places: &Places, key: &str) -> Result<(), Fault> {
 
 /// Every voice on offer, for somebody who asked for one that is not.
 fn offer_voices() {
-    report::line("These can be fetched with `voice2tts voices <key>`:");
+    report::line("Available — fetch one with `voice2tts voices <key>`:");
     for one in voice2tts_models::library::OFFERED {
         report::line(&format!(
             "  {:<28} {:<12} {} MB",
