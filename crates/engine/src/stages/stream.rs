@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use voice2tts_audio::capture::Capture;
 use voice2tts_audio::devices::{Devices, Direction};
 use voice2tts_audio::resample;
+use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::{Probability, Segmenter, WINDOW};
 use voice2tts_core::language::Heard;
 use voice2tts_core::pcm::{Pcm, SampleRate};
@@ -61,15 +62,18 @@ struct Ears {
 ///
 /// The other recognition mode. Where [`super::listen()`] hands a finished
 /// utterance to [`super::recognise()`], this re-reads a growing buffer every
-/// half second and releases whatever two consecutive passes agree on — see
+/// interval and releases whatever two consecutive passes agree on — see
 /// [`voice2tts_core::streaming`], where the rule and all its tests live.
 ///
-/// # It gives up rather than falling behind
+/// # It paces itself rather than giving up
 ///
-/// A machine that cannot read the buffer inside the interval falls further
-/// behind on every phrase, until the mode is worse than the one it replaced.
-/// After three over-budget passes this stage says so and finishes, and the
-/// interface's job is to offer sentence mode.
+/// Each pass is timed, and the next is due when the measured pace says so
+/// ([`voice2tts_core::streaming::Progressive::next_pass_in`]): a machine whose
+/// passes take longer re-reads less often, with a bounded buffer and so a
+/// bounded lag. The first version stopped after three over-budget passes and
+/// told the person to choose sentence mode — a collapse where a degrade was
+/// there. Now it says once, in a line, what pace it is managing and on what
+/// device, and carries on.
 pub fn stream(what: &Overlapping, shared: &Shared, tell: &Reporter, out: &Sender<Said>) {
     keep_going(
         "stream",
@@ -127,6 +131,9 @@ fn streaming_loop(
     let mut progressive = Progressive::new(what.pacing);
     let mut last_pass = Instant::now();
     let mut was_speaking = false;
+    // Said once per session: the pace, and why. A line that repeated every
+    // pass would be the dead-microphone warning all over again.
+    let mut said_the_pace = false;
     // The same dead-microphone watch `listen` keeps: exact zeros look like a
     // quiet room from in here, and without this the window says "listening"
     // for as long as somebody keeps talking into a dead device.
@@ -188,7 +195,7 @@ fn streaming_loop(
             ended = true;
         }
 
-        let due = last_pass.elapsed() >= what.pacing.interval();
+        let due = last_pass.elapsed() >= progressive.next_pass_in();
         if buffer.is_empty() || !(due || ended) {
             continue;
         }
@@ -206,20 +213,24 @@ fn streaming_loop(
             return Ok(());
         }
 
-        if progressive.is_behind() {
-            // Said out loud rather than quietly carrying on. An app chosen for
-            // its low latency that silently has none is worse than one that
-            // admits it cannot manage.
-            tell.say(Event::Stopped {
-                stage: "stream",
-                why: format!(
-                    "this machine cannot re-read the buffer in {} ms, so streaming falls \
-                     further behind on every phrase. Choose sentence recognition, or a \
-                     smaller model.",
-                    what.pacing.interval().as_millis()
+        if !said_the_pace && let Some(pace) = progressive.lagging() {
+            // Said out loud, once, rather than either stopping or quietly
+            // carrying on. The device and its why are the useful half: on a
+            // machine with a card, "processor (this build was compiled
+            // without CUDA)" is the whole answer.
+            said_the_pace = true;
+            tell.say(Event::Advises(Advice::note(
+                format!(
+                    "Streaming is re-reading every {:.1} s rather than every {:.1} s: {} takes \
+                     about {} ms per pass on the {}. A smaller model re-reads faster.",
+                    pace.as_secs_f32(),
+                    what.pacing.interval().as_secs_f32(),
+                    model.name(),
+                    progressive.typical_pass().as_millis(),
+                    what.recognising.runs_on,
                 ),
-            });
-            return Ok(());
+                Where::Recognition,
+            )));
         }
 
         if ended {

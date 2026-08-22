@@ -20,6 +20,9 @@ pub struct Recognising {
     pub(super) model: std::path::PathBuf,
     /// Where it runs.
     pub(super) device: voice2tts_models::runtime::Device,
+    /// The same, with its why, for a sentence to the person. See
+    /// [`voice2tts_core::plan::RunsOn`].
+    pub(super) runs_on: voice2tts_core::plan::RunsOn,
     /// At what precision.
     pub(super) compute: voice2tts_core::modes::ComputeType,
     /// The language being spoken. `Heard`, not `Spoken` -- Whisper is told

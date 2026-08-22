@@ -24,9 +24,11 @@ use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::endpoint::Endpointing;
 use voice2tts_core::language::Language;
 use voice2tts_core::modes::RecognitionMode;
-use voice2tts_core::plan::{self, Plan, Voice};
+use voice2tts_core::modes::SttDevice;
+use voice2tts_core::plan::{self, Plan, RunsOn, Voice, WhyProcessor};
 use voice2tts_core::settings::{Settings, Translation};
 use voice2tts_core::substitutions::Substituter;
+use voice2tts_models::cuda::Usable;
 use voice2tts_models::runtime::{self, Onnx};
 use voice2tts_models::voices::Catalogue;
 
@@ -117,11 +119,13 @@ pub fn plan_for(
 
     // What will actually be spoken, decided by the plan itself. The library
     // never influences that answer, so the provisional plan's is final.
+    let runs_on = runs_on_for(settings);
     let provisional = plan::with_voice(
         settings,
         &recogniser,
         &library,
         route.clone(),
+        runs_on,
         override_voice,
     );
     let wanted = provisional.spoken().language();
@@ -140,7 +144,14 @@ pub fn plan_for(
         ));
     }
 
-    let plan = plan::with_voice(settings, &recogniser, &library, route, override_voice);
+    let plan = plan::with_voice(
+        settings,
+        &recogniser,
+        &library,
+        route,
+        runs_on,
+        override_voice,
+    );
     (plan, scan_advice)
 }
 
@@ -217,6 +228,7 @@ pub fn session_for(
             Recognising::builder()
                 .model(places.model(settings.model()))
                 .device(device)
+                .runs_on(runs_on_for(settings))
                 .compute(settings.compute())
                 .language(settings.heard())
                 .task(settings.translation().task())
@@ -304,6 +316,33 @@ pub fn boot(
 #[must_use]
 pub fn device_for(settings: &Settings) -> (runtime::Device, Option<Advice>) {
     runtime::choose_device(settings.device(), cuda_is_usable())
+}
+
+/// Where the models run, as the plan says it: the device with its *why*.
+///
+/// The same answer as [`device_for`] with the second half of the sentence
+/// attached, because "processor" on a machine with a graphics card is a
+/// sentence that needs one — and the three reasons each call for a different
+/// thing: a setting, a different build, or the libraries.
+#[must_use]
+pub fn runs_on_for(settings: &Settings) -> RunsOn {
+    let (device, _advice) = device_for(settings);
+    match device {
+        runtime::Device::Cuda => RunsOn::GraphicsCard,
+        runtime::Device::Cpu => RunsOn::Processor(
+            match (settings.device(), voice2tts_models::cuda::usable()) {
+                (SttDevice::Cpu, _) | (SttDevice::Auto | SttDevice::Cuda, Usable::Yes) => {
+                    WhyProcessor::Chosen
+                }
+                (SttDevice::Auto | SttDevice::Cuda, Usable::NotBuiltIn) => {
+                    WhyProcessor::NotBuiltIn
+                }
+                (SttDevice::Auto | SttDevice::Cuda, Usable::Missing { .. }) => {
+                    WhyProcessor::LibrariesMissing
+                }
+            },
+        ),
+    }
 }
 
 /// Whether CUDA's runtime libraries can actually be loaded.
