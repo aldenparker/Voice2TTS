@@ -1,0 +1,326 @@
+//! The window's state, with no window in it.
+//!
+//! Everything the interface shows lives here, and everything the engine's
+//! events change changes *here* — [`ShellState::saw`] is a plain state
+//! transition, so "a stop during playback must not close the review modal"
+//! is a unit test instead of a bug report. The impure rim — the Slint
+//! handles, the running session, the worker threads — stays in
+//! [`super::Shell`], which delegates every event to this.
+
+use std::time::Instant;
+
+use voice2tts_core::advice::Advice;
+use voice2tts_core::plan::Plan;
+use voice2tts_core::settings::{RawSettings, Settings};
+use voice2tts_engine::events::{Event, Ticket};
+
+use crate::Spoken;
+use crate::form::Found;
+
+/// How many utterances the history keeps.
+///
+/// Enough to find the one you want to say again, bounded because an app left
+/// running all day must not grow without limit. 0.7's history had no bound at
+/// all.
+pub(super) const REMEMBERED: usize = 200;
+
+/// The review on screen: which one, since when, and its text.
+///
+/// The text lives here rather than only in the window property, so the state
+/// alone answers "what is being reviewed" and a render can always repaint the
+/// modal from scratch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Review {
+    pub(super) ticket: Ticket,
+    pub(super) since: Instant,
+    pub(super) text: String,
+}
+
+/// Everything the interface holds that is not a handle.
+///
+/// No Slint type appears below this line, and no method here touches a
+/// window: painting is [`super::Shell::render`]'s job, off this data.
+pub(super) struct ShellState {
+    /// What is on disk. Undo goes back to this.
+    pub(super) saved: RawSettings,
+    /// What the form holds. Rules are edited here directly.
+    pub(super) editing: RawSettings,
+    /// The checked form of `saved`, which is what the graph runs from.
+    pub(super) settings: Settings,
+    /// What is installed, discovered once and on request.
+    pub(super) found: Found,
+    /// What the app would do, once there is enough installed to say.
+    pub(super) plan: Option<Plan>,
+    /// Everything worth saying about the settings and the plan.
+    pub(super) advice: Vec<Advice>,
+    /// Every virtual cable this machine offers, best first.
+    pub(super) cables: Vec<voice2tts_core::cable::Cable>,
+    /// What the stages are doing right now, as the last `Event::Now` said.
+    pub(super) doing: String,
+    pub(super) history: Vec<Spoken>,
+    /// The text of the last recognised utterance, waiting to be paired with
+    /// what was actually spoken so the history can show both.
+    pub(super) heard: Option<String>,
+    /// The review on screen, if any.
+    pub(super) review: Option<Review>,
+    /// A stage that stopped, or something that was not said.
+    pub(super) trouble: String,
+    /// What the last loopback test found, as a sentence.
+    pub(super) proof: String,
+    /// What a fresh install is still missing, as a sentence.
+    pub(super) missing: Option<String>,
+    /// What the last update check found, as a sentence.
+    pub(super) release: String,
+    /// What the first run last said.
+    pub(super) progress: String,
+    /// Whether something happened that should bring the window to the front.
+    ///
+    /// A flag consumed by the render rather than a `window.show()` inside
+    /// event handling, so the decision "a review needs eyes on it" is
+    /// testable and the window call happens in the one place that paints.
+    wants_front: bool,
+}
+
+impl ShellState {
+    /// The state as `open` worked it out.
+    ///
+    /// The cables are derived from `found` here rather than passed, because
+    /// they are never anything else — everywhere `found` changes, the cable
+    /// list has to change with it.
+    pub(super) fn new(
+        saved: RawSettings,
+        settings: Settings,
+        advice: Vec<Advice>,
+        found: Found,
+        plan: Option<Plan>,
+        missing: Option<String>,
+    ) -> Self {
+        let cables = super::cables_among(&found);
+        Self {
+            editing: saved.clone(),
+            saved,
+            settings,
+            found,
+            plan,
+            advice,
+            cables,
+            doing: "idle".to_owned(),
+            history: Vec::new(),
+            heard: None,
+            review: None,
+            trouble: String::new(),
+            proof: String::new(),
+            missing,
+            release: String::new(),
+            progress: String::new(),
+            wants_front: false,
+        }
+    }
+
+    /// Apply one engine event.
+    ///
+    /// `now` is an argument so this stays a function of its inputs — the one
+    /// thing here that would otherwise read a clock is the review's start
+    /// time.
+    pub(super) fn saw(&mut self, event: Event, now: Instant) {
+        match event {
+            Event::Now(doing) => self.doing = doing.to_string(),
+            Event::Recognised { text, language: _ } => self.heard = Some(text),
+            Event::Spoke {
+                text,
+                language,
+                source,
+            } => {
+                let heard = self.heard.take().unwrap_or_else(|| text.clone());
+                self.history.insert(
+                    0,
+                    Spoken {
+                        heard: heard.into(),
+                        said: text.clone().into(),
+                        source: source.to_string().into(),
+                        language: language.language().name().into(),
+                    },
+                );
+                self.history.truncate(REMEMBERED);
+            }
+            Event::HeardNothing { why } => self.trouble = why,
+            Event::Reviewing {
+                ticket,
+                text,
+                language: _,
+            } => {
+                self.review = Some(Review {
+                    ticket,
+                    since: now,
+                    text,
+                });
+                // A review nobody can see is a review nobody answers, and
+                // the stage will time it out. Asking for the window is the
+                // only honest thing to do with a modal question.
+                self.wants_front = true;
+            }
+            Event::NotSaid { stage, text, why } => {
+                // Only the review stage's own NotSaid closes the modal.
+                // Anybody's would close a modal about a DIFFERENT utterance
+                // -- one the stage is still waiting on -- the moment a stop
+                // key cut the previous sentence's playback.
+                if stage == "review" {
+                    self.review = None;
+                }
+                self.trouble = format!("{why}: {text}");
+            }
+            Event::Advises(advice) => self.advice.push(advice),
+            Event::Recovering { stage, why } => {
+                self.trouble = format!("{stage} is restarting: {why}");
+            }
+            Event::Stopped { stage, why } => {
+                self.trouble = format!("{stage} has stopped: {why}");
+            }
+        }
+    }
+
+    /// Whether the window should be brought to the front, once.
+    ///
+    /// Consuming, so one review shows the window one time rather than every
+    /// render for as long as the modal is up.
+    pub(super) fn take_wants_front(&mut self) -> bool {
+        std::mem::take(&mut self.wants_front)
+    }
+
+    /// How long the person has left to answer, as a sentence.
+    pub(super) fn countdown(&self, now: Instant) -> String {
+        let Some(patience) = self.settings.review() else {
+            return String::new();
+        };
+        let Some(ref review) = self.review else {
+            return String::new();
+        };
+        let whole = u64::from(patience.into_inner());
+        let left = whole.saturating_sub(now.duration_since(review.since).as_secs());
+        format!("{left} s left")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use voice2tts_core::language::{Heard, Language, Spoken as SpokenLanguage};
+    use voice2tts_engine::events::Source;
+
+    use super::*;
+
+    fn fresh() -> ShellState {
+        let (settings, advice) = RawSettings::default().parse();
+        ShellState::new(
+            RawSettings::default(),
+            settings,
+            advice,
+            Found::new(Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+            None,
+            None,
+        )
+    }
+
+    fn reviewing(state: &mut ShellState, text: &str) -> Ticket {
+        let ticket = Ticket::first().next();
+        state.saw(
+            Event::Reviewing {
+                ticket,
+                text: text.to_owned(),
+                language: SpokenLanguage::new(Language::English),
+            },
+            Instant::now(),
+        );
+        ticket
+    }
+
+    /// The bug the validation pass found before it shipped: a stop pressed
+    /// while the *previous* sentence played emitted `NotSaid` from the speak
+    /// stage, and the shell answered by closing a modal about a different
+    /// utterance — one the review stage was still waiting on.
+    #[test]
+    fn a_speak_stages_not_said_leaves_the_review_modal_up() {
+        let mut state = fresh();
+        let _shown = reviewing(&mut state, "the second sentence");
+
+        state.saw(
+            Event::NotSaid {
+                stage: "speak",
+                text: "the first sentence".to_owned(),
+                why: "stopped part way through".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            state.review.is_some(),
+            "a stop during playback dismissed somebody else's review"
+        );
+    }
+
+    /// And the review stage's own verdict does close it.
+    #[test]
+    fn the_review_stages_own_not_said_closes_the_modal() {
+        let mut state = fresh();
+        let _shown = reviewing(&mut state, "no thanks");
+        state.saw(
+            Event::NotSaid {
+                stage: "review",
+                text: "no thanks".to_owned(),
+                why: "discarded".to_owned(),
+            },
+            Instant::now(),
+        );
+        assert!(state.review.is_none());
+    }
+
+    /// A review asks for the window exactly once — not on every render for
+    /// as long as the modal is up.
+    #[test]
+    fn a_review_wants_the_window_front_once() {
+        let mut state = fresh();
+        assert!(!state.take_wants_front());
+        let _shown = reviewing(&mut state, "look at this");
+        assert!(state.take_wants_front());
+        assert!(!state.take_wants_front(), "it asked twice");
+    }
+
+    /// The history pairs what was heard with what was said, newest first,
+    /// and never grows without bound.
+    #[test]
+    fn spoke_pairs_with_what_was_heard_and_stays_bounded() {
+        let mut state = fresh();
+        state.saw(
+            Event::Recognised {
+                text: "what was heard".to_owned(),
+                language: Heard::new(Language::English),
+            },
+            Instant::now(),
+        );
+        state.saw(
+            Event::Spoke {
+                text: "what was said".to_owned(),
+                language: SpokenLanguage::new(Language::English),
+                source: Source::Microphone,
+            },
+            Instant::now(),
+        );
+        let newest = state.history.first().expect("one utterance");
+        assert_eq!(newest.heard.as_str(), "what was heard");
+        assert_eq!(newest.said.as_str(), "what was said");
+
+        for _more in 0..(REMEMBERED * 2) {
+            state.saw(
+                Event::Spoke {
+                    text: "again".to_owned(),
+                    language: SpokenLanguage::new(Language::English),
+                    source: Source::Typed,
+                },
+                Instant::now(),
+            );
+        }
+        assert_eq!(
+            state.history.len(),
+            REMEMBERED,
+            "the history grew unbounded"
+        );
+    }
+}

@@ -235,12 +235,6 @@ pub fn fetch(into: &Path) -> Result<PathBuf, FetchFault> {
     Ok(library)
 }
 
-/// Which device `CTranslate2` will actually use, and what to tell the user.
-///
-/// Not a question with a static answer. CUDA is "available" only in the sense
-/// that the runtime libraries can be opened, and the only honest way to find
-/// out is to try. 0.7 asked whether two files existed and called that a GPU.
-///
 /// Where a model runs.
 ///
 /// This crate's own two-variant answer, so nothing outside `models` ever
@@ -270,6 +264,12 @@ impl Device {
     }
 }
 
+/// Which device `CTranslate2` will actually use, and what to tell the user.
+///
+/// Not a question with a static answer. CUDA is "available" only in the sense
+/// that the runtime libraries can be opened, and the only honest way to find
+/// out is to try. 0.7 asked whether two files existed and called that a GPU.
+///
 /// Degrading is the design, not a fallback: [`SttDevice::Auto`] on a machine
 /// with no CUDA runs on the CPU and says nothing, because nothing is wrong.
 /// [`SttDevice::Cuda`] on the same machine runs on the CPU and says so loudly,

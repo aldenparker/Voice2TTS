@@ -61,7 +61,7 @@ const RETRIES: u32 = 5;
 /// itself from looping for ever — not to bill a laptop's nightly sleep/wake
 /// glitch against a lifetime allowance of five. A stint that ran this long
 /// means the resource genuinely worked, so the next failure counts from one.
-const RECOVERED_AFTER: Duration = Duration::from_secs(60);
+const RECOVERED_AFTER: Duration = Duration::from_mins(1);
 
 /// How long the listening stage waits between checks when nothing is arriving.
 ///
@@ -494,7 +494,7 @@ mod tests {
             "test",
             &shared,
             &tell,
-            Retrying::new(Duration::ZERO, Duration::from_secs(60)),
+            Retrying::new(Duration::ZERO, Duration::from_mins(1)),
             move || {
                 counting.fetch_add(1, Ordering::Relaxed);
                 Ok::<u32, String>(counting.load(Ordering::Relaxed))
@@ -532,7 +532,7 @@ mod tests {
             "test",
             &shared,
             &tell,
-            Retrying::new(Duration::ZERO, Duration::from_secs(60)),
+            Retrying::new(Duration::ZERO, Duration::from_mins(1)),
             || Ok::<(), String>(()),
             |()| Err("the device is gone".to_owned()),
         );

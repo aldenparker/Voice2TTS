@@ -14,12 +14,15 @@
 //! settings name a model that has to be loaded, and a change that took effect
 //! for the voice but not for the recogniser would be a mode nobody chose.
 //!
-//! # Everything shown comes from one place
+//! # State first, window second
 //!
-//! [`Shell::render`] is the only function that writes to the window. There is
-//! no second path that updates one property in passing, so the window cannot
-//! hold a mixture of two states — which is how 0.7's came to say "speaking"
-//! about a device that had been unplugged for a minute.
+//! [`state::ShellState`] holds everything shown and applies every engine
+//! event as a plain state transition, so the interesting behaviour is unit
+//! tested; the window is painted from that state by the two functions in
+//! [`render`], whose module doc is the contract for who may write a
+//! property. The worker threads all run through one [`jobs::Job`] shape,
+//! because the third hand-rolled copy of that pattern was the one that
+//! forgot to handle its thread dying.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -29,11 +32,11 @@ use slint::{ComponentHandle as _, Model as _};
 use voice2tts_core::advice::Advice;
 use voice2tts_core::language::Heard;
 use voice2tts_core::plan::Plan;
-use voice2tts_core::settings::{RawSettings, Settings};
+use voice2tts_core::settings::RawSettings;
 use voice2tts_core::substitutions::Rule;
 use voice2tts_engine::assemble;
 use voice2tts_engine::configuration;
-use voice2tts_engine::events::{Event, Source, Ticket};
+use voice2tts_engine::events::{Source, Ticket};
 use voice2tts_engine::places::Places;
 use voice2tts_engine::session::Running;
 use voice2tts_engine::stages::Verdict;
@@ -45,7 +48,14 @@ use voice2tts_engine::firstrun::{self, Step};
 use crate::form::{self, Found};
 use crate::keys::{Keys, Pressed};
 use crate::steps;
-use crate::{Fact, Line, MainWindow, Spoken, Tray};
+use crate::{MainWindow, Tray};
+
+mod jobs;
+mod render;
+mod state;
+
+use jobs::{Job, Polled};
+use state::ShellState;
 
 /// Whether the window is shown at startup.
 ///
@@ -66,13 +76,6 @@ pub enum Hidden {
 /// enough that a window nobody is looking at costs nothing. The engine never
 /// waits on this — see [`Running::news`], which does not block.
 const TICK: Duration = Duration::from_millis(100);
-
-/// How many utterances the history keeps.
-///
-/// Enough to find the one you want to say again, bounded because an app left
-/// running all day must not grow without limit. 0.7's history had no bound at
-/// all.
-const REMEMBERED: usize = 200;
 
 /// Why the window could not be opened at all.
 #[derive(Debug, thiserror::Error)]
@@ -109,7 +112,11 @@ impl UiFault {
     }
 }
 
-/// Everything the interface holds.
+/// The impure rim: handles, sessions and worker threads.
+///
+/// Everything *shown* lives in [`state::ShellState`]; what lives here is
+/// what cannot be a plain value — the running graph, the registered keys,
+/// the background jobs — plus the places and runtime they are built from.
 struct Shell {
     places: Places,
     /// `None` on a fresh install, where nothing has been downloaded yet.
@@ -118,53 +125,18 @@ struct Shell {
     /// present is an app whose first impression is a message about a file —
     /// which is what 0.7 gave anybody whose add-on had not arrived.
     runtime: Option<Onnx>,
-    /// What is on disk. Undo goes back to this.
-    saved: RawSettings,
-    /// What the form holds. Rules are edited here directly.
-    editing: RawSettings,
-    /// The checked form of `saved`, which is what the graph runs from.
-    settings: Settings,
-    /// What is installed, discovered once and on request.
-    found: Found,
-    /// What the app would do, once there is enough installed to say.
-    plan: Option<Plan>,
-    /// Everything worth saying about the settings and the plan.
-    advice: Vec<Advice>,
+    /// Everything the window shows, and every event's landing place.
+    state: ShellState,
     running: Option<Running>,
-    history: Vec<Spoken>,
-    /// The text of the last recognised utterance, waiting to be paired with
-    /// what was actually spoken so the history can show both.
-    heard: Option<String>,
-    /// The review on screen, if any, and when it started.
-    review: Option<(Ticket, Instant)>,
-    /// A stage that stopped, or something that was not said.
-    trouble: String,
-    /// Every virtual cable this machine offers, best first.
-    ///
-    /// Worked out by `core` from names alone, so the window has no opinion
-    /// about what a cable is — see [`voice2tts_core::cable`].
-    cables: Vec<voice2tts_core::cable::Cable>,
-    /// What the last loopback test found, as a sentence.
-    proof: String,
     /// A loopback test running on a worker thread.
     ///
     /// On a thread because it opens two devices and plays for a second, and a
     /// window that freezes while it does is a window nobody presses twice.
-    checking: Option<std::sync::mpsc::Receiver<voice2tts_audio::loopback::Proof>>,
-    /// What a fresh install is still missing, as a sentence.
-    ///
-    /// Worked out when something could have changed it, not on every render:
-    /// answering it means asking ONNX Runtime to load, and doing that ten times
-    /// a second would be ten library loads a second and a log line for each.
-    missing: Option<String>,
-    /// What the last update check found, as a sentence.
-    release: String,
+    checking: Job<voice2tts_audio::loopback::Proof>,
     /// An update check running on a worker thread.
-    asking: Option<std::sync::mpsc::Receiver<String>>,
+    asking: Job<String>,
     /// A first-run download running on a worker thread.
-    setting_up: Option<std::sync::mpsc::Receiver<Step>>,
-    /// What the first run last said.
-    progress: String,
+    setting_up: Job<Step>,
     /// The three global keys, held so they stay registered.
     ///
     /// `None` on a desktop that would not give us any — a state the window
@@ -184,7 +156,6 @@ impl Shell {
         advice.extend(boot_advice);
         let runtime = booted.as_ref().ok().copied();
         let found = look(&places, runtime, &saved);
-        let cables = cables_among(&found);
         let plan = runtime.map(|held| {
             let (planned, scan_advice) = assemble::plan_for(&places, &settings, held, None);
             advice.extend(scan_advice);
@@ -199,27 +170,13 @@ impl Shell {
         );
 
         Ok(Self {
-            editing: saved.clone(),
+            state: ShellState::new(saved, settings, advice, found, plan, missing),
             places,
             runtime,
-            saved,
-            settings,
-            found,
-            plan,
-            advice,
             running: None,
-            history: Vec::new(),
-            heard: None,
-            review: None,
-            trouble: String::new(),
-            missing,
-            release: String::new(),
-            asking: None,
-            setting_up: None,
-            progress: String::new(),
-            cables,
-            proof: String::new(),
-            checking: None,
+            checking: Job::named("voice2tts-loopback"),
+            asking: Job::named("voice2tts-update"),
+            setting_up: Job::named("voice2tts-setup"),
             keys: None,
         })
     }
@@ -234,12 +191,12 @@ impl Shell {
         // registering the same one twice is a failure on every platform.
         self.keys = None;
         let (keys, advice) = Keys::bind(
-            self.settings.talk_key(),
-            self.settings.clipboard_key(),
-            self.settings.stop_key(),
+            self.state.settings.talk_key(),
+            self.state.settings.clipboard_key(),
+            self.state.settings.stop_key(),
         );
         self.keys = keys;
-        self.advice.extend(advice);
+        self.state.advice.extend(advice);
     }
 
     /// Act on whatever the global keys have done.
@@ -273,98 +230,17 @@ impl Shell {
         }
     }
 
-    /// Whether the form asks for something different from what is running.
-    ///
-    /// Compared **after parsing**, not as text. A form always writes every
-    /// field out — that is what a form is — while a settings file left alone
-    /// says nothing about the fields nobody touched. Comparing the two as text
-    /// would report a fresh install as unsaved before anybody had touched a
-    /// control, which is the sort of small lie that teaches people to ignore
-    /// the interface.
-    fn unsaved(&self, window: &MainWindow) -> bool {
-        let mut asked = self.editing.clone();
-        form::read(window, &self.found, &mut asked);
-        asked.parse().0 != self.saved.clone().parse().0
-    }
-
-    /// Write everything the window shows, in one pass.
-    fn render(&self, window: &MainWindow) {
-        window.set_doing(match self.running {
-            Some(_) => window.get_doing(),
-            None => "idle".into(),
-        });
-        window.set_running(self.running.is_some());
-        window.set_trouble(self.trouble.as_str().into());
-
-        let facts: Vec<Fact> = self
-            .plan
-            .as_ref()
-            .map(Plan::facts)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(name, value)| Fact {
-                name: name.into(),
-                value: value.as_str().into(),
-            })
-            .collect();
-        window.set_plan_facts(slint::ModelRc::new(slint::VecModel::from(facts)));
-
-        window.set_missing(self.missing.clone().unwrap_or_default().as_str().into());
-        window.set_progress(self.progress.as_str().into());
-        window.set_setting_up(self.setting_up.is_some());
-
-        let plan_advice: &[Advice] = self.plan.as_ref().map_or(&[], Plan::advice);
-        let advice: Vec<Line> = self
-            .advice
-            .iter()
-            .chain(plan_advice)
-            .map(|one| Line {
-                text: one.text().into(),
-                serious: one.is_serious(),
-                fix_on: choices::tab_for(one.at()).into(),
-            })
-            .collect();
-        window.set_advice(slint::ModelRc::new(slint::VecModel::from(advice)));
-
-        window.set_history(slint::ModelRc::new(slint::VecModel::from(
-            self.history.clone(),
-        )));
-
-        let cable = self
-            .cables
-            .first()
-            .map(voice2tts_core::cable::Cable::describe)
-            .unwrap_or_default();
-        window.set_release(self.release.as_str().into());
-        window.set_checking_updates(self.asking.is_some());
-        // Says nothing at all on a processor-only build: somebody running one
-        // was never promised a GPU, and a permanent notice about a feature
-        // that is not in their copy is noise.
-        window.set_graphics(
-            voice2tts_models::cuda::usable()
-                .describe()
-                .unwrap_or_default()
-                .as_str()
-                .into(),
-        );
-
-        window.set_cable(cable.as_str().into());
-        window.set_cable_proof(self.proof.as_str().into());
-        window.set_checking(self.checking.is_some());
-        window.set_unsaved(self.unsaved(window));
-    }
-
     /// Rebuild the plan from whatever is on disk now.
     fn replan(&mut self) {
-        let (settings, advice) = self.saved.clone().parse();
-        self.settings = settings;
-        self.advice = advice;
-        self.plan = self.runtime.map(|held| {
+        let (settings, advice) = self.state.saved.clone().parse();
+        self.state.settings = settings;
+        self.state.advice = advice;
+        self.state.plan = self.runtime.map(|held| {
             let (planned, scan_advice) =
-                assemble::plan_for(&self.places, &self.settings, held, None);
+                assemble::plan_for(&self.places, &self.state.settings, held, None);
             // Until the advice board learns per-source slots, the scan's
             // findings ride the same list the parse fills.
-            self.advice.extend(scan_advice);
+            self.state.advice.extend(scan_advice);
             planned
         });
     }
@@ -384,16 +260,16 @@ impl Shell {
     /// in its own list, which happened to agree and had no reason to keep
     /// agreeing.
     fn chose_the_voice_it_fetched(&mut self, fetched: Option<String>) {
-        if self.editing.voice.is_some() {
+        if self.state.editing.voice.is_some() {
             return;
         }
         let Some(key) = fetched else {
             return;
         };
-        self.editing.voice = Some(key);
-        self.saved.voice = self.editing.voice.clone();
-        if let Err(why) = configuration::save(&self.places.settings(), &self.saved) {
-            self.trouble = why.to_string();
+        self.state.editing.voice = Some(key);
+        self.state.saved.voice = self.state.editing.voice.clone();
+        if let Err(why) = configuration::save(&self.places.settings(), &self.state.saved) {
+            self.state.trouble = why.to_string();
         }
     }
 
@@ -411,71 +287,75 @@ impl Shell {
             Some(held) => Ok(held),
             None => Onnx::load(Some(self.places.root())),
         };
-        self.missing = firstrun::missing(
+        self.state.missing = firstrun::missing(
             &self.places,
             &booted,
-            self.found.voices.len(),
-            self.found.models.len(),
-            self.settings.model(),
+            self.state.found.voices.len(),
+            self.state.found.models.len(),
+            self.state.settings.model(),
         );
     }
 
     /// Fetch everything a fresh install needs, on a worker thread.
     fn set_up(&mut self) {
-        if self.setting_up.is_some() {
+        if self.setting_up.is_running() {
             return;
         }
         let places = self.places.clone();
-        let speaks = self.settings.heard().language();
-        let model = self.settings.model().to_owned();
-        let (told, waiting) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new()
-            .name("voice2tts-setup".to_owned())
-            .spawn(move || {
-                firstrun::fetch_everything(&places, speaks, &model, &|step| {
-                    // Nobody left to tell is not a failure: the window closed.
-                    let _said = told.send(step);
-                });
+        let speaks = self.state.settings.heard().language();
+        let model = self.state.settings.model().to_owned();
+        let started = self.setting_up.start(move |told| {
+            firstrun::fetch_everything(&places, speaks, &model, &|step| {
+                // Nobody left to tell is not a failure: the window closed.
+                let _said = told.send(step.clone());
             });
+        });
         match started {
-            Ok(_thread) => {
-                self.progress = "Starting…".to_owned();
-                self.setting_up = Some(waiting);
-            }
-            Err(why) => self.progress = format!("Setting up could not start: {why}"),
+            Ok(()) => self.state.progress = "Starting…".to_owned(),
+            Err(why) => self.state.progress = format!("Setting up could not start: {why}"),
         }
     }
 
     /// Take whatever the first-run thread has said.
     fn setup_moved(&mut self) -> bool {
-        let Some(waiting) = self.setting_up.as_ref() else {
-            return false;
-        };
         let mut moved = false;
         let mut finished = false;
         let mut fetched_voice = None;
-        for step in waiting.try_iter() {
-            self.progress = steps::describe(&step);
-            moved = true;
-            match step {
-                Step::Ready {
-                    fetched_voice: chose,
-                } => {
-                    finished = true;
-                    fetched_voice = chose;
+        loop {
+            match self.setting_up.poll() {
+                Polled::Idle | Polled::Running => break,
+                Polled::Got(step) => {
+                    self.state.progress = steps::describe(&step);
+                    moved = true;
+                    match step {
+                        Step::Ready {
+                            fetched_voice: chose,
+                        } => {
+                            finished = true;
+                            fetched_voice = chose;
+                        }
+                        Step::Stopped(_) => finished = true,
+                        Step::Fetching(_) => {}
+                    }
                 }
-                Step::Stopped(_) => finished = true,
-                Step::Fetching(_) => {}
+                // The worker died mid-download. Without this arm the window
+                // said "Fetching…" with the button disabled, forever.
+                Polled::Died => {
+                    self.state.progress =
+                        "Setting up stopped without an answer.".to_owned();
+                    moved = true;
+                    break;
+                }
             }
         }
         if finished {
-            self.setting_up = None;
+            self.setting_up.done();
             // Everything is here now, so the runtime loads, the voices prove
             // and the plan can be worked out. One reload rather than a special
             // case in each of them.
             self.runtime = Onnx::load(Some(self.places.root())).ok();
-            self.found = look(&self.places, self.runtime, &self.editing);
-            self.cables = cables_among(&self.found);
+            self.state.found = look(&self.places, self.runtime, &self.state.editing);
+            self.state.cables = cables_among(&self.state.found);
             self.chose_the_voice_it_fetched(fetched_voice);
             self.replan();
             self.look_again();
@@ -488,20 +368,21 @@ impl Shell {
         if self.running.is_some() {
             return;
         }
-        let (Some(runtime), Some(plan)) = (self.runtime, self.plan.as_ref()) else {
-            self.trouble = "There is nothing installed to run yet — see below.".to_owned();
+        let (Some(runtime), Some(plan)) = (self.runtime, self.state.plan.as_ref()) else {
+            self.state.trouble =
+                "There is nothing installed to run yet — see below.".to_owned();
             return;
         };
-        match assemble::session_for(&self.places, &self.settings, plan, runtime) {
+        match assemble::session_for(&self.places, &self.state.settings, plan, runtime) {
             Ok((session, advice)) => {
-                self.advice.extend(advice);
-                self.trouble.clear();
+                self.state.advice.extend(advice);
+                self.state.trouble.clear();
                 self.running = Some(session.start());
             }
             Err(why) => {
                 // Shown in the window rather than only logged. A Start button
                 // that does nothing is the shape of 0.7's worst bugs.
-                self.trouble = why.to_string();
+                self.state.trouble = why.to_string();
                 tracing::error!(%why, "the graph could not be started");
             }
         }
@@ -511,23 +392,23 @@ impl Shell {
     fn stop(&mut self) {
         if let Some(running) = self.running.take() {
             // Said while stopping -- the review reporting its on-screen
-            // utterance as not said, mostly. The history has to carry it;
-            // the modal is already gone with the session.
+            // utterance as not said, mostly. Fed through the same transition
+            // as live events, so the history and the modal are handled by
+            // the one function that knows how.
+            let now = Instant::now();
             for last in running.stop() {
-                if let voice2tts_engine::events::Event::NotSaid { text, why, .. } = last {
-                    self.trouble = format!("{why}: {text}");
-                }
+                self.state.saw(last, now);
             }
         }
-        self.review = None;
+        self.state.review = None;
     }
 
-    /// Take everything the stages have said and turn it into what the window
-    /// shows.
+    /// Feed everything the stages have said into the state.
     ///
     /// Returns whether anything changed, so a quiet second costs one channel
-    /// poll rather than a full re-render.
-    fn catch_up(&mut self, window: &MainWindow) -> bool {
+    /// poll rather than a full re-render. No window in sight: the paint
+    /// happens afterwards, from the state, in `render`.
+    fn catch_up(&mut self) -> bool {
         let Some(running) = self.running.as_ref() else {
             return false;
         };
@@ -535,61 +416,9 @@ impl Shell {
         if news.is_empty() {
             return false;
         }
-
+        let now = Instant::now();
         for one in news {
-            match one {
-                Event::Now(doing) => window.set_doing(doing.to_string().into()),
-                Event::Recognised { text, language: _ } => self.heard = Some(text),
-                Event::Spoke {
-                    text,
-                    language,
-                    source,
-                } => {
-                    let heard = self.heard.take().unwrap_or_else(|| text.clone());
-                    self.history.insert(
-                        0,
-                        Spoken {
-                            heard: heard.into(),
-                            said: text.into(),
-                            source: source.to_string().into(),
-                            language: language.language().name().into(),
-                        },
-                    );
-                    self.history.truncate(REMEMBERED);
-                }
-                Event::HeardNothing { why } => self.trouble = why,
-                Event::Reviewing {
-                    ticket,
-                    text,
-                    language: _,
-                } => {
-                    self.review = Some((ticket, Instant::now()));
-                    window.set_review_text(text.as_str().into());
-                    window.set_reviewing(true);
-                    // A review nobody can see is a review nobody answers, and
-                    // the stage will time it out. Showing the window is the
-                    // only honest thing to do with a modal question.
-                    window.show().ok().unwrap_or_default();
-                }
-                Event::NotSaid { stage, text, why } => {
-                    // Only the review stage's own NotSaid closes the modal.
-                    // Anybody's would close a modal about a DIFFERENT
-                    // utterance -- one the stage is still waiting on -- the
-                    // moment a stop key cut the previous sentence's playback.
-                    if stage == "review" {
-                        self.review = None;
-                        window.set_reviewing(false);
-                    }
-                    self.trouble = format!("{why}: {text}");
-                }
-                Event::Advises(advice) => self.advice.push(advice),
-                Event::Recovering { stage, why } => {
-                    self.trouble = format!("{stage} is restarting: {why}");
-                }
-                Event::Stopped { stage, why } => {
-                    self.trouble = format!("{stage} has stopped: {why}");
-                }
-            }
+            self.state.saw(one, now);
         }
         true
     }
@@ -600,11 +429,12 @@ impl Shell {
     /// what runs is what is in the file, so if those two ever differ the file
     /// wins and the difference is visible rather than hidden in memory.
     fn apply(&mut self, window: &MainWindow) {
-        form::read(window, &self.found, &mut self.editing);
-        if let Err(why) = configuration::save(&self.places.settings(), &self.editing) {
+        form::read(window, &self.state.found, &mut self.state.editing);
+        if let Err(why) = configuration::save(&self.places.settings(), &self.state.editing)
+        {
             // A Save button that quietly did nothing is worse than no Save
             // button. Shown, and the form keeps what was typed.
-            self.trouble = why.to_string();
+            self.state.trouble = why.to_string();
             tracing::error!(%why, "the settings could not be saved");
             self.render(window);
             return;
@@ -615,12 +445,13 @@ impl Shell {
         // answer the system already has. Applied here, on Save, like the rest.
         let wanted = window.get_start_with_desktop();
         if wanted != crate::startup::starts_with_desktop() {
-            self.advice
+            self.state
+                .advice
                 .extend(crate::startup::start_with_desktop(wanted));
         }
 
-        self.saved = self.editing.clone();
-        self.trouble.clear();
+        self.state.saved = self.state.editing.clone();
+        self.state.trouble.clear();
         self.replan();
         // After `replan`, so the keys registered are the ones in the file that
         // was just written rather than the ones from before it.
@@ -635,7 +466,7 @@ impl Shell {
         }
 
         self.look_again();
-        form::show(window, &self.editing, &self.found);
+        form::show(window, &self.state.editing, &self.state.found);
         self.render(window);
     }
 
@@ -650,16 +481,16 @@ impl Shell {
             return;
         }
         let Some(running) = self.running.as_ref() else {
-            self.trouble = "Nothing is running — press Start first.".to_owned();
+            self.state.trouble = "Nothing is running — press Start first.".to_owned();
             return;
         };
-        let language: Heard = self.settings.heard();
+        let language: Heard = self.state.settings.heard();
         match running.say(text, language, source) {
-            Ok(()) => self.trouble.clear(),
+            Ok(()) => self.state.trouble.clear(),
             // Handed back rather than dropped, so the words are still on
             // screen and somebody can press the button again.
             Err(back) => {
-                self.trouble = format!("The engine is busy; {back:?} was not said.");
+                self.state.trouble = format!("The engine is busy; {back:?} was not said.");
             }
         }
     }
@@ -670,7 +501,7 @@ impl Shell {
             crate::clipboard::Copied::Text(text) => self.say(&text, Source::Clipboard),
             // An empty clipboard and a busy one are different, and only one of
             // them is worth trying again. 0.7 reported both as silence.
-            other => self.trouble = other.describe(),
+            other => self.state.trouble = other.describe(),
         }
     }
 
@@ -680,14 +511,15 @@ impl Shell {
     /// that names the wrong review is one the stage will ignore, and that is
     /// exactly the outcome wanted if this and the graph have come apart.
     fn decide(&mut self, make: impl FnOnce(Ticket) -> Verdict) {
-        let Some((ticket, _since)) = self.review.take() else {
+        let Some(review) = self.state.review.take() else {
             return;
         };
+        let ticket = review.ticket;
         let Some(running) = self.running.as_ref() else {
             return;
         };
         if running.decide(make(ticket)) == voice2tts_engine::link::Handed::NobodyLeft {
-            self.trouble = "That review had already closed.".to_owned();
+            self.state.trouble = "That review had already closed.".to_owned();
         }
     }
 
@@ -706,7 +538,7 @@ impl Shell {
         report.push_str("\n\n");
 
         report.push_str("What the app would do\n---------------------\n");
-        match self.plan.as_ref() {
+        match self.state.plan.as_ref() {
             Some(plan) => {
                 for line in plan.describe() {
                     report.push_str(&line);
@@ -719,8 +551,8 @@ impl Shell {
 
         report.push_str("What is wrong with it\n---------------------\n");
         let mut said_anything = false;
-        let plan_advice: &[Advice] = self.plan.as_ref().map_or(&[], Plan::advice);
-        for one in self.advice.iter().chain(plan_advice) {
+        let plan_advice: &[Advice] = self.state.plan.as_ref().map_or(&[], Plan::advice);
+        for one in self.state.advice.iter().chain(plan_advice) {
             let tag = if one.is_serious() { "problem" } else { "note" };
             report.push_str(&format!("{tag}: {one}\n"));
             said_anything = true;
@@ -731,26 +563,26 @@ impl Shell {
         report.push('\n');
 
         report.push_str("Settings\n--------\n");
-        report.push_str(&written(&self.saved));
+        report.push_str(&written(&self.state.saved));
         report.push('\n');
 
         report.push_str("This machine\n------------\n");
         report.push_str(&format!(
             "microphones: {}\noutputs: {}\nvoices that load: {}\nrecognition models: {}\n\
              threads available: {}\nutterances this session: {}\n",
-            self.found.microphones.len(),
-            self.found.speakers.len(),
-            self.found.voices.len(),
-            self.found.models.len(),
+            self.state.found.microphones.len(),
+            self.state.found.speakers.len(),
+            self.state.found.voices.len(),
+            self.state.found.models.len(),
             std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
-            self.history.len(),
+            self.state.history.len(),
         ));
 
         let at = self.places.root().join("report.txt");
         match std::fs::write(&at, report) {
-            Ok(()) => self.trouble = format!("Wrote {}", at.display()),
+            Ok(()) => self.state.trouble = format!("Wrote {}", at.display()),
             Err(why) => {
-                self.trouble = format!("{} could not be written: {why}", at.display())
+                self.state.trouble = format!("{} could not be written: {why}", at.display())
             }
         }
     }
@@ -761,34 +593,28 @@ impl Shell {
     /// takes about a second and a half, and starting a second one would open
     /// the same two devices again and measure the first one's tone.
     fn check_cable(&mut self) {
-        if self.checking.is_some() {
+        if self.checking.is_running() {
             return;
         }
-        let Some(cable) = self.cables.first() else {
+        let Some(cable) = self.state.cables.first() else {
             return;
         };
         let Some(heard_on) = cable.heard_on() else {
             // A render-only device. `describe` already says so, and there is
             // nothing to listen on.
-            self.proof = cable.describe();
+            self.state.proof = cable.describe();
             return;
         };
         let speak_into = cable.speak_into().to_owned();
         let listen_on = heard_on.to_owned();
-        let (finished, waiting) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new()
-            .name("voice2tts-loopback".to_owned())
-            .spawn(move || {
-                let found = voice2tts_audio::loopback::prove_named(&speak_into, &listen_on);
-                // Nobody left to tell is not a failure: the window closed.
-                let _told = finished.send(found);
-            });
+        let started = self.checking.start(move |finished| {
+            let found = voice2tts_audio::loopback::prove_named(&speak_into, &listen_on);
+            // Nobody left to tell is not a failure: the window closed.
+            let _told = finished.send(found);
+        });
         match started {
-            Ok(_thread) => {
-                self.proof = String::new();
-                self.checking = Some(waiting);
-            }
-            Err(why) => self.proof = format!("The test could not be started: {why}"),
+            Ok(()) => self.state.proof = String::new(),
+            Err(why) => self.state.proof = format!("The test could not be started: {why}"),
         }
     }
 
@@ -798,47 +624,39 @@ impl Shell {
     /// somebody uses to talk to other people, is an app that should have asked
     /// first — and the answer is never urgent.
     fn check_updates(&mut self) {
-        if self.asking.is_some() {
+        if self.asking.is_running() {
             return;
         }
         let running = match voice2tts_core::version::Version::running() {
             Ok(running) => running,
             Err(why) => {
-                self.release = why.to_string();
+                self.state.release = why.to_string();
                 return;
             }
         };
-        let (told, waiting) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new()
-            .name("voice2tts-update".to_owned())
-            .spawn(move || {
-                let found = voice2tts_models::update::check(running);
-                let _said = told.send(found.describe());
-            });
+        let started = self.asking.start(move |told| {
+            let found = voice2tts_models::update::check(running);
+            let _said = told.send(found.describe());
+        });
         match started {
-            Ok(_thread) => {
-                self.release = String::new();
-                self.asking = Some(waiting);
+            Ok(()) => self.state.release = String::new(),
+            Err(why) => {
+                self.state.release = format!("The check could not be started: {why}")
             }
-            Err(why) => self.release = format!("The check could not be started: {why}"),
         }
     }
 
     /// Take the update answer, if it has arrived.
     fn update_answered(&mut self) -> bool {
-        let Some(waiting) = self.asking.as_ref() else {
-            return false;
-        };
-        match waiting.try_recv() {
-            Ok(said) => {
-                self.release = said;
-                self.asking = None;
+        match self.asking.poll() {
+            Polled::Idle | Polled::Running => false,
+            Polled::Got(said) => {
+                self.state.release = said;
+                self.asking.done();
                 true
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.release = "The check stopped without an answer.".to_owned();
-                self.asking = None;
+            Polled::Died => {
+                self.state.release = "The check stopped without an answer.".to_owned();
                 true
             }
         }
@@ -849,37 +667,20 @@ impl Shell {
     /// Returns whether anything changed, so a window with no test running
     /// costs one `try_recv` per tick.
     fn check_finished(&mut self) -> bool {
-        let Some(waiting) = self.checking.as_ref() else {
-            return false;
-        };
-        match waiting.try_recv() {
-            Ok(found) => {
-                self.proof = found.describe();
-                self.checking = None;
+        match self.checking.poll() {
+            Polled::Idle | Polled::Running => false,
+            Polled::Got(found) => {
+                self.state.proof = found.describe();
+                self.checking.done();
                 true
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
             // The thread died without answering. Said out loud rather than
             // leaving the button disabled for ever.
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.proof = "The test stopped without an answer.".to_owned();
-                self.checking = None;
+            Polled::Died => {
+                self.state.proof = "The test stopped without an answer.".to_owned();
                 true
             }
         }
-    }
-
-    /// How long the person has left to answer, as a sentence.
-    fn countdown(&self) -> String {
-        let Some(patience) = self.settings.review() else {
-            return String::new();
-        };
-        let Some((_ticket, since)) = self.review else {
-            return String::new();
-        };
-        let whole = u64::from(patience.into_inner());
-        let left = whole.saturating_sub(since.elapsed().as_secs());
-        format!("{left} s left")
     }
 }
 
@@ -996,7 +797,7 @@ pub fn run(places: Places, hidden: Hidden) -> Result<(), UiFault> {
     {
         let mut held = shell.borrow_mut();
         held.rebind();
-        form::show(&window, &held.editing, &held.found);
+        form::show(&window, &held.state.editing, &held.state.found);
         held.render(&window);
     }
 
@@ -1078,8 +879,8 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         // Back to the file, not to the defaults. Undo means "forget what I
         // just typed", and a button that quietly meant "forget everything I
         // have ever set" would be the last thing anybody pressed twice.
-        shell.editing = shell.saved.clone();
-        form::show(&window, &shell.editing, &shell.found);
+        shell.state.editing = shell.state.saved.clone();
+        form::show(&window, &shell.state.editing, &shell.state.found);
         shell.render(&window);
     });
 
@@ -1119,7 +920,7 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         // sources its own pipeline documented.
         let again = usize::try_from(at)
             .ok()
-            .and_then(|at| shell.history.get(at))
+            .and_then(|at| shell.state.history.get(at))
             .map(|one| one.heard.to_string());
         if let Some(text) = again {
             shell.say(&text, Source::Repeated);
@@ -1139,7 +940,6 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             ticket,
             text: text.to_string(),
         });
-        window.set_reviewing(false);
         shell.render(&window);
     });
 
@@ -1151,7 +951,6 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         shell.decide(|ticket| Verdict::Discard { ticket });
-        window.set_reviewing(false);
         shell.render(&window);
     });
 
@@ -1164,11 +963,12 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         shell
+            .state
             .editing
             .source_rules
             .get_or_insert_with(Vec::new)
             .push(form::blank_rule());
-        form::show(&window, &shell.editing, &shell.found);
+        form::show(&window, &shell.state.editing, &shell.state.found);
         shell.render(&window);
     });
 
@@ -1179,7 +979,7 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        set_rule(shell.editing.source_rules.as_mut(), at, &row);
+        set_rule(shell.state.editing.source_rules.as_mut(), at, &row);
         // Written back into the model as well as into the settings. Each field
         // of a row builds its new value from the other three, and it reads
         // those from the model -- so a row that is not updated here means
@@ -1195,8 +995,8 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        remove_rule(shell.editing.source_rules.as_mut(), at);
-        form::show(&window, &shell.editing, &shell.found);
+        remove_rule(shell.state.editing.source_rules.as_mut(), at);
+        form::show(&window, &shell.state.editing, &shell.state.found);
         shell.render(&window);
     });
 
@@ -1208,11 +1008,12 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
         };
         let mut shell = held.borrow_mut();
         shell
+            .state
             .editing
             .target_rules
             .get_or_insert_with(Vec::new)
             .push(form::blank_rule());
-        form::show(&window, &shell.editing, &shell.found);
+        form::show(&window, &shell.state.editing, &shell.state.found);
         shell.render(&window);
     });
 
@@ -1223,7 +1024,7 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        set_rule(shell.editing.target_rules.as_mut(), at, &row);
+        set_rule(shell.state.editing.target_rules.as_mut(), at, &row);
         window.get_target_rules().set_row_data(row_at(at), row);
         shell.render(&window);
     });
@@ -1235,8 +1036,8 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        remove_rule(shell.editing.target_rules.as_mut(), at);
-        form::show(&window, &shell.editing, &shell.found);
+        remove_rule(shell.state.editing.target_rules.as_mut(), at);
+        form::show(&window, &shell.state.editing, &shell.state.found);
         shell.render(&window);
     });
 
@@ -1248,10 +1049,10 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
             return;
         };
         let mut shell = held.borrow_mut();
-        shell.found = look(&shell.places, shell.runtime, &shell.editing);
-        shell.cables = cables_among(&shell.found);
+        shell.state.found = look(&shell.places, shell.runtime, &shell.state.editing);
+        shell.state.cables = cables_among(&shell.state.found);
         shell.look_again();
-        form::show(&window, &shell.editing, &shell.found);
+        form::show(&window, &shell.state.editing, &shell.state.found);
         shell.render(&window);
     });
 
@@ -1344,8 +1145,15 @@ fn wire(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) {
     });
 
     let held = Rc::clone(shell);
+    let watching = window.as_weak();
     tray.on_speak_clipboard(move || {
-        held.borrow_mut().say_clipboard();
+        let mut shell = held.borrow_mut();
+        shell.say_clipboard();
+        // Rendered like every other callback: without this, the "clipboard
+        // is empty" sentence sat in the state until something else repainted.
+        if let Some(window) = watching.upgrade() {
+            shell.render(&window);
+        }
     });
 
     tray.on_quit(|| {
@@ -1431,10 +1239,8 @@ fn ticking(shell: &Rc<RefCell<Shell>>, window: &MainWindow, tray: &Tray) -> slin
         let answered = shell.check_finished();
         let fetched = shell.setup_moved();
         let told = shell.update_answered();
-        let moved = shell.catch_up(&window) || answered || fetched || told;
-        window.set_review_countdown(shell.countdown().as_str().into());
-        tray.set_doing(window.get_doing());
-        tray.set_running(shell.running.is_some());
+        let moved = shell.catch_up() || answered || fetched || told;
+        shell.render_live(&window, &tray);
         if moved {
             shell.render(&window);
         }

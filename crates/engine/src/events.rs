@@ -41,8 +41,14 @@ pub struct Ticket(u64);
 
 impl Ticket {
     /// The first review of a session.
+    ///
+    /// `pub`, along with [`Ticket::next`], so a test outside this crate can
+    /// fabricate the events an interface consumes. That costs nothing: the
+    /// review stage only ever honours the name *it* stamped, so an invented
+    /// ticket is at worst ignored — being unguessable was never the
+    /// protection, being matched by name is.
     #[must_use]
-    pub(crate) const fn first() -> Self {
+    pub const fn first() -> Self {
         Self(0)
     }
 
@@ -52,7 +58,7 @@ impl Ticket {
     /// utterances and the failure it would cause -- two live reviews with the
     /// same name -- needs the previous one to still be on screen.
     #[must_use]
-    pub(crate) const fn next(self) -> Self {
+    pub const fn next(self) -> Self {
         Self(self.0.wrapping_add(1))
     }
 }
