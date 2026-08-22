@@ -22,6 +22,9 @@ voice2tts-engine = { workspace = true }
 slint = { workspace = true }
 toml = { workspace = true }
 arboard = { workspace = true }
+# Putting a bug report into a GitHub issue URL. Already in the tree under
+# `url`, so this is a name, not a second copy.
+percent-encoding = { workspace = true }
 global-hotkey = { workspace = true }
 auto-launch = { workspace = true }
 single-instance = { workspace = true }

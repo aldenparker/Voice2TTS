@@ -103,6 +103,7 @@ ort = { version = "2.0.0-rc.12", features = ["download-binaries", "load-dynamic"
 # Text to IPA, for every Piper voice whose config says `phoneme_type: espeak`.
 # Builds espeak-ng from source, so it wants CMake and libclang too.
 espeak-rs = "0.2"
+espeak-rs-sys = "0.2"
 
 # Japanese, which needs a different phonemizer entirely and gets one COMPILED
 # IN, dictionary and all. That deletes 0.7's Japanese add-on and with it the
@@ -143,6 +144,7 @@ sha2 = "0.10"
 # Piper publishes MD5s for its voices and nothing stronger. A digest the
 # source actually publishes beats none; see `fetch::Checked::AgainstMd5`.
 md-5 = "0.10"
+percent-encoding = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # The Linux ONNX Runtime is a .tgz where the Windows one is a .zip. Two small

@@ -122,14 +122,15 @@ pub fn fetch_everything<S: Fn(Step)>(
     say: &S,
 ) {
     say(Step::Fetching("ONNX Runtime".to_owned()));
-    let fetched = voice2tts_fetch::runtime::fetch_reporting(places.root(), &|progress| {
-        say(Step::Progress {
-            what: "ONNX Runtime".to_owned(),
-            done: progress.done(),
-            total: progress.total(),
+    let got_runtime =
+        voice2tts_fetch::runtime::fetch_reporting(places.root(), &|progress| {
+            say(Step::Progress {
+                what: "ONNX Runtime".to_owned(),
+                done: progress.done(),
+                total: progress.total(),
+            });
         });
-    });
-    if let Err(why) = fetched {
+    if let Err(why) = got_runtime {
         say(Step::Stopped(why.to_string()));
         return;
     }
@@ -183,55 +184,75 @@ pub fn fetch_everything<S: Fn(Step)>(
         "{what}, about {} MB",
         offered.megabytes()
     )));
-    let fetched = offered.fetch_reporting(&places.models(), &|piece, progress| {
+    let got_model = offered.fetch_reporting(&places.models(), &|piece, progress| {
         say(Step::Progress {
             what: format!("{what} ({piece})"),
             done: progress.done(),
             total: progress.total(),
         });
     });
-    if let Err(why) = fetched {
+    if let Err(why) = got_model {
         say(Step::Stopped(why.to_string()));
         return;
     }
 
-    let mut fetched_voice = None;
-    if let Some(voice) = voice2tts_fetch::library::best_for(speaks) {
-        let what = format!("a {} voice", speaks.name());
-        say(Step::Fetching(format!(
-            "{what}, about {} MB",
-            voice.megabytes()
-        )));
-        let voices = places.voices();
-        let fetched = voice.fetch_reporting(&voices, &|progress| {
+    let fetched_voice = match voice2tts_fetch::library::best_for(speaks) {
+        Some(voice) => match fetch_the_voice(places, speaks, voice, runtime, say) {
+            Ok(key) => Some(key),
+            Err(why) => {
+                say(Step::Stopped(why));
+                return;
+            }
+        },
+        None => None,
+    };
+
+    say(Step::Ready { fetched_voice });
+}
+
+/// Fetch one voice and prove it loads; the key of the voice, for choosing.
+///
+/// Proved by loading, which is what verifies the config -- see
+/// `voice2tts_models::library`. A voice that downloaded and will not load is
+/// a first run that ends with "ready" and nothing to say, which is the 0.7
+/// failure the whole module exists to prevent.
+///
+/// # Errors
+///
+/// The sentence for [`Step::Stopped`]: the fetch failed, the download would
+/// not scan, or it scanned and would not load.
+fn fetch_the_voice<S: Fn(Step)>(
+    places: &Places,
+    speaks: Language,
+    voice: &voice2tts_fetch::library::Offered,
+    runtime: Onnx,
+    say: &S,
+) -> Result<String, String> {
+    let what = format!("a {} voice", speaks.name());
+    say(Step::Fetching(format!(
+        "{what}, about {} MB",
+        voice.megabytes()
+    )));
+    let voices = places.voices();
+    voice
+        .fetch_reporting(&voices, &|progress| {
             say(Step::Progress {
                 what: what.clone(),
                 done: progress.done(),
                 total: progress.total(),
             });
-        });
-        if let Err(why) = fetched {
-            say(Step::Stopped(why.to_string()));
-            return;
-        }
-        // Proved by loading, which is what verifies the config -- see
-        // `voice2tts_models::library`.
-        let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&voices);
-        let Some(installed) = catalogue.find(voice.key()) else {
-            say(Step::Stopped(format!(
-                "{} downloaded and then would not scan",
-                voice.key()
-            )));
-            return;
-        };
-        if let Err(why) = voice2tts_models::synth::Synthesiser::load(installed, runtime) {
-            say(Step::Stopped(why.to_string()));
-            return;
-        }
-        fetched_voice = Some(voice.key().to_owned());
-    }
-
-    say(Step::Ready { fetched_voice });
+        })
+        .map_err(|why| why.to_string())?;
+    let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&voices);
+    let Some(installed) = catalogue.find(voice.key()) else {
+        return Err(format!(
+            "{} downloaded and then would not scan",
+            voice.key()
+        ));
+    };
+    voice2tts_models::synth::Synthesiser::load(installed, runtime)
+        .map_err(|why| why.to_string())?;
+    Ok(voice.key().to_owned())
 }
 
 #[cfg(test)]

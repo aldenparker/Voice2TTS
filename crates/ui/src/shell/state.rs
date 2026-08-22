@@ -7,12 +7,12 @@
 //! handles, the running session, the worker threads — stays in
 //! [`super::Shell`], which delegates every event to this.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Instant;
 
 use voice2tts_engine::events::Doing;
 
-use voice2tts_core::advice::Advice;
+use voice2tts_core::advice::{Advice, Where};
 use voice2tts_core::plan::Plan;
 use voice2tts_core::settings::{RawSettings, Settings};
 use voice2tts_engine::downloads::{self, Have, Published, Row};
@@ -153,6 +153,43 @@ pub(super) struct Review {
     pub(super) text: String,
 }
 
+/// Something that went wrong, and the one thing the window can offer for it.
+///
+/// Shown in a modal, one at a time, until dismissed. The header line used to
+/// carry these and cut them off at the width of the row, which is how "espeak
+/// data is not beside the binary, looked in …" arrived as "espeak data is not
+/// bes". An error that nobody can read is an error nobody reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Problem {
+    pub(super) text: String,
+    pub(super) remedy: Remedy,
+}
+
+/// What the modal offers beside Dismiss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Remedy {
+    /// A tab where a setting reaches it: the Fix button turns to it.
+    Fix(Where),
+    /// Nothing in the settings reaches it: the bug report button.
+    Report,
+}
+
+impl Problem {
+    /// A piece of serious advice, as a problem.
+    ///
+    /// Advice names where it is acted on; when that place is a tab the
+    /// remedy is to turn to it, and when it is the installation itself
+    /// ([`Where::Install`]) there is no tab and the remedy is the report.
+    fn about(advice: &Advice) -> Self {
+        let remedy = crate::choices::tab_for(advice.at())
+            .map_or(Remedy::Report, |_tab| Remedy::Fix(advice.at()));
+        Self {
+            text: advice.text().to_owned(),
+            remedy,
+        }
+    }
+}
+
 /// Everything the interface holds that is not a handle.
 ///
 /// No Slint type appears below this line, and no method here touches a
@@ -185,8 +222,16 @@ pub(super) struct ShellState {
     pub(super) heard: Option<String>,
     /// The review on screen, if any.
     pub(super) review: Option<Review>,
-    /// A stage that stopped, or something that was not said.
-    pub(super) trouble: String,
+    /// One short sentence for the header: what just happened that is not an
+    /// error — "nothing is running", "the clipboard is empty", "wrote the
+    /// report". Errors do not go here; they go to `problems`.
+    pub(super) notice: String,
+    /// What went wrong and has not been dismissed, oldest first. The front
+    /// is the one on screen.
+    problems: VecDeque<Problem>,
+    /// The serious advice already raised as a problem, by its text, so each
+    /// sentence is raised once for as long as it stands.
+    announced: BTreeSet<String>,
     /// What the last loopback test found, as a sentence.
     pub(super) proof: String,
     /// What a fresh install is still missing, as a sentence.
@@ -245,7 +290,9 @@ impl ShellState {
             history: Vec::new(),
             heard: None,
             review: None,
-            trouble: String::new(),
+            notice: String::new(),
+            problems: VecDeque::new(),
+            announced: BTreeSet::new(),
             proof: String::new(),
             missing,
             release: String::new(),
@@ -341,7 +388,7 @@ impl ShellState {
                     row.pending = false;
                 }
             }
-            Event::HeardNothing { why } => self.trouble = why,
+            Event::HeardNothing { why } => self.notice = why,
             Event::Reviewing {
                 ticket,
                 text,
@@ -385,7 +432,7 @@ impl ShellState {
                     );
                     self.history.truncate(REMEMBERED);
                 }
-                self.trouble = format!("{why}: {text}");
+                self.notice = format!("{why}: {text}");
             }
             Event::Advises(advice) => self.advice.advised(advice),
             Event::Microphone { device, delivering } => match delivering {
@@ -395,11 +442,14 @@ impl ShellState {
                 ))),
                 Delivering::Sound => self.advice.microphone(None),
             },
+            // Restarting is the degrade; it is worth the header line and not
+            // a modal, because the stage is about to be back. Stopping is
+            // the collapse, and that is what the modal is for.
             Event::Recovering { stage, why } => {
-                self.trouble = format!("{stage} is restarting: {why}");
+                self.notice = format!("{stage} is restarting: {why}");
             }
             Event::Stopped { stage, why } => {
-                self.trouble = format!("{stage} has stopped: {why}");
+                self.failed(format!("{stage} has stopped: {why}"));
             }
         }
     }
@@ -430,6 +480,71 @@ impl ShellState {
         // about the last one's would stand in front of a device that has
         // since been changed in the settings.
         self.advice.microphone(None);
+    }
+
+    /// Something failed, and nothing in the settings reaches it.
+    ///
+    /// Queued behind whatever is already on screen; the same sentence is not
+    /// queued twice, so a stage that reports its death on every tick shows
+    /// one modal rather than a hundred.
+    pub(super) fn failed(&mut self, text: String) {
+        self.raise(Problem {
+            text,
+            remedy: Remedy::Report,
+        });
+    }
+
+    /// Raise every serious piece of advice that has not been raised yet.
+    ///
+    /// Called before each paint. Serious advice means the far end will hear
+    /// something wrong, and a line in the panel at the bottom is not how
+    /// anybody finds that out. Each sentence is raised once for as long as
+    /// it stands; one that clears and comes back — a microphone that dies
+    /// twice — is raised again, because that is twice.
+    pub(super) fn raise_new_advice(&mut self) {
+        let plan_advice: &[Advice] = self.plan.as_ref().map_or(&[], Plan::advice);
+        let serious = || {
+            self.advice
+                .all()
+                .chain(plan_advice)
+                .filter(|one| one.is_serious())
+        };
+        let standing: BTreeSet<String> =
+            serious().map(|one| one.text().to_owned()).collect();
+        let fresh: Vec<Problem> = serious()
+            .filter(|one| !self.announced.contains(one.text()))
+            .map(Problem::about)
+            .collect();
+        self.announced = standing;
+        for problem in fresh {
+            self.raise(problem);
+        }
+    }
+
+    /// The problem on screen, if any.
+    pub(super) fn problem(&self) -> Option<&Problem> {
+        self.problems.front()
+    }
+
+    /// Take the problem on screen down; the next one, if any, shows.
+    pub(super) fn dismiss_problem(&mut self) -> Option<Problem> {
+        self.problems.pop_front()
+    }
+
+    /// Queue a problem, unless the same sentence is already waiting.
+    ///
+    /// A problem asks for the window the way a review does: a modal behind
+    /// a full-screen game is a modal nobody reads.
+    fn raise(&mut self, problem: Problem) {
+        if self
+            .problems
+            .iter()
+            .any(|queued| queued.text == problem.text)
+        {
+            return;
+        }
+        self.problems.push_back(problem);
+        self.wants_front = true;
     }
 
     /// The history row that has been waiting for the voice the longest.
@@ -554,6 +669,112 @@ mod tests {
         assert!(!state.take_wants_front(), "it asked twice");
     }
 
+    /// A stage that stopped is an error, and an error is a modal — with the
+    /// bug report as its remedy, because no setting brings a dead stage
+    /// back. Reported once, however many times the event repeats.
+    #[test]
+    fn a_stopped_stage_raises_one_problem_to_report() {
+        let mut state = fresh();
+        for _again in 0..3 {
+            state.saw(
+                Event::Stopped {
+                    stage: "speak",
+                    why: "the device went away".to_owned(),
+                },
+                Instant::now(),
+            );
+        }
+        let shown = state.problem().expect("a problem on screen");
+        assert!(shown.text.contains("speak has stopped"), "{}", shown.text);
+        assert_eq!(shown.remedy, Remedy::Report);
+        assert!(
+            state.take_wants_front(),
+            "an error did not ask for the window"
+        );
+        assert!(state.dismiss_problem().is_some());
+        assert!(
+            state.problem().is_none(),
+            "the same sentence was queued twice"
+        );
+    }
+
+    /// Serious advice becomes a problem once, stays quiet while it stands,
+    /// and is raised again if it clears and comes back. Its remedy is the
+    /// tab it names.
+    #[test]
+    fn serious_advice_is_raised_once_until_it_clears() {
+        let mut state = fresh();
+        let warning = || vec![Advice::serious("no hotkey".to_owned(), Where::Triggers)];
+        state.advice.bound(warning());
+        state.raise_new_advice();
+        assert_eq!(
+            state.problem().map(|shown| shown.remedy),
+            Some(Remedy::Fix(Where::Triggers))
+        );
+        let _dismissed = state.dismiss_problem();
+
+        state.raise_new_advice();
+        assert!(
+            state.problem().is_none(),
+            "raised again while it still stood"
+        );
+
+        state.advice.bound(Vec::new());
+        state.raise_new_advice();
+        state.advice.bound(warning());
+        state.raise_new_advice();
+        assert!(state.problem().is_some(), "it came back and nobody said so");
+    }
+
+    /// Advice about the installation names no tab, so its remedy is the
+    /// report — not a Fix button that turns to a page where nothing can be
+    /// done, which is what the espeak-data advice used to offer.
+    #[test]
+    fn advice_no_tab_reaches_is_reported_instead() {
+        let mut state = fresh();
+        state.advice.booted(vec![Advice::serious(
+            "espeak-ng's data is not beside the binary".to_owned(),
+            Where::Install,
+        )]);
+        state.raise_new_advice();
+        assert_eq!(
+            state.problem().map(|shown| shown.remedy),
+            Some(Remedy::Report)
+        );
+    }
+
+    /// A note is not an error. The panel lists it; nothing pops up.
+    #[test]
+    fn a_note_is_not_raised() {
+        let mut state = fresh();
+        state.advice.bound(vec![Advice::note(
+            "sixteen threads".to_owned(),
+            Where::Advanced,
+        )]);
+        state.raise_new_advice();
+        assert!(state.problem().is_none());
+    }
+
+    /// Problems show one at a time, oldest first, and Dismiss moves to the
+    /// next.
+    #[test]
+    fn problems_show_in_order_and_dismiss_one_at_a_time() {
+        let mut state = fresh();
+        state.failed("first".to_owned());
+        state.failed("second".to_owned());
+        assert_eq!(
+            state.problem().map(|shown| shown.text.as_str()),
+            Some("first")
+        );
+        let _gone = state.dismiss_problem();
+        assert_eq!(
+            state.problem().map(|shown| shown.text.as_str()),
+            Some("second")
+        );
+        let _gone = state.dismiss_problem();
+        assert!(state.problem().is_none());
+    }
+
     /// The fold: the most active stage wins, and a stage saying "idle"
     /// hands the display back instead of leaving its last word standing.
     #[test]
@@ -633,8 +854,6 @@ mod tests {
     /// session said standing.
     #[test]
     fn replanning_does_not_wipe_the_other_sources() {
-        use voice2tts_core::advice::Where;
-
         let mut board = AdviceBoard::default();
         board.bound(vec![Advice::serious(
             "no hotkey".to_owned(),
@@ -664,8 +883,6 @@ mod tests {
     /// microphone advises every few seconds all day long.
     #[test]
     fn engine_advice_is_bounded() {
-        use voice2tts_core::advice::Where;
-
         let mut board = AdviceBoard::default();
         for turn in 0..200_u32 {
             board.advised(Advice::serious(format!("advice {turn}"), Where::Audio));

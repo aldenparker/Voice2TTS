@@ -42,6 +42,9 @@ ct2rs = { workspace = true }
 ort = { workspace = true }
 libloading = { workspace = true }
 espeak-rs = { workspace = true }
+# The two calls `espeak-rs` does not wrap: asking espeak-ng which data path it
+# compiled in. See `espeak::compiled_in`.
+espeak-rs-sys = { workspace = true }
 jpreprocess = { workspace = true }
 unicode-normalization = { workspace = true }
 mel_spec = { workspace = true }

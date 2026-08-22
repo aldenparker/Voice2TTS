@@ -14,6 +14,29 @@
 //!    exactly what the installer has to do, done at the one moment we know
 //!    where both ends are. Skipping it produces `Failed to set voice: en-us`,
 //!    which reads like a missing language and is a missing directory.
+//!
+//! # This script races the build it copies from, and loses the first time
+//!
+//! Cargo runs a crate's build script after a dependency's build script **only
+//! when that dependency declares a `links` key** — that is the mechanism
+//! `DEP_*` variables ride on, and it is the only ordering there is.
+//! `espeak-rs-sys` declares none. So on a fresh target directory this script
+//! runs in the first seconds of the build, minutes before espeak-ng's `CMake`
+//! build has produced a single dictionary, and finds nothing.
+//!
+//! What follows from that is the shape of the rerun directives below: while
+//! nothing was staged, the script names a file that does not exist as
+//! something it depends on, which cargo treats as "changed" on every build,
+//! so the *next* build stages the data. Once staged, it depends on the
+//! `phontab` it copied from, and reruns only if that changes. The old
+//! `rerun-if-changed=build.rs` pinned the miss for ever: a `cargo run` from a
+//! clean checkout never found its data until the script itself was edited.
+//!
+//! The first build is still without it. A development binary survives that
+//! because espeak-ng also compiles its own install path in (the same
+//! `OUT_DIR`), and `voice2tts_models::espeak` proves and uses that path as
+//! its last resort. A shipped binary has no such path, which is why staging
+//! matters and why the miss is a warning rather than nothing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -50,14 +73,32 @@ fn main() {
                     copy_tree(&dictionaries, &beside.join("espeak-ng-data"));
                 }
             }
+            // Rerun only if the copy this came from changes -- a newer
+            // espeak-rs-sys, a cleaned target -- not on every build.
+            directive!(
+                "cargo:rerun-if-changed={}",
+                dictionaries.join("phontab").display()
+            );
         }
         (dictionaries, profile) => {
-            // A warning rather than a failure: the library still links, and a
-            // packaging job that stages the data another way is legitimate.
-            // What is not acceptable is finding out at the first utterance.
+            // Not a failure: the library still links, and a packaging job that
+            // stages the data another way is legitimate. What is not
+            // acceptable is finding out at the first utterance, or never
+            // looking again -- see the module doc.
+            if let Some(builds) = build_dir() {
+                // A path that does not exist is "changed" on every build, so
+                // the script runs again once espeak-ng has finished.
+                directive!(
+                    "cargo:rerun-if-changed={}",
+                    builds.join("espeak-rs-sys-has-not-finished").display()
+                );
+            }
             directive!(
-                "cargo:warning=espeak-ng-data was not staged (dictionaries={dictionaries:?}, profile={profile:?}); \
-                 synthesis will fail with \"Failed to set voice\" until it is beside the binary"
+                "cargo:warning=espeak-ng-data was not staged beside the binary \
+                 (dictionaries={dictionaries:?}, profile={profile:?}). On a fresh target \
+                 directory this is the script running before espeak-ng has built; the next \
+                 build stages it. Until then a development binary falls back to the data \
+                 path espeak-ng compiled in, and a shipped one cannot speak at all."
             );
         }
     }
@@ -69,6 +110,14 @@ fn main() {
 /// grandparent is the directory holding every build script's output, including
 /// the one we want. `espeak-rs-sys` has no `links` key, so there is no
 /// `DEP_*` variable to ask instead.
+///
+/// # Only a build that has finished
+///
+/// Cargo writes a build script's captured stdout to `<root>/output` **after**
+/// the script exits, so that file is the one sign the `CMake` build is over. A
+/// root without it is a build still running — and copying from one of those
+/// is how a truncated `phontab` would be staged and then, because the copy
+/// skips files already there, never repaired.
 ///
 /// # Three directories, and two of them are traps
 ///
@@ -90,8 +139,7 @@ fn main() {
 /// file espeak opens first** — `phontab` — and, of the candidates that do, the
 /// one with the most in it. Proved, not present, in a build script.
 fn espeak_data() -> Option<PathBuf> {
-    let out = PathBuf::from(std::env::var_os("OUT_DIR")?);
-    let builds = out.parent()?.parent()?;
+    let builds = build_dir()?;
     let roots: Vec<PathBuf> = fs::read_dir(builds)
         .ok()?
         .filter_map(Result::ok)
@@ -101,6 +149,7 @@ fn espeak_data() -> Option<PathBuf> {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("espeak-rs-sys-"))
         })
+        .filter(|root| root.join("output").is_file())
         .collect();
 
     let mut complete: Vec<(usize, PathBuf)> = roots
@@ -135,11 +184,16 @@ fn entries_in(path: &Path) -> usize {
     fs::read_dir(path).map_or(0, |found| found.filter_map(Result::ok).count())
 }
 
-/// `<target>/<profile>`, where the binaries end up.
-fn profile_dir() -> Option<PathBuf> {
+/// `<target>/<profile>/build`, where every build script's output lives.
+fn build_dir() -> Option<PathBuf> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR")?);
     // .../<profile>/build/<crate>-<hash>/out
-    Some(out.parent()?.parent()?.parent()?.to_path_buf())
+    Some(out.parent()?.parent()?.to_path_buf())
+}
+
+/// `<target>/<profile>`, where the binaries end up.
+fn profile_dir() -> Option<PathBuf> {
+    Some(build_dir()?.parent()?.to_path_buf())
 }
 
 /// Copy a directory tree, skipping files that are already there.

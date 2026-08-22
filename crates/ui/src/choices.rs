@@ -177,23 +177,25 @@ pub const fn case_from(ignored: bool) -> Case {
     if ignored { Case::Ignore } else { Case::Respect }
 }
 
-/// The tab that fixes a piece of advice.
+/// Which tab a piece of advice is acted on, or `None` when no tab reaches it.
 ///
-/// The titles are the ones in `window.slint`. They are strings because the
-/// window is the only thing that knows what a tab is, and a number here would
-/// be a second copy of the tab order — which is the mistake this whole module
-/// is about.
-pub const fn tab_for(at: Where) -> &'static str {
+/// `None` is [`Where::Install`]: a file the build should have laid down. The
+/// window shows no Fix button for that -- a button that turned to a tab where
+/// nothing could be done was the espeak-data bug -- and offers the bug
+/// report instead.
+#[must_use]
+pub const fn tab_for(at: Where) -> Option<&'static str> {
     match at {
-        Where::Triggers => "Speaking",
-        Where::Translate => "Translation",
-        Where::Voice => "Voice",
-        // Optional downloads are recognition models and voices; the models are
-        // the ones advice is usually about.
-        Where::Recognition | Where::AddOns => "Recognition",
-        Where::Audio => "Devices",
-        Where::Words => "Rules",
-        Where::Advanced => "Advanced",
+        Where::Triggers => Some("Speaking"),
+        Where::Translate => Some("Translation"),
+        Where::Voice => Some("Voice"),
+        Where::Recognition => Some("Recognition"),
+        // Optional downloads have a page of their own now.
+        Where::AddOns => Some("Models"),
+        Where::Audio => Some("Devices"),
+        Where::Words => Some("Rules"),
+        Where::Advanced => Some("Advanced"),
+        Where::Install => None,
     }
 }
 
@@ -202,7 +204,7 @@ pub const fn tab_for(at: Where) -> &'static str {
 /// Written here so that [`tab_index`] can turn a title into the number the
 /// window wants, and so the test below can prove every [`Where`] names one
 /// that exists.
-pub const TABS: [&str; 8] = [
+pub const TABS: [&str; 9] = [
     "Speak",
     "Speaking",
     "Translation",
@@ -210,6 +212,7 @@ pub const TABS: [&str; 8] = [
     "Recognition",
     "Devices",
     "Rules",
+    "Models",
     "Advanced",
 ];
 
@@ -324,7 +327,7 @@ mod tests {
             Where::AddOns,
             Where::Advanced,
         ] {
-            let title = tab_for(at);
+            let title = tab_for(at).unwrap_or_else(|| panic!("{at:?} names no tab"));
             assert!(
                 TABS.contains(&title),
                 "{at:?} names {title}, which is not a tab"
@@ -334,5 +337,8 @@ mod tests {
                 "{title} resolved to the Speak tab, which fixes nothing"
             );
         }
+        // And the one that names no tab says so, rather than pointing at a
+        // tab where nothing can be done.
+        assert_eq!(tab_for(Where::Install), None);
     }
 }
