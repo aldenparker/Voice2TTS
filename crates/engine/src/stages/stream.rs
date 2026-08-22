@@ -162,12 +162,7 @@ fn streaming_loop(
             std::thread::sleep(LISTEN_TICK);
             continue;
         }
-        if watch.heard(arrived.samples(), arrived.duration()) == Hearing::NothingAtAll {
-            tell.say(Event::Advises(Advice::serious(
-                Watch::describe(heard.device()),
-                Where::Audio,
-            )));
-        }
+        warn_if_dead(&mut watch, &arrived, heard.device(), tell);
         pending.extend_from_slice(
             &converting
                 .feed(arrived.samples())
@@ -238,6 +233,19 @@ fn streaming_loop(
 
     release(&mut progressive, language, out);
     Ok(())
+}
+
+/// Say so when the microphone is delivering exact zeros.
+///
+/// The same watch `listen` keeps, split out only because the loop above is
+/// at the length where clippy is right that it hides things.
+fn warn_if_dead(watch: &mut Watch, arrived: &Pcm, device: &str, tell: &Reporter) {
+    if watch.heard(arrived.samples(), arrived.duration()) == Hearing::NothingAtAll {
+        tell.say(Event::Advises(Advice::serious(
+            Watch::describe(device),
+            Where::Audio,
+        )));
+    }
 }
 
 fn seconds_of(samples: usize) -> Duration {

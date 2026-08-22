@@ -278,7 +278,6 @@ pub fn find_the_dictionaries(places: &Places) -> Option<Advice> {
 /// [`voice2tts_models::runtime::OnnxFault`] as a hard fault, while the window
 /// treats a missing runtime as a first run. Flattening here would force one
 /// of them to lie. The advice is espeak's, when its data cannot be found.
-#[must_use]
 pub fn boot(
     places: &Places,
 ) -> (

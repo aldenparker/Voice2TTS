@@ -175,26 +175,22 @@ pub fn fetch_everything<S: Fn(Step)>(
     // A model this build does not offer is said out loud rather than skipped:
     // skipping it is how a first run downloads everything except the one thing
     // it is configured to use and then sits there.
-    match voice2tts_models::catalogue::offered(model) {
-        Some(offered) => {
-            say(Step::Fetching(format!(
-                "the {} recognition model, about {} MB",
-                offered.key(),
-                offered.megabytes()
-            )));
-            if let Err(why) = offered.fetch(&places.models()) {
-                say(Step::Stopped(why.to_string()));
-                return;
-            }
-        }
-        None => {
-            say(Step::Stopped(format!(
-                "the settings ask for the {model:?} recognition model, which this \
-                 build cannot fetch. Choose one on the Recognition page, or put \
-                 it in the models directory yourself."
-            )));
-            return;
-        }
+    let Some(offered) = voice2tts_models::catalogue::offered(model) else {
+        say(Step::Stopped(format!(
+            "the settings ask for the {model:?} recognition model, which this \
+             build cannot fetch. Choose one on the Recognition page, or put \
+             it in the models directory yourself."
+        )));
+        return;
+    };
+    say(Step::Fetching(format!(
+        "the {} recognition model, about {} MB",
+        offered.key(),
+        offered.megabytes()
+    )));
+    if let Err(why) = offered.fetch(&places.models()) {
+        say(Step::Stopped(why.to_string()));
+        return;
     }
 
     let mut fetched_voice = None;
@@ -212,24 +208,18 @@ pub fn fetch_everything<S: Fn(Step)>(
         // Proved by loading, which is what verifies the config -- see
         // `voice2tts_models::library`.
         let (catalogue, _advice) = voice2tts_models::voices::Catalogue::scan(&voices);
-        match catalogue.find(voice.key()) {
-            Some(installed) => {
-                if let Err(why) =
-                    voice2tts_models::synth::Synthesiser::load(installed, runtime)
-                {
-                    say(Step::Stopped(why.to_string()));
-                    return;
-                }
-                fetched_voice = Some(voice.key().to_owned());
-            }
-            None => {
-                say(Step::Stopped(format!(
-                    "{} downloaded and then would not scan",
-                    voice.key()
-                )));
-                return;
-            }
+        let Some(installed) = catalogue.find(voice.key()) else {
+            say(Step::Stopped(format!(
+                "{} downloaded and then would not scan",
+                voice.key()
+            )));
+            return;
+        };
+        if let Err(why) = voice2tts_models::synth::Synthesiser::load(installed, runtime) {
+            say(Step::Stopped(why.to_string()));
+            return;
         }
+        fetched_voice = Some(voice.key().to_owned());
     }
 
     say(Step::Ready { fetched_voice });
