@@ -80,7 +80,9 @@ pub enum Doing {
     Hearing,
     /// Working out what was said, or what to say.
     Thinking,
-    /// Speaking. The microphone is deliberately not being listened to.
+    /// Speaking. In sentence mode the microphone is deliberately not being
+    /// listened to meanwhile; streaming keeps listening — see
+    /// `stages::stream`.
     Speaking,
 }
 
@@ -146,6 +148,20 @@ pub enum Commentary {
     /// How often streaming is managing to re-read the buffer, and on what
     /// device.
     StreamingPace,
+    /// How many phrases are waiting for the voice, when that is worth saying.
+    StreamingBacklog,
+    /// How much audio the microphone has dropped, when it has dropped any.
+    AudioDropped,
+}
+
+impl fmt::Display for Commentary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match *self {
+            Self::StreamingPace => "the streaming pace",
+            Self::StreamingBacklog => "the voice's backlog",
+            Self::AudioDropped => "dropped audio",
+        })
+    }
 }
 
 /// Something worth telling the interface about.
@@ -184,6 +200,14 @@ pub enum Event {
         language: Spoken,
         /// Where it came from.
         source: Source,
+        /// The words as they were recognised or typed, before rules and
+        /// translation. Carried here rather than matched up by the window
+        /// from the `Recognised` before it: with translation on, two phrases
+        /// can be recognised before the first is composed, and a pairing by
+        /// order put the second's words on the first's row and left the
+        /// second with none. The stage that composed it knows what it
+        /// composed it from; nobody has to guess.
+        heard: String,
     },
     /// Words were spoken.
     Spoke {
@@ -239,23 +263,25 @@ pub enum Event {
         /// Discarded, or nobody answered in time.
         why: String,
     },
-    /// Running commentary: something worth a line while the graph runs.
+    /// Running commentary: something worth a line while the graph runs, or
+    /// the end of it.
     ///
     /// `about` names the subject, and the window keeps the latest sentence
     /// per subject — so a stage that measures its pace every session puts one
     /// line on the panel rather than one per session, which is what a list
-    /// that only ever grew produced. New commentary means a new
-    /// [`Commentary`] variant, and that is the point: the set of things the
-    /// engine comments on is closed and written down.
-    Advises {
+    /// that only ever grew produced. `None` withdraws the line: the subject
+    /// has nothing to say any more, as when a backlog has drained. New
+    /// commentary means a new [`Commentary`] variant, and that is the point:
+    /// the set of things the engine comments on is closed and written down.
+    Commentary {
         /// What the line is about. One line per subject.
         about: Commentary,
-        /// The line itself.
-        advice: Advice,
+        /// The line itself, or nothing more to say on the subject.
+        line: Option<Advice>,
     },
     /// Whether the microphone is delivering anything at all.
     ///
-    /// A *level*, reported when it changes, rather than an [`Event::Advises`]
+    /// A *level*, reported when it changes, rather than an [`Event::Commentary`]
     /// that could never be taken back: the interface keeps one sentence for
     /// it and clears the sentence when sound returns — or when the session
     /// stops, because a new session watches afresh.
@@ -297,6 +323,7 @@ impl fmt::Display for Event {
                 ref text,
                 language,
                 source,
+                heard: _,
             } => write!(f, "ready ({}, from {source}): {text}", language.language()),
             Self::Spoke {
                 ref text,
@@ -322,16 +349,19 @@ impl fmt::Display for Event {
                 ref text,
                 ref why,
             } => write!(f, "not said ({why}): {text}"),
-            Self::Advises {
-                about: _,
-                ref advice,
+            Self::Commentary {
+                about,
+                line: Some(ref advice),
             } => {
                 let tag = if advice.is_serious() {
                     "problem"
                 } else {
                     "note"
                 };
-                write!(f, "{tag}: {advice}")
+                write!(f, "{tag} ({about}): {advice}")
+            }
+            Self::Commentary { about, line: None } => {
+                write!(f, "nothing more to say about {about}")
             }
             Self::Microphone {
                 ref device,
@@ -367,6 +397,7 @@ mod tests {
             },
             Event::Composed {
                 text: "hallo".to_owned(),
+                heard: "hallo".to_owned(),
                 language: Spoken::new(Language::German),
                 source: Source::Microphone,
             },
@@ -379,9 +410,13 @@ mod tests {
             Event::HeardNothing {
                 why: "the recording was 40 ms long".to_owned(),
             },
-            Event::Advises {
+            Event::Commentary {
                 about: Commentary::StreamingPace,
-                advice: Advice::serious("no voice is chosen", Where::Voice),
+                line: Some(Advice::serious("no voice is chosen", Where::Voice)),
+            },
+            Event::Commentary {
+                about: Commentary::StreamingBacklog,
+                line: None,
             },
             Event::Recovering {
                 stage: "listen",

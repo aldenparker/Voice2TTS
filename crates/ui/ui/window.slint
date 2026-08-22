@@ -379,7 +379,7 @@ export component MainWindow inherits Window {
                         }
                         Field {
                             label: "Monitor volume";
-                            because: "How loudly you hear your own synthesised voice. It does not change what the far end hears.";
+                            because: "How loudly you hear your own synthesised voice. It does not change what the far end hears. With streaming the microphone stays open while the voice speaks, so if your speakers reach your microphone, turn this down or wear headphones -- otherwise the recogniser hears the voice too.";
                             HorizontalBox {
                                 padding: 0;
                                 spacing: Theme.gap;

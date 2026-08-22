@@ -119,11 +119,39 @@ impl<T> Sender<T> {
     /// The item back, so the caller can say "busy, try again" with the text
     /// still in hand rather than having lost it.
     pub fn offer(&self, item: T) -> Result<(), T> {
-        match self.inner.try_send(item) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(back) | TrySendError::Disconnected(back)) => Err(back),
+        match self.try_hand_on(item) {
+            Offered::Taken => Ok(()),
+            Offered::Full(back) | Offered::NobodyLeft(back) => Err(back),
         }
     }
+
+    /// Hand something on only if it fits right now, and say why not if not.
+    ///
+    /// For a stage that must not wait and must not mistake a full link for a
+    /// closed one: the streaming stage keeps its own outbox, tries again on
+    /// the next lap when the link is merely full, and finishes when nobody is
+    /// left to take anything.
+    pub fn try_hand_on(&self, item: T) -> Offered<T> {
+        match self.inner.try_send(item) {
+            Ok(()) => Offered::Taken,
+            Err(TrySendError::Full(back)) => Offered::Full(back),
+            Err(TrySendError::Disconnected(back)) => Offered::NobodyLeft(back),
+        }
+    }
+}
+
+/// What became of an item offered without waiting.
+///
+/// The item comes back in the two cases it was not taken, so the caller still
+/// has it: a full link is "later", a closed one is "never".
+#[derive(Debug)]
+pub enum Offered<T> {
+    /// The next stage has it.
+    Taken,
+    /// The link is full; the item is back with the caller to try again.
+    Full(T),
+    /// Every receiver has gone; the item is back, and there will be no later.
+    NobodyLeft(T),
 }
 
 impl<T> Inbox<T> {

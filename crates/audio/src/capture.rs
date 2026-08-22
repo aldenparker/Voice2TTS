@@ -64,10 +64,15 @@ pub(crate) const fn is_fatal(kind: cpal::ErrorKind) -> bool {
 
 /// How much audio the ring holds.
 ///
-/// Two seconds. Long enough that a garbage collection pause or a slow disk in
-/// another process cannot lose speech; short enough that a genuinely stuck
-/// reader is noticed rather than accumulating a backlog nobody wants played.
-const RING_SECONDS: u32 = 2;
+/// Ten seconds. The reader is the listening thread, and in streaming mode it
+/// is also the thread that runs the recogniser: a pass over the longest
+/// buffer with the biggest model that streams at all takes two seconds on a
+/// processor, and a ring that held two lost speech to exactly that. Ten is
+/// enough for that and a machine that is busy besides, and the cost is under
+/// two megabytes. A genuinely stuck reader is still noticed — [`Capture::dropped`]
+/// counts what a full ring refuses, and the stages say so — rather than
+/// found out from a missing word.
+const RING_SECONDS: u32 = 10;
 
 /// Why capture could not start, or has stopped.
 #[derive(Debug, thiserror::Error)]
