@@ -506,9 +506,14 @@ impl RawSettings {
             recognition,
             translation,
             speaking: Heard::new(speaking),
-            voice: self.voice,
-            microphone: self.microphone,
-            speaker: self.speaker,
+            voice: settle_name("voice", self.voice, Where::Voice, &mut advice),
+            microphone: settle_name(
+                "microphone",
+                self.microphone,
+                Where::Audio,
+                &mut advice,
+            ),
+            speaker: settle_name("speaker", self.speaker, Where::Audio, &mut advice),
             // The default model, named here and nowhere else.
             //
             // Multilingual, not `base.en`, and that is the whole reason it is
@@ -627,6 +632,30 @@ fn settle_recognition(
             ));
             RecognitionMode::Sentence
         }
+    }
+}
+
+/// An empty name is no name, and it says so.
+///
+/// The window never writes `voice = ""` — it writes nothing — but a hand can,
+/// and `Some("")` is the "" that 0.7 treated as "the default" in one place and
+/// as "a voice called nothing" in another. Out loud rather than silently: the
+/// file said something, and what it said was repaired.
+fn settle_name(
+    key: &str,
+    asked: Option<String>,
+    tab: Where,
+    advice: &mut Vec<Advice>,
+) -> Option<String> {
+    match asked {
+        Some(name) if name.trim().is_empty() => {
+            advice.push(Advice::note(
+                format!("`{key}` is set to an empty name in the settings file; treating it as unset."),
+                tab,
+            ));
+            None
+        }
+        other => other,
     }
 }
 
@@ -1030,6 +1059,22 @@ mod tests {
         assert!(settings.source_rules()[0].enabled(), "on unless turned off");
         assert_eq!(settings.target_rules().len(), 1);
         assert!(!settings.target_rules()[0].enabled());
+    }
+
+    /// `voice = ""` is not a voice called nothing. The getters promise `None`
+    /// for "no voice", and a hand-edited file must not be able to break that.
+    #[test]
+    fn an_empty_name_is_no_name_and_says_so() {
+        let (settings, advice) = parse(
+            r#"
+            voice = ""
+            microphone = "   "
+            "#,
+        );
+        assert_eq!(settings.voice(), None);
+        assert_eq!(settings.microphone(), None);
+        assert_eq!(advice.len(), 2, "{advice:?}");
+        assert!(advice[0].text().contains("voice"), "{advice:?}");
     }
 
     /// An unknown key is the user's typo, not ours. `deny_unknown_fields`

@@ -92,7 +92,18 @@ pub fn cut(text: &str) -> Cut {
     let keep = units
         .len()
         .saturating_sub(period.saturating_mul(copies - 1));
-    let kept = units.get(..keep).unwrap_or(&units);
+    let mut kept: Vec<String> = units.get(..keep).unwrap_or(&units).to_vec();
+    // The full stop the decoder finally put on the last copy belongs on
+    // the one copy that is kept.
+    if let (Some(last_unit), Some(kept_last)) = (units.last(), kept.last_mut())
+        && let Some(stop) = last_unit
+            .chars()
+            .next_back()
+            .filter(|c| TERMINAL.contains(c))
+        && !kept_last.ends_with(stop)
+    {
+        kept_last.push(stop);
+    }
     let joined = if has_spaces {
         kept.join(" ")
     } else {
@@ -102,6 +113,21 @@ pub fn cut(text: &str) -> Cut {
         text: joined,
         removed: copies - 1,
     }
+}
+
+/// The punctuation a repeated unit may end on without being a different unit.
+///
+/// A decoder that finally reaches end-of-text puts a full stop on the last
+/// copy: `five five five five.` is four copies of `five`, not three and a
+/// stranger. Compared without it, kept with it.
+const TERMINAL: &[char] = &['.', ',', '!', '?', ';', ':', '。', '、', '！', '？'];
+
+/// Whether two runs of units are the same run, terminal punctuation aside.
+fn same_units(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.trim_end_matches(TERMINAL) == y.trim_end_matches(TERMINAL))
 }
 
 /// The shortest unit that repeats to the end at least [`REPEATS_TO_CUT`]
@@ -120,10 +146,13 @@ fn repeating_tail(units: &[String]) -> Option<(usize, usize)> {
                 .len()
                 .saturating_sub(period.saturating_mul(copies + 1));
             let last_start = units.len().saturating_sub(period);
-            if period.saturating_mul(copies + 1) > units.len()
-                || units.get(this_start..this_start.saturating_add(period))
-                    != units.get(last_start..)
-            {
+            let (Some(this), Some(last)) = (
+                units.get(this_start..this_start.saturating_add(period)),
+                units.get(last_start..),
+            ) else {
+                break;
+            };
+            if period.saturating_mul(copies + 1) > units.len() || !same_units(this, last) {
                 break;
             }
             copies += 1;
@@ -145,6 +174,16 @@ mod tests {
         let runaway = format!("the quick brown fox {}", "five ".repeat(300).trim_end());
         let trimmed = cut(&runaway);
         assert_eq!(trimmed.text(), "the quick brown fox five");
+        assert_eq!(trimmed.removed(), 299);
+    }
+
+    /// The decoder found end-of-text at last and put a full stop on the final
+    /// copy. That is still a runaway, and the stop stays on the copy kept.
+    #[test]
+    fn a_full_stop_on_the_last_copy_does_not_hide_a_runaway() {
+        let runaway = format!("the fox {}five.", "five ".repeat(299));
+        let trimmed = cut(&runaway);
+        assert_eq!(trimmed.text(), "the fox five.");
         assert_eq!(trimmed.removed(), 299);
     }
 

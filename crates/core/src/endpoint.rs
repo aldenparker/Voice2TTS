@@ -335,26 +335,17 @@ impl Segmenter {
         None
     }
 
-    /// End any utterance in progress, because listening is stopping.
+    /// End any utterance in progress, keeping the pre-roll.
     ///
-    /// For a listener that pauses for a reason which is not the end of a
-    /// sentence — a mode change, say. What was captured *before* the pause is
-    /// real speech somebody meant to say, and 0.7 threw it away by calling
-    /// `reset()` here; this hands it back.
+    /// For a listener that stops for a reason which is not the end of a
+    /// sentence — the mode changed, the graph is shutting down. What was
+    /// captured *before* the stop is real speech somebody meant to say, and
+    /// 0.7 threw it away by calling `reset()` here; this hands it back.
     ///
     /// The app starting to speak used to be such a reason, and is not any
     /// more: the echo canceller takes the voice back out of what the
     /// microphone hears, so those windows are the room rather than the app,
     /// and both modes now listen straight through their own speech.
-    pub fn suspend(&mut self) -> Option<Utterance> {
-        let pending = self.finish(EndedBecause::Stopped);
-        self.before.clear();
-        self.speech_windows = 0;
-        self.silence_windows = 0;
-        pending
-    }
-
-    /// End any utterance in progress, keeping the pre-roll.
     pub fn flush(&mut self) -> Option<Utterance> {
         self.finish(EndedBecause::Stopped)
     }
@@ -362,7 +353,7 @@ impl Segmenter {
     /// Forget everything, including anything half-captured.
     ///
     /// The one operation that genuinely discards speech. Distinct from
-    /// [`Segmenter::suspend`], which hands it back.
+    /// [`Segmenter::flush`], which hands it back.
     pub fn forget(&mut self) {
         self.before.clear();
         self.during.clear();
@@ -397,14 +388,18 @@ impl Segmenter {
     }
 }
 
-/// How many 32 ms windows fit in a duration, at least one.
+/// How many 32 ms windows cover a duration, at least one.
 ///
-/// At least one because every one of these is a "wait for N of something"
-/// counter, and zero would mean the condition is already met — a `min_speech`
-/// of zero would make every click an utterance.
+/// Rounded *up*: every one of these is a "wait for at least this long"
+/// counter, and rounding down made 200 ms mean six windows — 192 ms — so the
+/// wait was shorter than the number in the settings said. At least one
+/// because zero would mean the condition is already met — a `min_speech` of
+/// zero would make every click an utterance.
 pub(crate) fn windows_in(how_long: Duration) -> usize {
     let millis = usize::try_from(how_long.as_millis()).unwrap_or(usize::MAX);
-    (millis / usize::try_from(WINDOW_TIME.as_millis()).unwrap_or(32)).max(1)
+    millis
+        .div_ceil(usize::try_from(WINDOW_TIME.as_millis()).unwrap_or(32))
+        .max(1)
 }
 
 #[cfg(test)]
@@ -531,15 +526,15 @@ mod tests {
         assert!(done.was_cut(), "the interface has to be able to say so");
     }
 
-    /// The 0.7 bug in `suspend`. Speech captured before the app started
-    /// speaking is real, and `reset()` threw it away.
+    /// The 0.7 bug in `suspend`. Speech captured before listening stopped is
+    /// real, and `reset()` threw it away.
     #[test]
-    fn suspending_hands_back_what_was_already_captured() {
+    fn flushing_hands_back_what_was_already_captured() {
         let mut segmenter = segmenter(Endpointing::default());
         assert!(feed(&mut segmenter, 20, 0.9, 1.0).is_none());
         assert!(segmenter.is_speaking());
 
-        let pending = segmenter.suspend().expect("they had said something");
+        let pending = segmenter.flush().expect("they had said something");
         assert_eq!(pending.ended(), EndedBecause::Stopped);
         assert!(!pending.audio().is_empty(), "the words were thrown away");
         assert!(!segmenter.is_speaking());
@@ -605,16 +600,16 @@ mod tests {
         assert!((onset.last().copied().unwrap_or(0.0) - 1.0).abs() < f32::EPSILON);
     }
 
-    /// And suspending when nobody was talking is not an utterance of silence.
+    /// And flushing when nobody was talking is not an utterance of silence.
     #[test]
-    fn suspending_mid_silence_produces_nothing() {
+    fn flushing_mid_silence_produces_nothing() {
         let mut segmenter = segmenter(Endpointing::default());
         assert!(feed(&mut segmenter, 20, 0.0, 0.0).is_none());
-        assert!(segmenter.suspend().is_none());
+        assert!(segmenter.flush().is_none());
     }
 
     /// `forget` is the one operation that discards speech, and it has to be
-    /// distinguishable from `suspend`, which does not.
+    /// distinguishable from `flush`, which does not.
     #[test]
     fn forgetting_is_not_the_same_as_suspending() {
         let mut segmenter = segmenter(Endpointing::default());
