@@ -1,0 +1,259 @@
+name: Package
+
+# The four things people install, built on every push and INSTALLED where
+# they can be: the Windows setup on the runner itself, the .deb on a bare
+# ubuntu:24.04, the .rpm on a bare fedora:latest. Nothing is published --
+# that is release.yml, on a tag -- this is the proof that what release.yml
+# would publish works. (The Nix flake is the fourth; nix.yml evaluates it, and
+# a person builds it.)
+#
+# Built without CUDA. That is twelve minutes of device code the packaging does
+# not exercise; the release build has it, and the installer is the same either
+# way.
+#
+# # What is asserted, and why
+#
+# - `espeak-ng-data/lang/` and `phontab` are IN the package. The app refuses a
+#   copy without them (models::espeak), and neither packaging tool documents
+#   whether a `**/*` glob keeps sub-directories. This is where that question
+#   is answered, every push, rather than on release day.
+# - The package installs on a bare image and the binary executes. Executing at
+#   all proves every linked library resolves; `ldconfig -p` then proves the
+#   libraries the binary opens BY NAME (X11, GL, wayland, xkbcommon) were
+#   pulled in by the declared dependencies -- the loader cannot check those,
+#   so the dependency lists in crates/app/Cargo.toml are what this checks.
+# - The Windows setup installs silently, the binary runs, the licence and the
+#   data are beside it, and it uninstalls cleanly.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "LICENSE.txt"
+      - "COPYING"
+      - "README.md"
+      - ".cargo/**"
+      - ".github/workflows/package.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "LICENSE.txt"
+      - "COPYING"
+      - "README.md"
+      - ".cargo/**"
+      - ".github/workflows/package.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned, and the same two numbers as release.yml: a major bump of either
+  # tool changes how assets are globbed, and this job is what finds that out.
+  CARGO_DEB_VERSION: "3.7.0"
+  CARGO_GENERATE_RPM_VERSION: "0.21.0"
+
+jobs:
+  # ------------------------------------------------------------------------
+  windows-installer:
+    name: Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked -p voice2tts
+
+      # Everything the installer packs, in one directory -- the same step as
+      # release.yml, so the .iss sees the same thing either way.
+      - name: Gather
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/voice2tts.exe dist/
+          Get-ChildItem target/release/*.dll -ErrorAction SilentlyContinue |
+            Copy-Item -Destination dist/
+          if (-not (Test-Path target/release/espeak-ng-data/phontab)) {
+            throw "espeak-ng-data was not staged; the binary cannot speak"
+          }
+          Copy-Item target/release/espeak-ng-data dist/ -Recurse
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps |
+            ConvertFrom-Json).packages |
+            Where-Object name -eq voice2tts |
+            Select-Object -ExpandProperty version
+          "VERSION=$version" >> $env:GITHUB_ENV
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+            "/DVersion=$version" packaging\windows\voice2tts.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      # Installed for real, silently, the way 0.7's updater and a person
+      # double-clicking both end up doing it.
+      - name: Install it
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist/Voice2TTS-*-setup.exe
+          $run = Start-Process -FilePath $setup.FullName -Wait -PassThru `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=install.log'
+          Get-Content install.log | Select-Object -Last 20
+          if ($run.ExitCode -ne 0) { throw "setup exited $($run.ExitCode)" }
+
+          $app = "$env:LOCALAPPDATA\Programs\Voice2TTS"
+          foreach ($file in 'voice2tts.exe', 'espeak-ng-data\phontab', 'LICENSE.txt', 'COPYING') {
+            if (-not (Test-Path "$app\$file")) { throw "$file is not in the install" }
+          }
+          if (-not (Test-Path "$app\espeak-ng-data\lang")) { throw "espeak-ng-data\lang is missing" }
+          $said = & "$app\voice2tts.exe" --version
+          "installed binary says: $said"
+          if ($said -notmatch [regex]::Escape($env:VERSION)) { throw "--version does not say $env:VERSION" }
+
+      - name: Uninstall it
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Voice2TTS"
+          $run = Start-Process -FilePath "$app\unins000.exe" -Wait -PassThru `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          if ($run.ExitCode -ne 0) { throw "uninstall exited $($run.ExitCode)" }
+          if (Test-Path "$app\voice2tts.exe") { throw "the binary survived uninstall" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/*setup.exe
+          retention-days: 7
+
+  # ------------------------------------------------------------------------
+  linux-packages:
+    name: Debian and RPM packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # The same list as lint.yml, plus `rpm` to read the .rpm back and
+      # `binutils` for objdump; change all five files.
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build pkg-config libclang-dev libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
+            libssl-dev rpm binutils
+
+      # The Japanese dictionary, fetched once here and handed to the build as
+      # a file, which is what an offline build (the Nix flake, a distribution
+      # builder) does. Every push therefore proves that path too, not only the
+      # download the vendored crate otherwise makes.
+      - name: Japanese dictionary
+        run: |
+          curl -fsSL -o naist-jdic-jpreprocess.tar.gz \
+            https://github.com/jpreprocess/jpreprocess/releases/download/v0.15.0/naist-jdic-jpreprocess.tar.gz
+          echo "JPREPROCESS_NAIST_JDIC_ARCHIVE=$PWD/naist-jdic-jpreprocess.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --locked -p voice2tts
+
+      - name: Everything the binary cannot speak without
+        run: test -f target/release/espeak-ng-data/phontab && test -d target/release/espeak-ng-data/lang
+
+      # What the binary links, for the step summary: the dependency lists in
+      # crates/app/Cargo.toml are checked against this by eye when they change.
+      - name: What the binary links
+        run: |
+          {
+            echo '### NEEDED'
+            echo '```'
+            objdump -p target/release/voice2tts | grep NEEDED
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Packaging tools
+        run: |
+          cargo install cargo-deb --version "$CARGO_DEB_VERSION" --locked
+          cargo install cargo-generate-rpm --version "$CARGO_GENERATE_RPM_VERSION" --locked
+
+      - name: Deb and RPM
+        run: |
+          mkdir -p dist
+          cargo deb -p voice2tts --no-build --output dist/
+          cargo generate-rpm -p crates/app --output dist/
+          ls -la dist
+
+      - name: The packages carry the data and say what they need
+        run: |
+          deb=$(ls dist/*.deb); rpm=$(ls dist/*.rpm)
+          dpkg -c "$deb" | grep -q 'usr/share/voice2tts/espeak-ng-data/lang/' \
+            || { echo "::error::the .deb has no espeak-ng-data/lang/ -- the glob flattened or missed it"; dpkg -c "$deb" | head -40; exit 1; }
+          dpkg -c "$deb" | grep -q 'usr/share/voice2tts/espeak-ng-data/phontab$' \
+            || { echo "::error::the .deb has no phontab"; exit 1; }
+          rpm -qlp "$rpm" | grep -q '^/usr/share/voice2tts/espeak-ng-data/lang/' \
+            || { echo "::error::the .rpm has no espeak-ng-data/lang/ -- the glob flattened or missed it"; rpm -qlp "$rpm" | head -40; exit 1; }
+          rpm -qlp "$rpm" | grep -q '^/usr/share/voice2tts/espeak-ng-data/phontab$' \
+            || { echo "::error::the .rpm has no phontab"; exit 1; }
+          {
+            echo '### .deb Depends'; echo '```'; dpkg-deb -f "$deb" Depends; echo '```'
+            echo '### .rpm Requires'; echo '```'; rpm -qpR "$rpm"; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Installed on a bare image: the package's own dependency list is all the
+      # image gets. Running the binary proves what is linked; `ldconfig -p`
+      # proves what is opened by name is there too.
+      - name: Install on Ubuntu 24.04
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq /dist/*.deb
+            voice2tts --version
+            VOICE2TTS_DATA=/tmp/v2t voice2tts devices || true
+            for so in libGL.so.1 libEGL.so.1 libX11.so.6 libXcursor.so.1 libXi.so.6 libXrandr.so.2 \
+                      libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 \
+                      libwayland-egl.so.1 libwayland-cursor.so.0 libasound.so.2 libfontconfig.so.1 \
+                      libgomp.so.1; do
+              ldconfig -p | grep -q "$so" || { echo "::error::$so is not pulled in by Depends"; exit 1; }
+            done
+            test -f /usr/share/voice2tts/espeak-ng-data/phontab
+            test -d /usr/share/voice2tts/espeak-ng-data/lang
+            test -f /usr/share/doc/voice2tts/LICENSE.txt
+          '
+
+      - name: Install on Fedora
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" fedora:latest bash -euxc '
+            dnf install -y -q /dist/*.rpm
+            voice2tts --version
+            VOICE2TTS_DATA=/tmp/v2t voice2tts devices || true
+            for so in libGL.so.1 libEGL.so.1 libX11.so.6 libXcursor.so.1 libXi.so.6 libXrandr.so.2 \
+                      libxcb.so.1 libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 \
+                      libwayland-egl.so.1 libwayland-cursor.so.0 libasound.so.2 libfontconfig.so.1 \
+                      libgomp.so.1; do
+              ldconfig -p | grep -q "$so" || { echo "::error::$so is not pulled in by Requires"; exit 1; }
+            done
+            test -f /usr/share/voice2tts/espeak-ng-data/phontab
+            test -d /usr/share/voice2tts/espeak-ng-data/lang
+            test -f /usr/share/licenses/voice2tts/LICENSE.txt
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          retention-days: 7

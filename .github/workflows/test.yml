@@ -1,0 +1,66 @@
+name: Test
+
+# `cargo test --workspace`, on both platforms, on every push.
+#
+# No `continue-on-error`. That was for the milestones where a `todo!()` with a
+# red test beside it WAS the specification; every one of them is written now,
+# and a suite that is allowed to fail is a suite nobody reads.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/test.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/test.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # The same list as lint.yml, with the same reasons; change all five files.
+      - name: Build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build pkg-config libclang-dev libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
+            libssl-dev
+
+      # See lint.yml: RUSTFLAGS replaces the config file's, and ct2rs needs
+      # the static CRT or the test binaries do not link.
+      - name: Static CRT (Windows)
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-D warnings -C target-feature=+crt-static" >> $env:GITHUB_ENV
+
+      - name: Test
+        run: cargo test --workspace

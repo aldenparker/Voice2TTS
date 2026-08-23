@@ -32,7 +32,7 @@ on:
       pairs:
         description: >-
           Pairs to convert, e.g. "en de fr". Blank converts every pair in
-          scripts/convert_mt.py.
+          tools/convert_mt.py.
         required: false
         default: ""
 
@@ -79,13 +79,13 @@ jobs:
             set -- $PAIRS
             for target in "$@"; do
               [ "$target" = "en" ] && continue
-              python legacy/scripts/convert_mt.py en "$target" || true
-              python legacy/scripts/convert_mt.py "$target" en || true
+              python tools/convert_mt.py en "$target" || true
+              python tools/convert_mt.py "$target" en || true
             done
-            python -c "from pathlib import Path; import sys; sys.path.insert(0, 'scripts'); \
+            python -c "from pathlib import Path; import sys; sys.path.insert(0, 'tools'); \
                        from convert_mt import write_manifest; write_manifest(Path('dist/mt'))"
           else
-            python legacy/scripts/convert_mt.py --all
+            python tools/convert_mt.py --all
           fi
 
       # A manifest listing pairs whose archives failed to upload would send
@@ -165,7 +165,7 @@ jobs:
               echo ""
               echo "Usually a model upstream does not publish under the name"
               echo "the template expects. Add it to REPO_OVERRIDES in"
-              echo "scripts/convert_mt.py."
+              echo "tools/convert_mt.py."
             } >> $GITHUB_STEP_SUMMARY
             echo "FAILED:"
             cat dist/mt/FAILURES

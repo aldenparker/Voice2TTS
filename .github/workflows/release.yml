@@ -6,16 +6,28 @@ name: Release
 #
 # # Verify is not optional
 #
-# `rust.yml` deliberately ignores tags, so without the first job here a tag push
-# would publish without a single check having run — which is exactly how 0.7
-# shipped a beta whose add-on had never been built. Everything else `needs` it.
+# The push workflows deliberately ignore tags, so without the first job here a
+# tag push would publish without a single check having run — which is exactly
+# how 0.7 shipped a beta whose add-on had never been built. Everything else
+# `needs` it.
 #
 # # Every artefact gets a `.sha256`
 #
 # Not a courtesy: the updater REFUSES a release whose installer has no checksum
-# beside it, and says so — see `crates/models/src/update.rs`, written around the
+# beside it, and says so — see `crates/fetch/src/update.rs`, written around the
 # 0.7 bug where a missing `.sha256` skipped verification and ran the installer
 # anyway. A release published without one is a release nobody is offered.
+#
+# # The release notes are the CHANGELOG section, and the release is a draft
+#
+# `publish` extracts the `## [X.Y.Z]` block for the tag from CHANGELOG.md and
+# fails if there is none: a release with no notes is a release somebody forgot
+# to describe, and that is better found before it is public. It is created as a
+# draft, so the notes and the assets get one human look; 0.7's updater offers
+# only what is published, so nothing reaches anybody until the draft is.
+#
+# What is published: the Windows setup, the .deb and the .rpm, each with its
+# digest. The Nix flake is the fourth way to install and is not a file.
 
 on:
   push:
@@ -31,6 +43,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The same two numbers as package.yml, which is where they are exercised.
+  CARGO_DEB_VERSION: "3.7.0"
+  CARGO_GENERATE_RPM_VERSION: "0.21.0"
 
 jobs:
   # ------------------------------------------------------------------------
@@ -50,13 +65,19 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The same list as lint.yml; change all five files.
       - name: Build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            cmake ninja-build libclang-dev libasound2-dev \
-            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev
+            cmake ninja-build pkg-config libclang-dev libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
+            libssl-dev
+      # See lint.yml: needed for the test binaries to link against CTranslate2.
+      - name: Static CRT (Windows)
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -98,15 +119,16 @@ jobs:
 
       # Everything the installer packs, in one directory, so the .iss has one
       # place to look and a hand-run build produces the same thing CI does.
+      # The same step as package.yml.
       - name: Gather
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/voice2tts.exe dist/
-          # Whatever the build left beside the binary comes too: `ort` may have
-          # copied `onnxruntime.dll`, and an OpenMP link may want
-          # `vcomp140.dll`. Neither is guaranteed -- the app fetches the runtime
-          # itself when it is absent -- so this is deliberately best-effort.
+          # Whatever the build left beside the binary. Today that is nothing:
+          # the runtime is fetched on first run, and the static CRT and static
+          # OpenMP leave no DLL to ship. Best-effort, so a future one is not
+          # silently missing.
           Get-ChildItem target/release/*.dll -ErrorAction SilentlyContinue |
             Copy-Item -Destination dist/
           # This one is NOT best-effort. Without espeak-ng-data the app cannot
@@ -122,11 +144,12 @@ jobs:
           $version = "${{ inputs.tag || github.ref_name }}" -replace '^v',''
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
             "/DVersion=$version" packaging\windows\voice2tts.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
       - name: Checksums
         shell: pwsh
         run: |
-          Get-ChildItem dist/*.exe | ForEach-Object {
+          Get-ChildItem dist/*setup.exe | ForEach-Object {
             $hash = (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)" | Out-File "$($_.FullName).sha256" -Encoding ascii
           }
@@ -140,7 +163,7 @@ jobs:
 
   # ------------------------------------------------------------------------
   linux:
-    name: Linux packages
+    name: Debian and RPM packages
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -150,13 +173,14 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The same list as lint.yml; change all five files.
       - name: Build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            cmake ninja-build libclang-dev libasound2-dev \
+            cmake ninja-build pkg-config libclang-dev libasound2-dev \
             libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
-            fuse libfuse2
+            libssl-dev
 
       - name: CUDA toolkit
         uses: Jimver/cuda-toolkit@v0.2.19
@@ -166,44 +190,24 @@ jobs:
           sub-packages: '["nvcc", "cudart", "cublas", "cublas-dev", "thrust", "nvrtc", "nvrtc-dev"]'
 
       - name: Build
-        # See the Windows job for why the architecture list is written out.
-        run: |
-          CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0" \
-            cargo build --release --locked --features cuda
+        # `cargo cuda`, as on Windows and on a developer's machine. The
+        # toolkit path and the architecture list come from xtask.
+        run: cargo cuda --locked
 
       # Same check as Windows, and for the same reason.
       - name: Everything the binary cannot speak without
-        run: test -f target/release/espeak-ng-data/phontab
+        run: test -f target/release/espeak-ng-data/phontab && test -d target/release/espeak-ng-data/lang
 
       - name: Packaging tools
-        run: cargo install cargo-deb cargo-generate-rpm --locked
+        run: |
+          cargo install cargo-deb --version "$CARGO_DEB_VERSION" --locked
+          cargo install cargo-generate-rpm --version "$CARGO_GENERATE_RPM_VERSION" --locked
 
       - name: Deb and RPM
         run: |
           mkdir -p dist
           cargo deb -p voice2tts --no-build --output dist/
           cargo generate-rpm -p crates/app --output dist/
-
-      # Not Flatpak. Its sandbox fights both PipeWire device creation and
-      # global shortcuts, which are two of the four things this app does.
-      - name: AppImage
-        run: |
-          curl -fsSL -o appimagetool \
-            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications \
-                   AppDir/usr/share/icons/hicolor/64x64/apps
-          cp target/release/voice2tts AppDir/usr/bin/
-          mkdir -p AppDir/usr/share/voice2tts
-          cp -r target/release/espeak-ng-data AppDir/usr/share/voice2tts/
-          cp packaging/linux/voice2tts.desktop AppDir/usr/share/applications/
-          cp packaging/linux/voice2tts.desktop AppDir/
-          cp crates/ui/ui/art/tray.png \
-             AppDir/usr/share/icons/hicolor/64x64/apps/voice2tts.png
-          cp crates/ui/ui/art/tray.png AppDir/voice2tts.png
-          ln -sf usr/bin/voice2tts AppDir/AppRun
-          ARCH=x86_64 ./appimagetool AppDir \
-            "dist/Voice2TTS-${GITHUB_REF_NAME#v}-x86_64.AppImage"
 
       - name: Checksums
         run: |
@@ -225,13 +229,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # For CHANGELOG.md -- the release notes come from it, not from a list of
+      # commit subjects.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Publish the release
+
+      - name: Release notes from the CHANGELOG
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          # index() rather than a regex: the version has dots in it.
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            /^## \[/ && on { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no '## [$version]' section. Write the release notes there first."
+            exit 1
+          fi
+          echo "### Release notes" >> "$GITHUB_STEP_SUMMARY"
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the release (as a draft)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           draft: true
-          generate_release_notes: true
+          body_path: notes.md
           files: artifacts/**/*
