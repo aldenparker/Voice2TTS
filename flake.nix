@@ -146,6 +146,13 @@
           CARGO_NET_OFFLINE = "true";
           CMAKE_GENERATOR = "Ninja";
           CMAKE_TOOLCHAIN_FILE = "${libNotLib64}";
+          # espeak-ng found nixpkgs' libsonic (the point of having it in
+          # buildInputs) and so did not compile sonic into its own static
+          # library -- but espeak-rs-sys's build script, written for the
+          # bundled case, never tells rustc to link it. `-C link-arg` lands
+          # after every object and rlib on the link line, which is where a
+          # library resolving symbols from libespeak-ng.a has to be.
+          RUSTFLAGS = "-C link-arg=-lsonic";
         };
 
         # The workspace's tests want espeak's data beside the test binaries
@@ -199,6 +206,7 @@
         env = {
           JPREPROCESS_NAIST_JDIC_ARCHIVE = "${naistJdic}";
           CMAKE_TOOLCHAIN_FILE = "${libNotLib64}";
+          RUSTFLAGS = "-C link-arg=-lsonic";
           LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
         };
       };
