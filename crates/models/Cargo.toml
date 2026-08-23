@@ -51,6 +51,21 @@ mel_spec = { workspace = true }
 ndarray = { workspace = true }
 anyhow = { workspace = true }
 
+# Declared a second time, as a build-dependency, for ORDER and nothing else:
+# `build.rs` stages espeak-ng's dictionaries beside the binary, and cargo only
+# runs one crate's build script after another's when there is a dependency
+# edge between the scripts themselves. A normal dependency gives none (see
+# build.rs); a build-dependency must be fully built -- CMake, dictionaries and
+# all -- before our script can be compiled against it. The price is one more
+# build of espeak-ng, for the host profile, on a fresh target directory.
+#
+# The feature is not optional: it is what makes the crate's CMake compile the
+# phoneme tables and the dictionaries at all (found by reading the output of a
+# build without it -- a `lang/` directory and nothing else). `espeak-rs` turns
+# it on for the normal dependency; a build-dependency gets defaults unless told.
+[build-dependencies]
+espeak-rs-sys = { workspace = true, features = ["compile-espeak-intonations"] }
+
 [lints]
 workspace = true
 
