@@ -89,21 +89,12 @@ jobs:
         # still ONE binary: cuBLAS is opened by name when a model goes to the
         # device, so this same file runs on a machine with no NVIDIA anything.
         #
-        # CUDA_PATH must use FORWARD SLASHES. CMake's legacy `FindCUDA` module
-        # interpolates it into a string and stops with `Invalid character
-        # escape '\P'` on `C:\Program Files\...`. That is twenty minutes to
-        # diagnose and one character to fix.
-        #
-        # CUDA_ARCH_LIST names Blackwell explicitly because that same legacy
-        # module's architecture table stops at CUDA 11.1: left alone it emits
-        # SASS up to 8.6 plus PTX, and every newer card pays a JIT on first
-        # load. `ct2rs` turns an arch of 10.0 or above into an explicit
-        # `-gencode`, which is the only way to reach one.
+        # `cargo cuda` is the same command a developer runs; the forward-slash
+        # CUDA_PATH and the architecture list that names Blackwell live in
+        # `xtask`, once, rather than here and in the README and in somebody's
+        # shell history. See `xtask/src/main.rs` for both.
         shell: bash
-        run: |
-          export CUDA_PATH="${CUDA_PATH//\\//}"
-          CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0" \
-            cargo build --release --locked --features cuda
+        run: cargo cuda --locked
 
       # Everything the installer packs, in one directory, so the .iss has one
       # place to look and a hand-run build produces the same thing CI does.

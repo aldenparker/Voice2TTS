@@ -23,3 +23,20 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # crate cannot set it: `[env]` here is the only place it can live.
 [env]
 ESPEAK_STATIC_CRT = "1"
+# MSBuild keeps worker nodes alive after a build and hands them to the next
+# MSBuild that asks, working directory and all. Under cargo that next MSBuild
+# is another crate's CMake build, running concurrently in a different
+# directory -- and three times in one afternoon espeak-ng's CMake build failed
+# to load a project file that was demonstrably there ("could not find a part
+# of the path"), then passed unchanged. Every CMake build a build script
+# starts is its own MSBuild anyway, so reuse buys nothing here and this
+# switch takes the flake away.
+MSBUILDDISABLENODEREUSE = "1"
+
+# `cargo cuda`: the release build with the GPU, with the environment
+# CTranslate2's CMake needs set first -- a forward-slash toolkit path and an
+# architecture list that names Blackwell. Neither can be set from inside the
+# build, so the one place left is a step that runs before cargo: `xtask`.
+# Anything after `cargo cuda` is passed to `cargo build` unchanged.
+[alias]
+cuda = "run --quiet -p xtask -- cuda"

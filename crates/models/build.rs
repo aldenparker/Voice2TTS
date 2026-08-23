@@ -15,28 +15,22 @@
 //!    where both ends are. Skipping it produces `Failed to set voice: en-us`,
 //!    which reads like a missing language and is a missing directory.
 //!
-//! # This script races the build it copies from, and loses the first time
+//! # This script used to race the build it copies from, and lose
 //!
 //! Cargo runs a crate's build script after a dependency's build script **only
-//! when that dependency declares a `links` key** — that is the mechanism
-//! `DEP_*` variables ride on, and it is the only ordering there is.
-//! `espeak-rs-sys` declares none. So on a fresh target directory this script
-//! runs in the first seconds of the build, minutes before espeak-ng's `CMake`
-//! build has produced a single dictionary, and finds nothing.
+//! when there is an edge between the two scripts** — a `links` key on the
+//! dependency, which `espeak-rs-sys` does not declare, or a build-dependency,
+//! which is what `Cargo.toml` now declares on it. A build-dependency has to be
+//! fully built, `CMake` and dictionaries and all, before this script can be
+//! compiled against it, so by the time this runs the data exists. The first
+//! version had no such edge, ran in the first seconds of a fresh build, found
+//! nothing, and warned that "the next build stages it" — which is a build
+//! that does not work the first time, and a shipped binary that cannot speak
+//! if the packaging job ever only built once.
 //!
-//! What follows from that is the shape of the rerun directives below: while
-//! nothing was staged, the script names a file that does not exist as
-//! something it depends on, which cargo treats as "changed" on every build,
-//! so the *next* build stages the data. Once staged, it depends on the
-//! `phontab` it copied from, and reruns only if that changes. The old
-//! `rerun-if-changed=build.rs` pinned the miss for ever: a `cargo run` from a
-//! clean checkout never found its data until the script itself was edited.
-//!
-//! The first build is still without it. A development binary survives that
-//! because espeak-ng also compiles its own install path in (the same
-//! `OUT_DIR`), and `voice2tts_models::espeak` proves and uses that path as
-//! its last resort. A shipped binary has no such path, which is why staging
-//! matters and why the miss is a warning rather than nothing.
+//! With the order guaranteed, not finding the data is a failure of this
+//! script, and it fails the build saying where it looked rather than
+//! warning and carrying on. A binary without its dictionaries cannot speak.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,25 +75,19 @@ fn main() {
             );
         }
         (dictionaries, profile) => {
-            // Not a failure: the library still links, and a packaging job that
-            // stages the data another way is legitimate. What is not
-            // acceptable is finding out at the first utterance, or never
-            // looking again -- see the module doc.
-            if let Some(builds) = build_dir() {
-                // A path that does not exist is "changed" on every build, so
-                // the script runs again once espeak-ng has finished.
-                directive!(
-                    "cargo:rerun-if-changed={}",
-                    builds.join("espeak-rs-sys-has-not-finished").display()
-                );
-            }
+            // A failure, and said as one. `espeak-rs-sys` is a build-dependency
+            // precisely so that its data exists before this runs; if it is not
+            // here the layout has changed, and a binary built anyway would be
+            // one that cannot speak -- which is worse than no binary.
             directive!(
-                "cargo:warning=espeak-ng-data was not staged beside the binary \
-                 (dictionaries={dictionaries:?}, profile={profile:?}). On a fresh target \
-                 directory this is the script running before espeak-ng has built; the next \
-                 build stages it. Until then a development binary falls back to the data \
-                 path espeak-ng compiled in, and a shipped one cannot speak at all."
+                "cargo:warning=espeak-ng-data could not be staged beside the binary: \
+                 dictionaries={dictionaries:?}, profile={profile:?}. Looked under {:?} for a \
+                 finished `espeak-rs-sys-*` build holding `phontab` and `lang/`. The \
+                 build-dependency in Cargo.toml guarantees that build has run, so this is a \
+                 changed layout, not timing -- see crates/models/build.rs.",
+                build_dirs()
             );
+            std::process::exit(1);
         }
     }
 }
@@ -139,9 +127,10 @@ fn main() {
 /// file espeak opens first** — `phontab` — and, of the candidates that do, the
 /// one with the most in it. Proved, not present, in a build script.
 fn espeak_data() -> Option<PathBuf> {
-    let builds = build_dir()?;
-    let roots: Vec<PathBuf> = fs::read_dir(builds)
-        .ok()?
+    let roots: Vec<PathBuf> = build_dirs()
+        .iter()
+        .filter_map(|builds| fs::read_dir(builds).ok())
+        .flatten()
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
@@ -189,6 +178,31 @@ fn build_dir() -> Option<PathBuf> {
     let out = PathBuf::from(std::env::var_os("OUT_DIR")?);
     // .../<profile>/build/<crate>-<hash>/out
     Some(out.parent()?.parent()?.to_path_buf())
+}
+
+/// Everywhere a finished `espeak-rs-sys` build can be: beside us, and — when
+/// cargo was given an explicit `--target` — in the host's build directory too.
+///
+/// The build-dependency that guarantees the order is a *host* build. Without
+/// `--target` host and target artefacts share `<target>/<profile>/build`; with
+/// it the target's go under `<target>/<triple>/<profile>/build` and the host's
+/// stay one level up, and the host's is the one certain to be complete.
+fn build_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let Some(beside) = build_dir() else {
+        return dirs;
+    };
+    if let Ok(triple) = std::env::var("TARGET") {
+        let without_triple: PathBuf = beside
+            .components()
+            .filter(|part| part.as_os_str() != triple.as_str())
+            .collect();
+        if without_triple != beside {
+            dirs.push(without_triple);
+        }
+    }
+    dirs.push(beside);
+    dirs
 }
 
 /// `<target>/<profile>`, where the binaries end up.

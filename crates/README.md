@@ -73,23 +73,22 @@ cargo check -p voice2tts-audio -p voice2tts-fetch --target x86_64-unknown-linux-
 ### Building with the GPU
 
 Off by default: it needs the CUDA toolkit present and adds twelve minutes to a
-clean build. The release workflow turns it on; locally it is
+clean build. The release workflow turns it on; locally it is one command:
 
 ```bash
-# FORWARD SLASHES. CMake's legacy FindCUDA interpolates this into a string and
-# dies with `Invalid character escape '\P'` on `C:\Program Files\...`. M0
-# found this, wrote it down, and it cost an afternoon again in M8 -- so it is
-# here, next to the command, rather than only in ROADMAP.md.
-export CUDA_PATH="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9"
-
-# Name anything past Ampere explicitly. That same legacy module's architecture
-# table stops at CUDA 11.1, so the default emits SASS to 8.6 plus PTX and a
-# newer card pays a JIT on first load. `ct2rs` turns 10.0-and-above into an
-# explicit -gencode, which is the only way to reach one.
-export CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;12.0"
-
-cargo build --release --features cuda
+cargo cuda
 ```
+
+That is `cargo build --release -p voice2tts --features cuda` run by `xtask`,
+which first sets the two things CTranslate2's CMake needs and nobody should
+have to remember: a `CUDA_PATH` with **forward slashes** (the legacy `FindCUDA`
+module dies with `Invalid character escape '\P'` on `C:\Program Files\...`,
+and that cost an afternoon in M0 and again in M8 despite being written down),
+and a `CUDA_ARCH_LIST` that names Blackwell explicitly (the module's own table
+stops at CUDA 11.1, so a newer card would pay a JIT on first load). It finds
+the toolkit from `CUDA_PATH`, or the newest one under `C:/Program Files/NVIDIA
+GPU Computing Toolkit/CUDA`, or `/usr/local/cuda`, and says which it chose.
+Anything after `cargo cuda` goes to `cargo build` unchanged.
 
 Then ask the app, which asks the loader:
 
