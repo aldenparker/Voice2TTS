@@ -73,6 +73,18 @@
       #   });
       sonic = pkgs.sonic;
 
+      # CMake's GNUInstallDirs installs to lib64 on a 64-bit system that is not
+      # Debian-flavoured -- the sandbox has no /etc/debian_version -- and
+      # onednn-src, espeak-rs-sys and ct2rs all hard-code `<out>/lib` when
+      # they tell rustc where to look ("could not find native static library
+      # `dnnl`"). The `cmake` crate passes a CMAKE_TOOLCHAIN_FILE from the
+      # environment to every build it drives, and a toolchain file is read
+      # before project(), so this one line reaches all of them. It sets
+      # nothing else, so CMake does not take it for cross-compiling.
+      libNotLib64 = pkgs.writeText "lib-not-lib64.cmake" ''
+        set(CMAKE_INSTALL_LIBDIR lib CACHE PATH "onednn-src and friends look in lib, not lib64" FORCE)
+      '';
+
       # Opened by name at runtime -- winit's X11 and Wayland libraries, GL and
       # EGL for the renderer, xkbcommon for the keyboard, ALSA, fontconfig --
       # so the loader never sees them at link time and the closure has to
@@ -133,6 +145,7 @@
           ORT_SKIP_DOWNLOAD = "1";
           CARGO_NET_OFFLINE = "true";
           CMAKE_GENERATOR = "Ninja";
+          CMAKE_TOOLCHAIN_FILE = "${libNotLib64}";
         };
 
         # The workspace's tests want espeak's data beside the test binaries
@@ -185,6 +198,7 @@
         packages = with pkgs; [ rustfmt clippy cargo-deny ];
         env = {
           JPREPROCESS_NAIST_JDIC_ARCHIVE = "${naistJdic}";
+          CMAKE_TOOLCHAIN_FILE = "${libNotLib64}";
           LD_LIBRARY_PATH = lib.makeLibraryPath runtimeLibs;
         };
       };
