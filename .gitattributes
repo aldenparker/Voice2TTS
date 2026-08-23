@@ -2,10 +2,7 @@
 * text=auto eol=lf
 
 # Windows-native tooling that must keep CRLF.
-*.ps1 text eol=crlf
 *.iss text eol=crlf
-*.bat text eol=crlf
-*.cmd text eol=crlf
 
 # Verbatim licence text: never reformat.
 COPYING text eol=lf

@@ -1,6 +1,6 @@
 //! Every closed set of settings values, as a type rather than a string.
 //!
-//! Ported from `legacy/voice2tts/modes.py`, which exists because three bugs in
+//! The descendant of 0.7's `modes.py`, which existed because three bugs in
 //! a row came from modes being strings. The worst was a genuine collision:
 //! `plan.TRANSLATE` and `stt.task == "translate"` were the same literal with
 //! *opposite* meanings, so anything comparing the two got the answer backwards.
