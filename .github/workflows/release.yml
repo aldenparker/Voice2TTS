@@ -86,7 +86,15 @@ jobs:
   windows:
     name: Windows installer
     needs: verify
-    runs-on: windows-latest
+    # Not windows-latest: that is Windows Server 2025 with Visual Studio 2026
+    # only (MSVC 19.5x), and CUDA 12.9's nvcc refuses any host compiler past
+    # 19.4x -- its compiler table stops at Visual Studio 2022. windows-2022
+    # carries VS 2022. package.yml's CPU-only build can and does use the
+    # newest image; only the device code cares. When windows-2022 retires,
+    # the toolkit has to move to a CUDA release whose Windows compiler table
+    # lists the Visual Studio that replaces it -- and with it the cuBLAS
+    # major `voice2tts cuda --get` fetches.
+    runs-on: windows-2022
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
