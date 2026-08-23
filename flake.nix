@@ -104,10 +104,14 @@
       # `ct2rs` and CMake's FindCUDA expect CUDA_PATH to point at. nixpkgs
       # splits the toolkit into one package per component, each with several
       # outputs, so they are joined here: nvcc whole, and of the others only
-      # the headers and the libraries the build links. `cccl` is Thrust, which
-      # CTranslate2's device code includes. cuBLAS's static library (close to
-      # a gigabyte) is deliberately not here -- cuda-dynamic-loading opens the
-      # shared one by name at runtime and never links it.
+      # the headers and the libraries the build links. The headers are the
+      # `include` output -- `dev` holds only CMake and pkg-config metadata --
+      # and `ct2rs` accepts a root only if `include/cuda.h` is in it, so
+      # leaving `include` out is "CUDA_TOOLKIT_ROOT_DIR is not specified" with
+      # the variable set. `cccl` is Thrust, which CTranslate2's device code
+      # includes. cuBLAS's static library (close to a gigabyte) is deliberately
+      # not here -- cuda-dynamic-loading opens the shared one by name at
+      # runtime and never links it.
       cudaRoot = let
         cp = pkgsCuda.cudaPackages;
         every = p: map (o: p.${o}) p.outputs;
@@ -115,10 +119,16 @@
       in pkgsCuda.symlinkJoin {
         name = "cuda-root-for-ct2rs";
         paths = every cp.cuda_nvcc
-          ++ only cp.cuda_cudart [ "dev" "lib" "static" ]
-          ++ only cp.cccl [ "out" "dev" ]
-          ++ only cp.cuda_nvrtc [ "dev" "lib" ]
-          ++ only cp.libcublas [ "dev" "lib" ];
+          ++ only cp.cuda_cudart [ "dev" "include" "lib" "static" ]
+          ++ only cp.cccl [ "out" "dev" "include" ]
+          ++ only cp.cuda_nvrtc [ "dev" "include" "lib" ]
+          ++ only cp.libcublas [ "dev" "include" "lib" ];
+        # The proof, at build time of this directory rather than twenty
+        # minutes into CTranslate2's: the two files the consumers look for.
+        postBuild = ''
+          test -f "$out/include/cuda.h" || { echo "cuda.h is not in the joined CUDA root"; exit 1; }
+          test -x "$out/bin/nvcc" || { echo "nvcc is not in the joined CUDA root"; exit 1; }
+        '';
       };
 
       # Opened by name at runtime -- winit's X11 and Wayland libraries, GL and
