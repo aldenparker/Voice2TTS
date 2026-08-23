@@ -3687,8 +3687,6 @@ dependencies = [
 [[package]]
 name = "jpreprocess-naist-jdic"
 version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "695b4a9689a039d0eb7a6546dad5629e028fdae3c314dab52778d2018ca57971"
 dependencies = [
  "bincode",
  "flate2",
