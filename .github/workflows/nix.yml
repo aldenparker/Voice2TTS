@@ -1,12 +1,17 @@
 name: Nix
 
-# Evaluation only. A full `nix build` compiles CTranslate2, oneDNN and
-# espeak-ng from source inside the sandbox -- half an hour on a runner -- and
-# the person who uses the flake builds it on their own machine anyway. What CI
-# can check cheaply is that the flake parses, its inputs lock, the Cargo.lock
-# imports with no git sources, the vendored dictionary crate resolves through
-# `[patch.crates-io]`, and the derivation evaluates. Those are the mistakes a
-# flake edited on a machine without nix would otherwise ship.
+# Builds, not evaluates. The flake is the fourth way to install, and a flake
+# that evaluates but does not build is a flake nobody can use -- the first
+# three nix builds each stopped on something evaluation could not see (a
+# setup hook, a lib64, a missing -lsonic). So both packages are built here,
+# the processor one and the CUDA one, with nothing published: the proof is
+# the build finishing.
+#
+# Slow, and that is accepted: CTranslate2, oneDNN, espeak-ng and speexdsp
+# compile from source inside the sandbox, and the CUDA package adds the
+# device code for six architectures. The store cache keeps everything that
+# came from nixpkgs -- the toolchain, the CUDA components, the libraries --
+# across runs, so the second run pays only for our own derivation.
 
 on:
   push:
@@ -16,7 +21,10 @@ on:
       - "flake.lock"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/**"
+      - "xtask/**"
       - "vendor/**"
+      - "packaging/linux/**"
       - ".github/workflows/nix.yml"
   pull_request:
     paths:
@@ -24,19 +32,29 @@ on:
       - "flake.lock"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "crates/**"
+      - "xtask/**"
       - "vendor/**"
+      - "packaging/linux/**"
       - ".github/workflows/nix.yml"
 
 jobs:
-  evaluate:
+  build:
+    name: nix build .#${{ matrix.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [voice2tts, voice2tts-cuda]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - uses: DeterminateSystems/magic-nix-cache-action@v9
+
       # --no-update-lock-file: flake.lock is committed, and a flake that works
       # only because the runner quietly regenerated its lock is a flake that
       # fails for everyone installing from `github:` -- nix cannot write a lock
@@ -44,14 +62,16 @@ jobs:
       # the fix is `nix flake lock` and a commit.
       - name: The lock is committed and current
         run: test -f flake.lock && nix flake metadata --no-update-lock-file . > /dev/null
-      - name: The flake evaluates
+
+      - name: Build
+        run: nix build --no-update-lock-file --print-build-logs .#${{ matrix.package }}
+
+      # What a person would check first: the binary runs, the espeak data is
+      # where the app looks, and the wrapper's library path holds.
+      - name: Run it
         run: |
-          nix flake show --no-update-lock-file
-          nix flake check --no-build --no-update-lock-file
-      - name: The package derivations evaluate
-        # Both of them: the CUDA one pulls nixpkgs' unfree CUDA packages into
-        # the evaluation (allowed by the flake's own pkgsCuda), which is the
-        # part that breaks when nixpkgs renames a cudaPackages attribute.
-        run: |
-          nix build --dry-run --no-update-lock-file .#voice2tts
-          nix build --dry-run --no-update-lock-file .#voice2tts-cuda
+          ./result/bin/voice2tts --version
+          VOICE2TTS_DATA="$RUNNER_TEMP/v2t" ./result/bin/voice2tts devices || true
+          test -f result/share/voice2tts/espeak-ng-data/phontab
+          test -d result/share/voice2tts/espeak-ng-data/lang
+          test -f result/share/applications/voice2tts.desktop
