@@ -95,14 +95,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # The action version matters: each release of it carries its own table
+      # of toolkit links, and an older one refuses a version it has not heard
+      # of ("Version not available: 12.9.0" -- v0.2.19 stopped at 12.6).
+      # 12.9 is what the Nix flake and a developer's machine build against.
       - name: CUDA toolkit
-        uses: Jimver/cuda-toolkit@v0.2.19
+        uses: Jimver/cuda-toolkit@v0.2.36
         id: cuda
         with:
-          cuda: "12.9.0"
+          cuda: "12.9.1"
           method: network
           # Just enough to compile against. The full toolkit is nine gigabytes
-          # and the runner does not need a profiler.
+          # and the runner does not need a profiler. These are the Windows
+          # installer's component names, each becoming `<name>_12.9`; cudart
+          # carries its headers here, and thrust is all of CCCL.
           sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "nvrtc", "nvrtc_dev"]'
 
       - name: Build
@@ -182,12 +188,23 @@ jobs:
             libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
             libssl-dev
 
+      # Same action and version as the Windows job. On Linux the network
+      # method is apt against NVIDIA's repository, and the names are apt's:
+      # each `sub-packages` entry becomes `cuda-<name>-12-9`, each
+      # `non-cuda-sub-packages` entry `<name>-12-9`. So the headers and
+      # libcudart_static.a are `cuda-cudart-dev` (cudart alone is the runtime
+      # .so), Thrust is `cuda-cccl` (there is no cuda-thrust for CUDA 12),
+      # and cuBLAS is `libcublas-dev` (there has been no cuda-cublas since
+      # CUDA 10). Each -dev pulls its runtime package in. The install lands in
+      # /usr/local/cuda-12.9 and the action exports CUDA_PATH, which xtask
+      # reads first.
       - name: CUDA toolkit
-        uses: Jimver/cuda-toolkit@v0.2.19
+        uses: Jimver/cuda-toolkit@v0.2.36
         with:
-          cuda: "12.9.0"
+          cuda: "12.9.1"
           method: network
-          sub-packages: '["nvcc", "cudart", "cublas", "cublas-dev", "thrust", "nvrtc", "nvrtc-dev"]'
+          sub-packages: '["nvcc", "cudart-dev", "cccl", "nvrtc-dev"]'
+          non-cuda-sub-packages: '["libcublas-dev"]'
 
       - name: Build
         # `cargo cuda`, as on Windows and on a developer's machine. The
