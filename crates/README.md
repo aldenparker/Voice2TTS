@@ -249,7 +249,7 @@ three on a tag, as a draft with the CHANGELOG section as its notes.
 | Windows setup | `packaging/windows/voice2tts.iss` through Inno Setup 6 | installed silently on the runner, `--version`, uninstalled |
 | Ubuntu `.deb` | `cargo deb -p voice2tts --no-build` from `[package.metadata.deb]` in `crates/app/Cargo.toml` | `dpkg -c` for the espeak data; installed on `ubuntu:24.04` |
 | Fedora `.rpm` | `cargo generate-rpm -p crates/app` from `[package.metadata.generate-rpm]` | `rpm -qlp` for the same; installed on `fedora:latest` |
-| Nix flake | `flake.nix` at the root: `nix build`, `nix develop` | evaluated in CI; built by hand |
+| Nix flake | `flake.nix` at the root: `nix build` (processor), `nix build .#voice2tts-cuda` (with the card), `nix develop` | evaluated in CI; built by hand |
 
 Three facts every one of them is built around:
 

@@ -592,6 +592,14 @@ export component MainWindow inherits Window {
                         VerticalBox {
                             padding: 0;
                             spacing: Theme.gap;
+                            // Packed from the top. A VerticalBox inside a
+                            // ScrollView is given the whole viewport, and
+                            // without this its last child -- the "Available"
+                            // row with the button, while nothing is listed
+                            // under it -- was stretched to fill the rest of
+                            // the page, so the button stood a hundred pixels
+                            // tall until the first answer came back.
+                            alignment: LayoutAlignment.start;
 
                             Text { text: "Installed"; font-weight: 700; }
                             if root.installed-models.length == 0: Text {
