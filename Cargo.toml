@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Third-party code we carry a copy of is not ours to lint or format: excluded,
+# so `--workspace` never runs over it. It reaches the build through [patch]
+# below, not through membership.
+exclude = ["vendor/jpreprocess-naist-jdic"]
 
 [workspace.package]
 version = "0.8.0"
@@ -407,3 +411,14 @@ opt-level = 2
 # so this is a switch with one visible consequence. Release builds never had
 # the problem: their build scripts are already compiled without it.
 debug-assertions = false
+
+# ---------------------------------------------------------------------------
+# Carried copies. `vendor/` holds the one crate whose published build script
+# cannot work offline: jpreprocess-naist-jdic downloads the Japanese
+# dictionary from inside build.rs and offers no way to be handed it instead,
+# which makes a Nix build -- or any distribution builder -- impossible. Our
+# copy is the same crate with an offline switch (see its build.rs); every
+# build goes through it so the change is exercised, not only the offline ones.
+# ---------------------------------------------------------------------------
+[patch.crates-io]
+jpreprocess-naist-jdic = { path = "vendor/jpreprocess-naist-jdic" }
