@@ -4,8 +4,7 @@ name: Package
 # they can be: the Windows setup on the runner itself, the .deb on a bare
 # ubuntu:24.04, the .rpm on a bare fedora:latest. Nothing is published --
 # that is release.yml, on a tag -- this is the proof that what release.yml
-# would publish works. (The Nix flake is the fourth; nix.yml evaluates it, and
-# a person builds it.)
+# would publish works. (The Nix flake is the fourth; nix.yml builds it.)
 #
 # Built without CUDA. That is twelve minutes of device code the packaging does
 # not exercise; the release build has it, and the installer is the same either
@@ -206,6 +205,19 @@ jobs:
             || { echo "::error::the .rpm has no espeak-ng-data/lang/ -- the glob flattened or missed it"; rpm -qlp "$rpm" | head -40; exit 1; }
           rpm -qlp "$rpm" | grep -q '^/usr/share/voice2tts/espeak-ng-data/phontab$' \
             || { echo "::error::the .rpm has no phontab"; exit 1; }
+          # The licence texts, checked HERE and not in the containers below:
+          # both Docker base images drop documentation on install (ubuntu's
+          # /etc/dpkg/dpkg.cfg.d/excludes keeps only `copyright`; fedora's
+          # dnf.conf has `tsflags=nodocs`), so the package is the only place
+          # that proves the GPL's "accompany the program" is met.
+          dpkg -c "$deb" | grep -q 'usr/share/doc/voice2tts/LICENSE.txt' \
+            || { echo "::error::the .deb has no LICENSE.txt"; exit 1; }
+          dpkg -c "$deb" | grep -q 'usr/share/doc/voice2tts/COPYING' \
+            || { echo "::error::the .deb has no COPYING"; exit 1; }
+          rpm -qlp "$rpm" | grep -q '^/usr/share/licenses/voice2tts/LICENSE.txt$' \
+            || { echo "::error::the .rpm has no LICENSE.txt"; exit 1; }
+          rpm -qlp "$rpm" | grep -q '^/usr/share/licenses/voice2tts/COPYING$' \
+            || { echo "::error::the .rpm has no COPYING"; exit 1; }
           {
             echo '### .deb Depends'; echo '```'; dpkg-deb -f "$deb" Depends; echo '```'
             echo '### .rpm Requires'; echo '```'; rpm -qpR "$rpm"; echo '```'
@@ -230,11 +242,10 @@ jobs:
             done
             test -f /usr/share/voice2tts/espeak-ng-data/phontab
             test -d /usr/share/voice2tts/espeak-ng-data/lang
-            # cargo-deb writes the copyright file from license-file, and gzips
-            # what lands under /usr/share/doc, as Debian policy asks.
-            ls /usr/share/doc/voice2tts/
+            # The image excludes /usr/share/doc except */copyright, so this is
+            # the one doc file that can be checked here: license-file became
+            # the Debian copyright file. The licence texts are checked above.
             test -f /usr/share/doc/voice2tts/copyright
-            test -f /usr/share/doc/voice2tts/LICENSE.txt -o -f /usr/share/doc/voice2tts/LICENSE.txt.gz
           '
 
       - name: Install on Fedora
@@ -251,8 +262,8 @@ jobs:
             done
             test -f /usr/share/voice2tts/espeak-ng-data/phontab
             test -d /usr/share/voice2tts/espeak-ng-data/lang
-            ls /usr/share/licenses/voice2tts/
-            test -f /usr/share/licenses/voice2tts/LICENSE.txt
+            # No licence check here: the image installs with tsflags=nodocs and
+            # the texts are %doc. Checked above, in the package itself.
           '
 
       - uses: actions/upload-artifact@v4
