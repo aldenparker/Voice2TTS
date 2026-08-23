@@ -230,7 +230,11 @@ jobs:
             done
             test -f /usr/share/voice2tts/espeak-ng-data/phontab
             test -d /usr/share/voice2tts/espeak-ng-data/lang
-            test -f /usr/share/doc/voice2tts/LICENSE.txt
+            # cargo-deb writes the copyright file from license-file, and gzips
+            # what lands under /usr/share/doc, as Debian policy asks.
+            ls /usr/share/doc/voice2tts/
+            test -f /usr/share/doc/voice2tts/copyright
+            test -f /usr/share/doc/voice2tts/LICENSE.txt -o -f /usr/share/doc/voice2tts/LICENSE.txt.gz
           '
 
       - name: Install on Fedora
@@ -247,6 +251,7 @@ jobs:
             done
             test -f /usr/share/voice2tts/espeak-ng-data/phontab
             test -d /usr/share/voice2tts/espeak-ng-data/lang
+            ls /usr/share/licenses/voice2tts/
             test -f /usr/share/licenses/voice2tts/LICENSE.txt
           '
 
