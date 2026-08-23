@@ -108,8 +108,23 @@ jobs:
           # Just enough to compile against. The full toolkit is nine gigabytes
           # and the runner does not need a profiler. These are the Windows
           # installer's component names, each becoming `<name>_12.9`; cudart
-          # carries its headers here, and thrust is all of CCCL.
-          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "nvrtc", "nvrtc_dev"]'
+          # carries its headers here, thrust is all of CCCL, and curand_dev is
+          # the header-only device API CTranslate2's sampling kernels include.
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand_dev", "thrust", "nvrtc", "nvrtc_dev"]'
+
+      # Every header CTranslate2's sources include and every library ct2rs
+      # links, checked in seconds -- a missing component otherwise shows up
+      # twenty minutes in, as one line lost in MSBuild's output. The list
+      # matches the flake's cudaRoot assertion; change both.
+      - name: The toolkit has what CTranslate2 needs
+        shell: bash
+        run: |
+          root=$(cygpath -u "$CUDA_PATH")
+          for f in include/cuda.h include/cuda_runtime.h include/cublas_v2.h \
+                   include/curand_kernel.h include/thrust/version.h \
+                   lib/x64/cudart_static.lib bin/nvcc.exe; do
+            test -e "$root/$f" || { echo "::error::$f is not in the toolkit at $CUDA_PATH"; exit 1; }
+          done
 
       - name: Build
         # CUDA is on for the shipped binary. `cuda-dynamic-loading` means it is
@@ -194,17 +209,26 @@ jobs:
       # `non-cuda-sub-packages` entry `<name>-12-9`. So the headers and
       # libcudart_static.a are `cuda-cudart-dev` (cudart alone is the runtime
       # .so), Thrust is `cuda-cccl` (there is no cuda-thrust for CUDA 12),
-      # and cuBLAS is `libcublas-dev` (there has been no cuda-cublas since
-      # CUDA 10). Each -dev pulls its runtime package in. The install lands in
-      # /usr/local/cuda-12.9 and the action exports CUDA_PATH, which xtask
-      # reads first.
+      # cuBLAS is `libcublas-dev` (there has been no cuda-cublas since CUDA
+      # 10), and cuRAND's header-only device API is `libcurand-dev`. Each -dev
+      # pulls its runtime package in. The install lands in /usr/local/cuda-12.9
+      # and the action exports CUDA_PATH, which xtask reads first.
       - name: CUDA toolkit
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: "12.9.1"
           method: network
           sub-packages: '["nvcc", "cudart-dev", "cccl", "nvrtc-dev"]'
-          non-cuda-sub-packages: '["libcublas-dev"]'
+          non-cuda-sub-packages: '["libcublas-dev", "libcurand-dev"]'
+
+      # Same list as the Windows job and the flake's cudaRoot; change all three.
+      - name: The toolkit has what CTranslate2 needs
+        run: |
+          for f in include/cuda.h include/cuda_runtime.h include/cublas_v2.h \
+                   include/curand_kernel.h include/thrust/version.h \
+                   lib64/libcudart_static.a bin/nvcc; do
+            test -e "$CUDA_PATH/$f" || { echo "::error::$f is not in the toolkit at $CUDA_PATH"; exit 1; }
+          done
 
       - name: Build
         # `cargo cuda`, as on Windows and on a developer's machine. The
