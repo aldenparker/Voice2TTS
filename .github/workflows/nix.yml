@@ -48,5 +48,10 @@ jobs:
         run: |
           nix flake show --no-update-lock-file
           nix flake check --no-build --no-update-lock-file
-      - name: The package derivation evaluates
-        run: nix build --dry-run --no-update-lock-file .#voice2tts
+      - name: The package derivations evaluate
+        # Both of them: the CUDA one pulls nixpkgs' unfree CUDA packages into
+        # the evaluation (allowed by the flake's own pkgsCuda), which is the
+        # part that breaks when nixpkgs renames a cudaPackages attribute.
+        run: |
+          nix build --dry-run --no-update-lock-file .#voice2tts
+          nix build --dry-run --no-update-lock-file .#voice2tts-cuda

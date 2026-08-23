@@ -21,7 +21,7 @@ replaces the 0.7 Python app, and the first start after updating is a fresh one
 | **Windows** | Download `Voice2TTS-0.8.0-setup.exe` from the [latest release](https://github.com/aldenparker/Voice2TTS/releases/latest) and run it. Per-user, no administrator. SmartScreen will warn the first time: the installer is not code-signed; the `.sha256` beside it is how to check it. |
 | **Ubuntu / Debian** | `sudo apt install ./voice2tts_0.8.0-1_amd64.deb` |
 | **Fedora** | `sudo dnf install ./voice2tts-0.8.0-1.x86_64.rpm` |
-| **Nix** | `nix build github:aldenparker/Voice2TTS` (or `nix run`). Builds from source; see `flake.nix`. |
+| **Nix** | `nix build github:aldenparker/Voice2TTS` (or `nix run`) for the processor build; `nix build github:aldenparker/Voice2TTS#voice2tts-cuda` for the one that uses the card (needs `allowUnfree`, and compiles CUDA device code for a while). Builds from source; see `flake.nix`. |
 | **From source** | `cargo build --release -p voice2tts` — see [`crates/README.md`](crates/README.md) for the native dependencies, and `cargo cuda` for the GPU build. |
 
 Then start it: from the Start menu or desktop on Windows, `voice2tts` anywhere
