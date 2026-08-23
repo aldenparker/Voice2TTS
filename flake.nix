@@ -84,11 +84,11 @@
         alsa-lib
         fontconfig
         freetype
-        xorg.libX11
-        xorg.libXcursor
-        xorg.libXi
-        xorg.libXrandr
-        xorg.libxcb
+        libx11
+        libxcursor
+        libxi
+        libxrandr
+        libxcb
       ];
 
       voice2tts = pkgs.rustPlatform.buildRustPackage {
@@ -105,6 +105,12 @@
 
         cargoBuildFlags = [ "-p" "voice2tts" ];
 
+        # cmake and ninja are here for the crates that call them (ct2rs,
+        # espeak-rs-sys, aec-rs-sys, onednn-src), not for this package -- but
+        # nixpkgs ships each with a setup hook that takes over the configure
+        # and build phases as if the package itself were a CMake project,
+        # which ended in `ninja: error: loading 'build.ninja'`. The hooks are
+        # switched off below; the binaries stay on PATH.
         nativeBuildInputs = with pkgs; [
           cmake
           ninja
@@ -112,6 +118,10 @@
           rustPlatform.bindgenHook # libclang, for the espeak-ng and speexdsp bindings
           makeWrapper
         ];
+        dontUseCmakeConfigure = true;
+        dontUseNinjaBuild = true;
+        dontUseNinjaCheck = true;
+        dontUseNinjaInstall = true;
 
         buildInputs = with pkgs; [
           openssl # openssl-sys is in the build graph through ort's default features
