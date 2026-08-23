@@ -69,29 +69,72 @@ other end of a call hears the synthesised voice rather than yours.
 """
 section = "sound"
 priority = "optional"
-depends = "libasound2, libfontconfig1, libxkbcommon0, libdbus-1-3, libgl1"
+# Two kinds of dependency, and the second is the one that bites. The first --
+# glibc, the C++ runtime, OpenMP (oneDNN's threads), ALSA, fontconfig -- is
+# what the binary links, and `dpkg-shlibdeps` could find it. The second is what
+# it OPENS BY NAME at runtime: winit's X11 and Wayland libraries, GL and EGL
+# for the renderer, xkbcommon for the keyboard. The loader never sees those,
+# so no tool can derive them, and a machine without them gets a window that
+# does not appear rather than a package that refuses to install. Listed by
+# hand, and `package.yml` installs the result on a bare ubuntu:24.04 to prove
+# the list is enough. Ubuntu 24.04 names; `libasound2t64 | libasound2` covers
+# the time_t transition so 22.04 still installs.
+depends = "libc6, libstdc++6, libgcc-s1, libgomp1, libasound2t64 | libasound2, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libgl1, libegl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxcb1, libwayland-client0, libwayland-egl1, libwayland-cursor0"
 assets = [
     ["target/release/voice2tts", "usr/bin/", "755"],
     # Not optional. espeak-ng is compiled in; its dictionaries are not, and
     # without them nothing can be spoken at all. `/usr/share/voice2tts` is where
-    # `models::espeak` looks after `/usr/bin`.
+    # `models::espeak` looks after `/usr/bin`. The tree has two subdirectories
+    # (`lang/`, `voices/`) and the app refuses a copy without `lang/`, so
+    # `package.yml` checks the built package carries them.
     ["target/release/espeak-ng-data/**/*", "usr/share/voice2tts/espeak-ng-data/", "644"],
     ["../../packaging/linux/voice2tts.desktop", "usr/share/applications/", "644"],
     ["../../crates/ui/ui/art/tray.png", "usr/share/icons/hicolor/64x64/apps/voice2tts.png", "644"],
-    ["../../README.md", "usr/share/doc/voice2tts/README", "644"],
+    ["../../README.md", "usr/share/doc/voice2tts/README.md", "644"],
+    # The GPL asks that the licence accompany the program. `license-file`
+    # above becomes the Debian `copyright` file; these are the texts themselves.
+    ["../../LICENSE.txt", "usr/share/doc/voice2tts/", "644"],
+    ["../../COPYING", "usr/share/doc/voice2tts/", "644"],
 ]
 
+# Sources are relative to the WORKSPACE root here (the release workflow runs
+# `cargo generate-rpm -p crates/app` from it), where the deb's above are
+# relative to this crate. Two tools, two conventions; do not edit one list as
+# if it were the other.
 [package.metadata.generate-rpm]
+# The package is built on an Ubuntu runner, where rpm's `find-requires` does
+# not exist and the builtin fallback sees only what is linked -- so the list
+# below is the whole list, by hand, for the same reason as the deb's.
+auto-req = "disabled"
 assets = [
     { source = "target/release/voice2tts", dest = "/usr/bin/voice2tts", mode = "755" },
-    { source = "target/release/espeak-ng-data/*", dest = "/usr/share/voice2tts/espeak-ng-data/", mode = "644" },
+    { source = "target/release/espeak-ng-data/**/*", dest = "/usr/share/voice2tts/espeak-ng-data/", mode = "644" },
     { source = "packaging/linux/voice2tts.desktop", dest = "/usr/share/applications/voice2tts.desktop", mode = "644" },
     { source = "crates/ui/ui/art/tray.png", dest = "/usr/share/icons/hicolor/64x64/apps/voice2tts.png", mode = "644" },
+    { source = "LICENSE.txt", dest = "/usr/share/licenses/voice2tts/LICENSE.txt", mode = "644", doc = true },
+    { source = "COPYING", dest = "/usr/share/licenses/voice2tts/COPYING", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/voice2tts/README.md", mode = "644", doc = true },
 ]
 
-# Named as Fedora and openSUSE spell them, which is not how Debian does.
+# Named as Fedora spells them, which is not how Debian does. Same two kinds as
+# the deb's `depends`: linked, then opened by name.
 [package.metadata.generate-rpm.requires]
+glibc = "*"
+"libstdc++" = "*"
+libgcc = "*"
+libgomp = "*"
 alsa-lib = "*"
 fontconfig = "*"
+freetype = "*"
 libxkbcommon = "*"
-dbus-libs = "*"
+libxkbcommon-x11 = "*"
+mesa-libGL = "*"
+mesa-libEGL = "*"
+libX11 = "*"
+libXcursor = "*"
+libXi = "*"
+libXrandr = "*"
+libxcb = "*"
+libwayland-client = "*"
+libwayland-egl = "*"
+libwayland-cursor = "*"

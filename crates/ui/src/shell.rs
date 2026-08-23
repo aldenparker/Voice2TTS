@@ -966,7 +966,8 @@ impl Shell {
             }
         };
         let started = self.asking.start(move |told| {
-            let found = voice2tts_fetch::update::check(running);
+            let platform = voice2tts_fetch::update::Platform::here();
+            let found = voice2tts_fetch::update::check(running, &platform);
             let _said = told.send(found.describe());
         });
         match started {

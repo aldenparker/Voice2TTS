@@ -2,10 +2,24 @@
 //!
 //! # A clean break from 0.7
 //!
-//! 0.8 reads nothing 0.7 wrote and writes nowhere 0.7 wrote, so both can be
-//! installed at once and neither can corrupt the other's settings. That is a
-//! deliberate cost: nobody's voices carry over. It buys the ability to ship a
-//! beta to somebody who is relying on 0.7 to talk to people.
+//! 0.8 reads nothing 0.7 wrote and writes nowhere 0.7 wrote. That is a
+//! deliberate cost: nobody's voices or word lists carry over. It buys a settings
+//! file with one schema and one parser, and an installer that can remove 0.7's
+//! files by name without ever being able to touch ours.
+//!
+//! # Local, not Roaming — and why the tree ends in `data`
+//!
+//! On Windows the root is `%LOCALAPPDATA%\Voice2TTS\data`. Local rather than
+//! Roaming because the models and voices under it run to hundreds of megabytes,
+//! and a roaming profile would try to carry every byte of them from machine to
+//! machine at each sign-in — 0.7 kept its caches under `%LOCALAPPDATA%` for
+//! exactly that reason. The `data` leaf is not decoration: 0.7's caches were
+//! `%LOCALAPPDATA%\Voice2TTS\{whisper,cuda,translate,…}`, so without the leaf
+//! our `translate\` would sit where 0.7's translation models did, with a
+//! different layout inside. As a sibling, the installer deletes 0.7's
+//! directories by name and ours is never on the list.
+//!
+//! On Linux it is `$XDG_DATA_HOME/voice2tts` (`~/.local/share/voice2tts`).
 //!
 //! # One override, for everything
 //!
@@ -68,10 +82,7 @@ impl Places {
         let chosen = std::env::var_os(OVERRIDE).filter(|value| !value.is_empty());
         let root = match chosen {
             Some(path) => PathBuf::from(path),
-            None => ProjectDirs::from("", "", "Voice2TTS")
-                .ok_or(PlacesFault::Nowhere)?
-                .data_dir()
-                .to_path_buf(),
+            None => platform_default().ok_or(PlacesFault::Nowhere)?,
         };
         Self::at(root)
     }
@@ -155,9 +166,39 @@ impl Places {
     }
 }
 
+/// Where the platform says per-user, non-roaming application data goes, with
+/// our name on it. See the module documentation for why not the roaming one.
+fn platform_default() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "Voice2TTS").map(|dirs| dirs.data_local_dir().to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-way door: once 0.8.0 ships, this is where people's models are.
+    /// Local, not Roaming, and under a `data` leaf beside 0.7's caches — the
+    /// module documentation says why; this says it has not drifted.
+    #[test]
+    #[cfg(windows)]
+    fn the_default_is_local_app_data_under_a_data_leaf() {
+        let root = platform_default().expect("Windows has a local app data folder");
+        assert!(root.ends_with(r"Voice2TTS\data"), "{}", root.display());
+        let local =
+            std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA is set on Windows");
+        assert!(
+            root.starts_with(local),
+            "{} is not under LOCALAPPDATA",
+            root.display()
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_default_is_the_xdg_data_home() {
+        let root = platform_default().expect("a home directory");
+        assert!(root.ends_with("voice2tts"), "{}", root.display());
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("voice2tts-tests").join(name);
