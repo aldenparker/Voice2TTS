@@ -14,9 +14,6 @@ indent_size = 2
 [*.{md,txt}]
 trim_trailing_whitespace = false
 
-[*.ps1]
-indent_size = 4
-
 [*.iss]
 indent_size = 2
 

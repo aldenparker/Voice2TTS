@@ -27,7 +27,7 @@
 //! 0.7 shipped four checks that asked whether a file existed and called that
 //! installed. A model handle in this crate should only be constructible by
 //! actually loading the thing, so "checked it is there" and "proved it works"
-//! cannot be confused — see `legacy/voice2tts/probe.py` for what that cost.
+//! cannot be confused — 0.7's `probe.py` is what that cost.
 
 #![cfg_attr(
     test,

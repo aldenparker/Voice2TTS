@@ -1,7 +1,8 @@
 # Voice2TTS
 
 Speak → recognise → optionally translate → synthesise → play into a virtual
-microphone. 0.8 is a Rust rewrite of the shipped 0.7 Python app.
+microphone. 0.8 is a Rust rewrite of the 0.7 Python app, and the first release
+of it.
 
 **Alden is the main developer. You are the copilot.** Every design decision goes
 through him. Do not decide something on his behalf and mention it afterwards —
@@ -9,14 +10,16 @@ ask, or propose and wait.
 
 ## Layout
 
-- `crates/` — the 0.8 Rust workspace. `core`, `audio`, `fetch`, `models`,
-  `engine`, `ui`, `app`.
-- `legacy/` — the 0.7 Python app. **A catalogue of features and of hard-won
-  facts, not a specification.** Read it to find out *what* the app does and what
-  was measured; do not treat *how* it does it as settled, and do not run it.
-  0.8 is a rethink, not a port. Deleted before this branch merges.
-- `RUST_REWRITE.md` — why the rewrite, and its risks.
-- `crates/README.md` — the working guide, in prose.
+- `crates/` — the workspace. `core`, `audio`, `fetch`, `models`, `engine`, `ui`,
+  `app`. `crates/README.md` is the working guide: where things go, how we work,
+  why a rewrite, the architecture, and how the four packages are made.
+- `xtask/` — build steps cargo cannot take for itself (`cargo cuda`).
+- `vendor/` — the one third-party crate we carry a patched copy of, and why.
+- `packaging/` — the Windows installer script and the Linux desktop entry.
+- `tools/` — CI-only scripts. Python is allowed here and nowhere else: nothing
+  Python ever runs on a user's machine again.
+- `PRINCIPLES.md` — the rules, and what enforces each. `ROADMAP.md` — what is
+  left to do. `CHANGELOG.md` — the release notes, which `release.yml` publishes.
 
 **The one layering rule: `core` depends on nothing of ours.** Not `audio`, not
 `models`, ever. That is why they are separate crates — a module boundary is
@@ -90,29 +93,16 @@ Rung 4 is where 0.7 sat for nearly everything.
 
 ## How work arrives
 
-You write the bodies too now. **The order still holds**: types, doc comment and
-failing test first; body second, and only once the test says what the body has
-to do. A test written after the body agrees with the code rather than specifying
-it, and green looks identical either way.
+**Types, doc comment and failing test first; body second**, and only once the
+test says what the body has to do. A test written after the body agrees with
+the code rather than specifying it, and green looks identical either way.
 
-So a milestone still starts as **types, signatures, doc comments and failing
-tests**, with `todo!()` where the body goes:
-
-```rust
-/// What it does, and the reason it does it that way.
-///
-/// # Errors
-///
-/// When, and what the caller is expected to do about it.
-pub fn parse(_text: &str) -> Result<Self, UnknownValue> {
-    todo!("what the body has to do; the tests below say precisely")
-}
-```
-
-A `todo!()` with a red test beside it is a specification. An empty function with
-a green test is a lie. `cargo test` is **expected to fail** while a milestone is
-open. Doc comments carry the *why* — that is the part that does not survive in
-the code, and the reason 0.7's modules are still readable.
+A new piece of work therefore starts as types, signatures, doc comments and a
+red test, with `todo!()` where the body goes — and the body follows in the same
+pass. `cargo test` is green on every commit; a red test is never pushed as a
+specification, it is finished. Doc comments carry the *why* — that is the part
+that does not survive in the code, and the reason 0.7's modules are still
+readable.
 
 ## Commands
 
@@ -120,7 +110,9 @@ the code, and the reason 0.7's modules are still readable.
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo check -p voice2tts-core -p voice2tts-audio --target x86_64-unknown-linux-gnu
+cargo doc --workspace --no-deps --document-private-items   # with RUSTDOCFLAGS=-D warnings, as CI
+cargo check -p voice2tts-core --target x86_64-unknown-linux-gnu
+cargo cuda                                                # the release build with the GPU
 ```
 
 Cargo is at `~/.cargo/bin` and may not be on PATH. `target/` must live outside
@@ -135,3 +127,6 @@ OneDrive — set `CARGO_TARGET_DIR`.
   check it worked, which locked its files and made the add-on unrepairable.
 - **Report, do not swallow.** Prefer an outcome type over an empty value that
   means four different things.
+- **A build step must work the first time, every time.** A script that races
+  another crate's build, or a warning that says "the next build fixes it", is a
+  bug; see `crates/models/build.rs` for the one that shipped.

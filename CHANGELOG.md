@@ -3,7 +3,91 @@
 All notable changes to Voice2TTS. Format follows [Keep a Changelog](https://keepachangelog.com/),
 versioning follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.8.0] - 2026-08-22
+
+The Rust rewrite, and the first release of it. Same idea, same engines
+underneath -- CTranslate2 for Whisper and OPUS-MT, ONNX Runtime for Piper and
+the speech detector, eSpeak NG for phonemes -- in one statically linked binary,
+on Windows and Linux, that uses the graphics card when the machine has one. The
+0.7 Python app is replaced, not ported: where 0.7 held a rule in place with a
+linter, 0.8 holds it in a type. `PRINCIPLES.md` is that list.
+
+### Added
+
+- **One binary, one build.** CUDA is loaded at runtime rather than linked in,
+  so the same file runs on a machine with no NVIDIA anything and uses the card
+  where the runtime is present. `voice2tts cuda` says which; on Windows
+  `voice2tts cuda --get` fetches NVIDIA's runtime from NVIDIA's own wheels.
+  Developers build it with `cargo cuda`.
+- **Linux**, from the first commit: an Ubuntu `.deb`, a Fedora `.rpm`, and a
+  Nix flake. Each package is built and installed on a bare image on every push.
+- **Japanese compiles in** -- phonemiser and dictionary -- so there is no add-on
+  to download, no runtime import to lock a file, and no "restart to finish
+  installing".
+- **Echo cancellation.** The microphone stays open while the voice speaks, in
+  both modes; the voice is taken back out of what the microphone hears. Half
+  duplex is gone, and with it the hole in every conversation.
+- **Streaming that is a stream.** Speak-while-talking listens through its own
+  voice, never blocks on the voice, cuts a long stretch at a pause rather than
+  mid-word, and never says a word twice -- spoken words are found in each new
+  reading by their letters, so a re-tokenised prefix cannot drop or repeat one.
+- **A Models page**: everything downloadable in one place -- installed,
+  published, remove, fetch -- and none of it automatic. The first run says what
+  is missing and offers to fetch exactly that. Remove refuses what the running
+  session is using.
+- **A runaway recogniser is cut short.** Whisper repeating its last word to the
+  length cap is recognised and cut to one copy, and the cap is proportional to
+  the audio.
+- **The history tells the truth.** Every sentence shows the moment its words
+  exist and is filled in with what became of it -- spoken, and after how long,
+  or not said and why -- by the stage that decided. A dead stage puts its
+  indicator down before it says so; a dead microphone's warning goes away when
+  sound returns.
+- **The updater refuses what it cannot verify.** A release with no `.sha256`
+  beside its installer is not offered, and the app never runs an installer; it
+  downloads, verifies, and says what to do. Each platform is offered its own
+  package -- the `.rpm` on Fedora, the `.deb` on Ubuntu -- decided from
+  `/etc/os-release`.
+- **Translation models published by this project**, converted from
+  Helsinki-NLP's OPUS-MT under a known licence, 63 MB against 151 and 19 ms
+  against 37 for the pre-converted alternative; and Whisper's own translation
+  as the no-download option.
+- **Two word lists**, source and target, either side of translation, with
+  exact-word or anywhere matching.
+- **Review** is a stage in the graph with its deadline inside it, so a window
+  that is closed, hidden or wedged cannot hold the app open, and a review that
+  times out is reported rather than silently dropped.
+- **The plan** -- what the app will actually do with the current settings, and
+  why -- rendered in the window, printed by `voice2tts plan`, and carried by
+  the bug report, from one function.
+
+### Changed
+
+- **Where the data lives.** `%LOCALAPPDATA%\Voice2TTS\data` on Windows,
+  `~/.local/share/voice2tts` on Linux; settings, voices, models, translation
+  pairs, the ONNX Runtime and logs all under one root, which `VOICE2TTS_DATA`
+  moves. Local, not roaming: a roaming profile would sync the models.
+- **The settings file** is `settings.toml`, one flat schema with one parser
+  that repairs what it can and says what it repaired. A hand-edited impossible
+  value is reported in the window beside the setting, never silently corrected.
+- **A fresh start when updating from 0.7.** The installer carries 0.7's AppId,
+  so the upgrade lands on one program in Apps & Features; it removes 0.7's
+  files, shortcuts, run-at-sign-in entry, settings, downloaded voices and caches
+  by name; and it honours 0.7's `/relaunch=1`, so an update started from inside
+  0.7 ends with 0.8 running. Nothing from 0.7 carries over: the first run
+  fetches a model and a voice, and word lists and key bindings want re-entering.
+- **Windows release builds open no console.** Run from a terminal, the commands
+  still print to it.
+
+### Removed
+
+- The add-on packs (GPU, Japanese, Studio) and the machinery behind them.
+- The Voice Studio and the Voice Designer, which return in 0.9.
+- Profiles, and multiple outputs: the voice goes to one device, and the monitor
+  setting plays it to you as well.
+- The Python app, its installer, its scripts and its tests.
+
+## [0.7.0] - 2026-08-18
 
 ### Added
 

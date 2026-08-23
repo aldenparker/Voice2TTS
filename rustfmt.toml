@@ -1,5 +1,5 @@
 # Defaults, with one exception.
 edition = "2024"
-# 92 to match the Python side, so a ported file keeps its shape and the diff
-# against legacy/ stays readable while both exist.
+# 92: the width the codebase was written at. The doc comments carry the why,
+# and a wider line makes them harder to read than it makes the code shorter.
 max_width = 92

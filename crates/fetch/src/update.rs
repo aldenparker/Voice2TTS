@@ -52,7 +52,7 @@ const OS_RELEASE: &str = "/etc/os-release";
 /// The one file in a release that installs on a machine.
 ///
 /// Three, because the project publishes three: see `.github/workflows/release.yml`.
-/// Adding a fourth here breaks [`Package::matches`], [`Package::install_hint`]
+/// Adding a fourth here breaks `Package::matches`, [`Package::install_hint`]
 /// and [`Platform::from_os_release`], which is the point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Package {

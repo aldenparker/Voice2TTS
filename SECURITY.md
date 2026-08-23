@@ -2,60 +2,66 @@
 
 ## Reporting
 
-Report vulnerabilities through the repository's private vulnerability reporting, or
-by opening an issue if the problem is not sensitive. Please include the version from
-Settings → Updates and the output of **Copy diagnostics**, which redacts your
-Windows user name.
+Report vulnerabilities through the repository's private vulnerability reporting,
+or by opening an issue if the problem is not sensitive. Please include the
+version (`voice2tts --version`, or the window's title) and, if it helps, the bug
+report the window writes — it carries the plan, the settings and the last log
+lines, and it redacts your user name.
 
 ## What this application does
 
 Voice2TTS processes audio entirely on your machine. Recordings, transcripts and
-synthesized speech are never uploaded anywhere.
+synthesised speech are never uploaded anywhere.
 
 ### Network connections
 
+Every one of these is something you asked for, from the Models page, the first
+run panel, or a command. The app never phones home on its own: the update check
+runs only when you press the button or run `voice2tts update`.
+
 | Host | When | Why |
 |---|---|---|
-| `api.github.com` | On start, throttled; or manual check | Read the latest release version |
-| `github.com` | When you accept an update | Download the installer |
-| `huggingface.co` | When you download a voice, or first run without a bundled model | Fetch Piper voices and Whisper weights |
-| `vb-audio.com` | Only when you choose to install the virtual cable | Fetch VB-CABLE |
-| `pypi.org` | Only when you opt in to GPU acceleration | Fetch NVIDIA's CUDA libraries |
+| `api.github.com`, `github.com` | the update check; `voice2tts update --get` | read the newest release; fetch its installer and `.sha256` |
+| `github.com` | the first run; the Models page | the ONNX Runtime from Microsoft's release; the speech detector; the project's own translation models |
+| `huggingface.co` | the first run; the Models page | Piper voices (rhasspy), Whisper conversions (Systran) |
+| `pypi.org`, `files.pythonhosted.org` | only `voice2tts cuda --get` on Windows | NVIDIA's CUDA runtime libraries, from NVIDIA's own wheels |
 
-Everything except the update check is user-initiated. Update checks can be disabled
-in Settings → Updates, either with the checkbox or by clearing the repository field.
-No credentials, tokens or identifiers are sent with any request.
+Every download is verified against a digest before it is used — the SHA-256
+the source publishes, or MD5 where that is all the source publishes (Piper's
+voices). No credentials, tokens or identifiers are sent with any request.
 
 ### Local data
 
-| Path | Contents |
-|---|---|
-| `%APPDATA%\Voice2TTS` | Settings and log; downloaded voices |
-| `%LOCALAPPDATA%\Voice2TTS` | Whisper models, CUDA libraries, downloaded updates |
+| Platform | Path | Contents |
+|---|---|---|
+| Windows | `%LOCALAPPDATA%\Voice2TTS\data` | `settings.toml`, voices, models, translation pairs, the ONNX Runtime, logs |
+| Linux | `~/.local/share/voice2tts` (`$XDG_DATA_HOME`) | the same |
 
-The log records transcribed text at INFO level so you can debug recognition
-problems. If that matters to you, set `log_level = "WARNING"` in `config.toml`.
-**Copy diagnostics** includes the last 60 log lines, which may therefore contain
-transcripts — review before pasting it anywhere public.
+`VOICE2TTS_DATA` (or `--data`) moves the whole tree; a portable install points
+it beside the binary. The uninstaller on Windows asks once whether to delete it.
+
+The log records what was recognised, at debug level, so that recognition
+problems can be debugged. Logs rotate daily and seven are kept. The bug report
+the window writes includes the last log lines, which may therefore contain
+transcripts — read it before pasting it anywhere public.
 
 ## Things worth knowing
 
-**The installer is not code-signed.** Windows SmartScreen will warn on first run,
-and antivirus software may flag it: an unsigned executable that downloads another
-executable and runs it elevated matches a common malware pattern. Verify the
-download against the published `.sha256` before installing.
+**The installer is not code-signed.** Windows SmartScreen will warn on first
+run, and antivirus software may flag it. Verify the download against the
+published `.sha256` before installing.
 
-**Updates are verified but not signed.** The updater checks the downloaded
-installer's size and SHA-256 against the release's `.sha256` asset, and refuses
-anything that is not a Windows executable. That protects against corruption and
-tampering in transit, but the trust root is GitHub's TLS and your repository's
-access controls — not a code-signing certificate.
+**Updates are verified, not signed, and never run by the app.** The updater
+compares the downloaded file against the release's `.sha256`, refuses a release
+that publishes none, and then tells you where the file is. It does not run it,
+on any platform, and it never elevates anything. The trust root is GitHub's TLS
+and the repository's access controls — not a code-signing certificate.
 
-**Installing the virtual cable requires administrator rights.** Voice2TTS never
-elevates itself. It downloads VB-CABLE from VB-Audio and launches *their* installer,
-which raises the UAC prompt. Nothing is installed silently, and you can always do
-this step yourself from <https://vb-audio.com/Cable/>.
+**The global keys are ordinary global shortcuts**, registered through the
+platform's own mechanism (`global-hotkey`). They are not a keyboard hook;
+nothing is logged, and only the configured combinations are seen.
 
-**The global hotkey is a low-level keyboard hook** and is not suppressed, so
-keypresses still reach the focused application. Voice2TTS does not log keystrokes;
-only the configured combination is acted on.
+**The virtual cable is yours to install.** On Windows the app recognises
+VB-CABLE and proves it carries audio; it does not download or install a driver.
+On Linux a PulseAudio or PipeWire null sink does the job, and the README says
+how to make one.
