@@ -211,8 +211,8 @@ begin
   begin
     DataDir := ExpandConstant('{localappdata}\Voice2TTS\data');
     if DirExists(DataDir) then
-      if MsgBox('Also delete your settings, voices and downloaded models?' #13#10 #13#10
-                + DataDir + #13#10 #13#10
+      if MsgBox('Also delete your settings, voices and downloaded models?' + #13#10 + #13#10
+                + DataDir + #13#10 + #13#10
                 + 'Choose No to keep them for a later reinstall.',
                 mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(DataDir, True, True, True);
