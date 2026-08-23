@@ -662,7 +662,9 @@ pub(crate) fn update(places: &Places, fetch: bool) -> Result<(), Fault> {
     };
     report::line(&format!("Running {running}."));
 
-    let found = update::check(running);
+    // Which package this machine takes is decided here, once, and handed down
+    // -- see `update::Platform`.
+    let found = update::check(running, &update::Platform::here());
     report::line(&found.describe());
 
     let Update::Ready(release) = found else {
@@ -675,7 +677,10 @@ pub(crate) fn update(places: &Places, fetch: bool) -> Result<(), Fault> {
 
     let to = release.fetch(places.root())?;
     report::line(&format!("Downloaded and verified: {}", to.display()));
-    report::line("Nothing has been installed. Run it yourself when you are ready.");
+    report::line(&format!(
+        "Nothing has been installed. {}",
+        release.install_hint(&to)
+    ));
     Ok(())
 }
 
