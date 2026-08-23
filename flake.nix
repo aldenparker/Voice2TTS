@@ -33,6 +33,13 @@
   # target, and fetching that standard library is a network operation the
   # sandbox refuses.
   #
+  # # flake.lock is committed
+  #
+  # `nix build github:aldenparker/Voice2TTS` cannot write a lock file into a
+  # remote flake, so without a committed flake.lock it stops with "cannot write
+  # modified lock file". After changing inputs: `nix flake lock`, commit the
+  # result. nix.yml fails if the lock is missing or stale.
+  #
   # # What nobody has run yet
   #
   # This file was written on a machine without nix and evaluated, not built,

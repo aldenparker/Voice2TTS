@@ -37,9 +37,16 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      # --no-update-lock-file: flake.lock is committed, and a flake that works
+      # only because the runner quietly regenerated its lock is a flake that
+      # fails for everyone installing from `github:` -- nix cannot write a lock
+      # into a remote flake. If the lock is missing or stale this fails, and
+      # the fix is `nix flake lock` and a commit.
+      - name: The lock is committed and current
+        run: test -f flake.lock && nix flake metadata --no-update-lock-file . > /dev/null
       - name: The flake evaluates
         run: |
-          nix flake show
-          nix flake check --no-build
+          nix flake show --no-update-lock-file
+          nix flake check --no-build --no-update-lock-file
       - name: The package derivation evaluates
-        run: nix build --dry-run .#voice2tts
+        run: nix build --dry-run --no-update-lock-file .#voice2tts
