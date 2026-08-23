@@ -102,12 +102,15 @@
       # One directory shaped like the CUDA toolkit -- bin/nvcc, include/cuda.h,
       # lib/libcudart_static.a, lib/libcublas.so -- because that is what
       # `ct2rs` and CMake's FindCUDA expect CUDA_PATH to point at. nixpkgs
-      # splits the toolkit into one package per component, each with several
-      # outputs, so they are joined here: nvcc whole, and of the others only
-      # the headers and the libraries the build links. The headers are the
-      # `include` output -- `dev` holds only CMake and pkg-config metadata --
-      # and `ct2rs` accepts a root only if `include/cuda.h` is in it, so
-      # leaving `include` out is "CUDA_TOOLKIT_ROOT_DIR is not specified" with
+      # splits the toolkit into one package per component, most with several
+      # outputs, so they are joined here. nvcc and cudart whole: nvcc because
+      # its bin, lib and nix-support all matter, cudart because nixpkgs keeps
+      # it as a single `out` on purpose (CMake wants libcudart_static.a beside
+      # libcudart.so), and it is the package that holds cuda.h. Of the others
+      # only the headers and the libraries the build links; the headers are
+      # the `include` output -- `dev` holds only CMake and pkg-config
+      # metadata. `ct2rs` accepts a root only if `include/cuda.h` is in it,
+      # so a root without it is "CUDA_TOOLKIT_ROOT_DIR is not specified" with
       # the variable set. `cccl` is Thrust, which CTranslate2's device code
       # includes. cuBLAS's static library (close to a gigabyte) is deliberately
       # not here -- cuda-dynamic-loading opens the shared one by name at
@@ -115,19 +118,31 @@
       cudaRoot = let
         cp = pkgsCuda.cudaPackages;
         every = p: map (o: p.${o}) p.outputs;
-        only = p: names: map (o: p.${o}) (lib.filter (o: builtins.elem o p.outputs) names);
+        # Some of the named outputs, and loudly none if a package has none of
+        # them -- that is how cudart (one output) vanished from the join once.
+        only = p: names: let
+          have = lib.filter (o: builtins.elem o p.outputs) names;
+        in if have == [ ] then
+          throw "${p.pname} has none of the outputs ${toString names}; it has ${toString p.outputs}"
+        else
+          map (o: p.${o}) have;
       in pkgsCuda.symlinkJoin {
         name = "cuda-root-for-ct2rs";
         paths = every cp.cuda_nvcc
-          ++ only cp.cuda_cudart [ "dev" "include" "lib" "static" ]
+          ++ every cp.cuda_cudart
           ++ only cp.cccl [ "out" "dev" "include" ]
           ++ only cp.cuda_nvrtc [ "dev" "include" "lib" ]
           ++ only cp.libcublas [ "dev" "include" "lib" ];
         # The proof, at build time of this directory rather than twenty
-        # minutes into CTranslate2's: the two files the consumers look for.
+        # minutes into CTranslate2's: each file a consumer looks for. ct2rs
+        # wants cuda.h and links cudart_static; CMake's FindCUDA wants nvcc;
+        # CTranslate2 includes cublas_v2.h and thrust.
         postBuild = ''
-          test -f "$out/include/cuda.h" || { echo "cuda.h is not in the joined CUDA root"; exit 1; }
-          test -x "$out/bin/nvcc" || { echo "nvcc is not in the joined CUDA root"; exit 1; }
+          for f in include/cuda.h include/cuda_runtime.h include/cublas_v2.h \
+                   include/thrust/version.h lib/libcudart_static.a; do
+            test -e "$out/$f" || { echo "$f is not in the joined CUDA root"; exit 1; }
+          done
+          test -x "$out/bin/nvcc" || { echo "bin/nvcc is not in the joined CUDA root"; exit 1; }
         '';
       };
 
