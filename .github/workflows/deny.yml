@@ -1,0 +1,39 @@
+name: Deny
+
+# Principle 11: one version of every dependency that matters. Two versions of
+# one crate are two incompatible types with the same name, and the compiler's
+# error says "trait not satisfied" rather than "you have two ndarrays" -- that
+# cost an hour once. The list of crates where a duplicate is a real failure
+# lives in deny.toml, with the reason beside each entry; a blanket rule would
+# be red on every transitive `syn` and read by nobody.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "crates/**/Cargo.toml"
+      - "xtask/Cargo.toml"
+      - "vendor/**/Cargo.toml"
+      - ".github/workflows/deny.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "crates/**/Cargo.toml"
+      - "xtask/Cargo.toml"
+      - "vendor/**/Cargo.toml"
+      - ".github/workflows/deny.yml"
+
+jobs:
+  duplicates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans

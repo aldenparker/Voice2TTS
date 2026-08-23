@@ -1,13 +1,38 @@
-name: rust
+name: Lint
+
+# Formatting and clippy, on both platforms, on every push. Cross-platform was
+# a 0.8 goal rather than a later phase, and the only way that stays true is if
+# breaking Linux breaks the build on the day it happens rather than in month
+# four. Tests are `test.yml`; the docs, `docs.yml`; duplicate dependencies,
+# `deny.yml`; the installers and packages, `package.yml`. One workflow, one
+# question, so the red X says which.
 
 on:
   push:
     branches: ["**"]
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-            "rustfmt.toml", ".github/workflows/rust.yml"]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - "clippy.toml"
+      - ".cargo/**"
+      - ".github/workflows/lint.yml"
   pull_request:
-    paths: ["crates/**", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-            "rustfmt.toml", ".github/workflows/rust.yml"]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - "clippy.toml"
+      - ".cargo/**"
+      - ".github/workflows/lint.yml"
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,10 +40,7 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
-  # Both platforms from the first commit. Cross-platform was a 0.8 goal rather
-  # than a later phase, and the only way that stays true is if breaking Linux
-  # breaks the build on the day it happens rather than in month four.
-  check:
+  lint:
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +57,8 @@ jobs:
       # Everything here is a C or C++ library one of our dependencies builds
       # from source. Named one per line with what wants it, because a build
       # that fails on a missing header three hundred lines into CMake output is
-      # a morning nobody gets back.
+      # a morning nobody gets back. The same list is in test.yml, docs.yml,
+      # package.yml and release.yml; change all five.
       - name: Build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -43,13 +66,14 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             cmake                  `# CTranslate2, espeak-ng and oneDNN all build with it` \
             ninja-build            `# and are far quicker with this` \
-            libclang-dev           `# bindgen, for the espeak-ng bindings` \
+            pkg-config             `# how the -sys crates find what follows` \
+            libclang-dev           `# bindgen, for the espeak-ng and speexdsp bindings` \
             libasound2-dev         `# cpal, for ALSA` \
             libfontconfig1-dev     `# Slint, for text` \
             libxkbcommon-dev       `# Slint, for the keyboard` \
             libdbus-1-dev          `# the tray icon, over D-Bus` \
             libgl1-mesa-dev        `# Slint's renderer` \
-            libssl-dev
+            libssl-dev             `# openssl-sys, in the build graph through ort`
 
       # Static CRT on Windows, so the binary needs no Visual C++ redistributable.
       # Set in .cargo/config.toml as well; repeated here only because the
@@ -67,44 +91,5 @@ jobs:
       # every push for device code no GitHub runner can execute -- there is no
       # NVIDIA hardware on any of them. The release workflow compiles it, and
       # whether it RUNS is a question only real hardware answers.
-      - name: Lint
+      - name: Clippy
         run: cargo clippy --workspace --all-targets
-
-      # No `continue-on-error` any more. That was for the milestones where a
-      # `todo!()` with a red test beside it WAS the specification; every one of
-      # them is written now, and a suite that is allowed to fail is a suite
-      # nobody reads.
-      - name: Test
-        run: cargo test --workspace
-
-  # Principle 11: one version of every dependency that matters. The list of
-  # crates where a duplicate is a real failure -- two incompatible types with
-  # one name -- lives in deny.toml, with the reason beside each entry.
-  duplicates:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check bans
-
-  # The documentation is half the point of 0.8: the app should be readable end
-  # to end. Broken intra-doc links are the first sign that it has stopped being.
-  docs:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            cmake ninja-build libclang-dev libasound2-dev \
-            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev
-      - name: Build the docs
-        run: cargo doc --workspace --no-deps --document-private-items
-        env:
-          RUSTDOCFLAGS: "-D warnings"

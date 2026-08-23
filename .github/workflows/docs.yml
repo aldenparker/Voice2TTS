@@ -1,0 +1,54 @@
+name: Docs
+
+# The documentation is half the point of 0.8: the app should be readable end
+# to end, and the doc comments carry the why. Built under `-D warnings` so a
+# broken intra-doc link or an undocumented item fails here rather than going
+# stale quietly. The output is thrown away; publishing it is the Pages site,
+# which is the last item on the roadmap and not this workflow's business.
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/docs.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The same list as lint.yml; change all five files.
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build pkg-config libclang-dev libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
+            libssl-dev
+      - name: Build the docs
+        run: cargo doc --workspace --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: "-D warnings"
