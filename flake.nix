@@ -132,14 +132,19 @@
           ++ every cp.cuda_cudart
           ++ only cp.cccl [ "out" "dev" "include" ]
           ++ only cp.cuda_nvrtc [ "dev" "include" "lib" ]
-          ++ only cp.libcublas [ "dev" "include" "lib" ];
+          ++ only cp.libcublas [ "dev" "include" "lib" ]
+          # cuRAND's device API is header-only (curand_kernel.h, for the
+          # sampling kernels); nothing links libcurand, so only the headers.
+          ++ only cp.libcurand [ "dev" "include" ];
         # The proof, at build time of this directory rather than twenty
         # minutes into CTranslate2's: each file a consumer looks for. ct2rs
         # wants cuda.h and links cudart_static; CMake's FindCUDA wants nvcc;
-        # CTranslate2 includes cublas_v2.h and thrust.
+        # CTranslate2's device code includes cublas_v2.h, curand_kernel.h and
+        # thrust (cutlass and cute it carries itself).
         postBuild = ''
           for f in include/cuda.h include/cuda_runtime.h include/cublas_v2.h \
-                   include/thrust/version.h lib/libcudart_static.a; do
+                   include/curand_kernel.h include/thrust/version.h \
+                   lib/libcudart_static.a; do
             test -e "$out/$f" || { echo "$f is not in the joined CUDA root"; exit 1; }
           done
           test -x "$out/bin/nvcc" || { echo "bin/nvcc is not in the joined CUDA root"; exit 1; }
