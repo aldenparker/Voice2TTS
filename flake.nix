@@ -103,20 +103,22 @@
       # lib/libcudart_static.a, lib/libcublas.so -- because that is what
       # `ct2rs` and CMake's FindCUDA expect CUDA_PATH to point at. nixpkgs
       # splits the toolkit into one package per component, each with several
-      # outputs, so they are joined here. cuda_cccl is Thrust, which
-      # CTranslate2's device code includes.
+      # outputs, so they are joined here: nvcc whole, and of the others only
+      # the headers and the libraries the build links. `cccl` is Thrust, which
+      # CTranslate2's device code includes. cuBLAS's static library (close to
+      # a gigabyte) is deliberately not here -- cuda-dynamic-loading opens the
+      # shared one by name at runtime and never links it.
       cudaRoot = let
         cp = pkgsCuda.cudaPackages;
         every = p: map (o: p.${o}) p.outputs;
+        only = p: names: map (o: p.${o}) (lib.filter (o: builtins.elem o p.outputs) names);
       in pkgsCuda.symlinkJoin {
         name = "cuda-root-for-ct2rs";
-        paths = lib.concatMap every [
-          cp.cuda_nvcc
-          cp.cuda_cudart
-          cp.cuda_cccl
-          cp.cuda_nvrtc
-          cp.libcublas
-        ];
+        paths = every cp.cuda_nvcc
+          ++ only cp.cuda_cudart [ "dev" "lib" "static" ]
+          ++ only cp.cccl [ "out" "dev" ]
+          ++ only cp.cuda_nvrtc [ "dev" "lib" ]
+          ++ only cp.libcublas [ "dev" "lib" ];
       };
 
       # Opened by name at runtime -- winit's X11 and Wayland libraries, GL and
