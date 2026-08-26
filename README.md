@@ -9,6 +9,10 @@ a synthetic voice say what you said — in your language or in theirs.
 
 Everything runs on your machine. Nothing you say is sent anywhere.
 
+The website is [aldenparker.github.io/Voice2TTS](https://aldenparker.github.io/Voice2TTS/) —
+this page for people, plus the built
+[code documentation](https://aldenparker.github.io/Voice2TTS/doc/).
+
 One program, Windows and Linux, that uses your graphics card when you have one
 and the processor when you do not. 0.8 is a complete rewrite in Rust; it
 replaces the 0.7 Python app, and the first start after updating is a fresh one

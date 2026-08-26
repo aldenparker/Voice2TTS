@@ -3,8 +3,9 @@ name: Docs
 # The documentation is half the point of 0.8: the app should be readable end
 # to end, and the doc comments carry the why. Built under `-D warnings` so a
 # broken intra-doc link or an undocumented item fails here rather than going
-# stale quietly. The output is thrown away; publishing it is the Pages site,
-# which is the last item on the roadmap and not this workflow's business.
+# stale quietly. The output is thrown away here: pages.yml rebuilds it from
+# main and publishes it under the site's /doc/. This workflow is the gate on
+# every branch; that one is only the publisher.
 
 on:
   push:
@@ -40,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The same list as lint.yml; change all five files.
+      # The same list as lint.yml; change all six files.
       - name: Build dependencies
         run: |
           sudo apt-get update

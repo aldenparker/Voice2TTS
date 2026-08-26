@@ -12,6 +12,7 @@ edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/aldenparker/Voice2TTS"
+homepage = "https://aldenparker.github.io/Voice2TTS/"
 authors = ["Alden Parker"]
 
 [workspace.dependencies]

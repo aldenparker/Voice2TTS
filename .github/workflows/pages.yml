@@ -1,0 +1,102 @@
+name: Pages
+
+# The site: one page that explains the program from the user's side
+# (site/index.html), and the built rustdoc under /doc/ -- the last item of the
+# 0.8 roadmap. Published from main only: the site describes what is released,
+# not what a branch is trying. docs.yml stays the gate that builds the doc
+# with -D warnings on every branch; this workflow is only the publisher.
+#
+# The page carries a {{version}} placeholder so install commands and file
+# names track the workspace version instead of rotting; it is substituted
+# here, and the deploy fails if the placeholder survives.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "crates/**"
+      - "xtask/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      # The same list as lint.yml; change all six files.
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            cmake ninja-build pkg-config libclang-dev libasound2-dev \
+            libfontconfig1-dev libxkbcommon-dev libdbus-1-dev libgl1-mesa-dev \
+            libssl-dev
+
+      # Exactly docs.yml's command, so what is published is what was gated.
+      - name: Build the docs
+        run: cargo doc --workspace --no-deps --document-private-items
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+      - name: Assemble the site
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps |
+            jq -r '.packages[] | select(.name == "voice2tts") | .version')
+          test -n "$version"
+          mkdir -p dist
+          cp site/index.html site/style.css dist/
+          sed -i "s/{{version}}/$version/g" dist/index.html
+          if grep -q '{{' dist/index.html; then
+            echo "::error::a placeholder survived substitution"; exit 1
+          fi
+          cp -r target/doc dist/doc
+          # rustdoc writes no root index; /doc/ needs to land somewhere.
+          printf '%s\n' \
+            '<!doctype html>' \
+            '<meta charset="utf-8">' \
+            '<meta http-equiv="refresh" content="0; url=voice2tts/index.html">' \
+            '<title>Voice2TTS documentation</title>' \
+            '<a href="voice2tts/index.html">voice2tts documentation</a>' \
+            > dist/doc/index.html
+          test -f dist/doc/voice2tts/index.html
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -49,7 +49,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-it
 
 CI runs exactly these (`lint.yml`, `test.yml`, `docs.yml`), plus `cargo deny
 check bans` (`deny.yml`) and a build-and-install of the Windows setup, the
-`.deb` and the `.rpm` on bare images (`package.yml`). Green locally is green in
+`.deb` and the `.rpm` on bare images (`package.yml`). Every change to `main`
+also republishes the built documentation at
+<https://aldenparker.github.io/Voice2TTS/doc/> (`pages.yml`). Green locally is green in
 CI, with one exception worth knowing: Linux is checked on a real Linux runner,
 and from Windows only `core` and `audio` can be cross-checked (`cargo check -p
 voice2tts-core --target x86_64-unknown-linux-gnu`).

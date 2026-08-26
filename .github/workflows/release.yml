@@ -65,7 +65,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # The same list as lint.yml; change all five files.
+      # The same list as lint.yml; change all six files.
       - name: Build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -202,7 +202,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The same list as lint.yml; change all five files.
+      # The same list as lint.yml; change all six files.
       - name: Build dependencies
         run: |
           sudo apt-get update

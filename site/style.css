@@ -1,0 +1,306 @@
+/* Voice2TTS — the one stylesheet for the one page.
+ *
+ * The rules of the page mirror the rules of the app: no JavaScript, no
+ * webfonts, no request leaves the visitor's machine. Light and dark follow
+ * the system; the accent is #2980b9, sampled from the tray icon, so the
+ * site and the notification area agree on what blue this thing is.
+ */
+
+:root {
+    --bg: #fbfcfd;
+    --surface: #f2f6f9;
+    --border: #d9e2ea;
+    --ink: #1b2733;
+    --muted: #5a6b7a;
+    --accent: #2980b9;
+    --accent-ink: #ffffff;
+    --link: #1f6a9c;
+    --code-bg: #eef3f7;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #0f151b;
+        --surface: #151e26;
+        --border: #26323f;
+        --ink: #dde6ee;
+        --muted: #93a4b2;
+        --accent: #2980b9;
+        --accent-ink: #ffffff;
+        --link: #64b1e4;
+        --code-bg: #131c24;
+    }
+}
+
+* { box-sizing: border-box; }
+
+html {
+    scroll-behavior: smooth;
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu,
+        Cantarell, "Noto Sans", sans-serif;
+    line-height: 1.6;
+    -webkit-text-size-adjust: 100%;
+}
+
+code, pre, kbd {
+    font-family: ui-monospace, "Cascadia Code", "Segoe UI Mono", Consolas,
+        "Liberation Mono", Menlo, monospace;
+    font-size: 0.925em;
+}
+
+a { color: var(--link); }
+a:hover { text-decoration-thickness: 2px; }
+
+.wrap {
+    max-width: 62rem;
+    margin: 0 auto;
+    padding: 0 1.25rem;
+}
+
+/* ------------------------------------------------------------------ hero */
+
+.hero {
+    padding: 4.5rem 0 3rem;
+    text-align: center;
+    border-bottom: 1px solid var(--border);
+    background:
+        radial-gradient(60rem 24rem at 50% -8rem,
+            color-mix(in srgb, var(--accent) 12%, transparent), transparent);
+}
+
+.hero .mark {
+    width: 4.5rem;
+    height: 4.5rem;
+    color: var(--accent);
+}
+
+.hero h1 {
+    margin: 0.75rem 0 0;
+    font-size: clamp(2.2rem, 6vw, 3.2rem);
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+}
+
+.hero .pitch {
+    max-width: 36rem;
+    margin: 1rem auto 0;
+    font-size: 1.15rem;
+}
+
+.hero .local {
+    margin: 0.5rem 0 0;
+    color: var(--muted);
+}
+
+.buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-top: 1.75rem;
+}
+
+.button {
+    display: inline-block;
+    padding: 0.6rem 1.2rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--ink);
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+}
+
+.button:hover { filter: brightness(1.06); }
+
+.hero .version {
+    margin-top: 1rem;
+    font-size: 0.9rem;
+    color: var(--muted);
+}
+
+/* -------------------------------------------------------------- pipeline */
+
+.pipeline {
+    margin: 2.5rem auto 0;
+    overflow-x: auto;         /* the page never scrolls sideways; this strip may */
+}
+
+.pipeline svg {
+    display: block;
+    min-width: 46rem;
+    width: 100%;
+    height: auto;
+    margin: 0 auto;
+}
+
+.pipeline .box {
+    fill: var(--surface);
+    stroke: var(--border);
+}
+
+.pipeline .optional { stroke-dasharray: 5 4; }
+
+.pipeline .cable {
+    fill: var(--accent);
+    stroke: var(--accent);
+}
+
+.pipeline text {
+    fill: var(--ink);
+    font-family: system-ui, sans-serif;
+    font-size: 14px;
+}
+
+.pipeline .cable-label { fill: var(--accent-ink); }
+
+.pipeline .arrow { stroke: var(--muted); fill: none; }
+.pipeline .head { fill: var(--muted); stroke: none; }
+
+.pipeline-note {
+    margin-top: 0.25rem;
+    text-align: center;
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+/* -------------------------------------------------------------- sections */
+
+section {
+    padding: 3rem 0 0.5rem;
+}
+
+section > .wrap > h2 {
+    font-size: 1.6rem;
+    letter-spacing: -0.01em;
+    margin: 0 0 0.25rem;
+}
+
+section > .wrap > .lead {
+    max-width: 44rem;
+    margin-top: 0;
+    color: var(--muted);
+}
+
+/* --------------------------------------------------------------- install */
+
+.targets {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+
+.target {
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    background: var(--surface);
+    padding: 1rem 1.15rem;
+}
+
+.target h3 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+
+.target p { margin: 0.5rem 0 0; font-size: 0.95rem; }
+
+pre {
+    margin: 0.5rem 0 0;
+    padding: 0.7rem 0.9rem;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 0.4rem;
+    overflow-x: auto;
+    line-height: 1.45;
+}
+
+/* ----------------------------------------------------------------- cards */
+
+.cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+
+.card {
+    border: 1px solid var(--border);
+    border-radius: 0.65rem;
+    padding: 1rem 1.15rem;
+}
+
+.card h3 {
+    margin: 0;
+    font-size: 1rem;
+    color: var(--accent);
+}
+
+.card h3::before {
+    content: "▸ ";
+    color: var(--muted);
+}
+
+.card p { margin: 0.4rem 0 0; font-size: 0.95rem; }
+
+/* ---------------------------------------------------------------- tables */
+
+.tablewrap { overflow-x: auto; margin-top: 1.25rem; }
+
+table {
+    border-collapse: collapse;
+    width: 100%;
+}
+
+th, td {
+    text-align: left;
+    padding: 0.5rem 0.9rem 0.5rem 0;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+}
+
+th { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+
+td code { white-space: nowrap; }
+
+/* ----------------------------------------------------------------- notes */
+
+.note {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 0.4rem;
+    background: var(--surface);
+    padding: 0.75rem 1rem;
+    margin-top: 1.25rem;
+    max-width: 44rem;
+}
+
+.note p { margin: 0; font-size: 0.95rem; }
+
+dl.trouble { max-width: 46rem; }
+
+dl.trouble dt { font-weight: 600; margin-top: 1rem; }
+
+dl.trouble dd { margin: 0.15rem 0 0; color: var(--muted); }
+
+/* ---------------------------------------------------------------- footer */
+
+footer {
+    margin-top: 4rem;
+    padding: 2rem 0 2.5rem;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 0.9rem;
+}
+
+footer p { margin: 0.35rem 0; }

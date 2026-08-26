@@ -46,7 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # The same list as lint.yml, with the same reasons; change all five files.
+      # The same list as lint.yml, with the same reasons; change all six files.
       - name: Build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |

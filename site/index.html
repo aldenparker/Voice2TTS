@@ -1,0 +1,341 @@
+<!doctype html>
+<!-- Voice2TTS — the user-side page. Hand-written; no JavaScript, no webfonts,
+     no analytics, no request leaves the visitor's machine. {{version}} is
+     substituted by .github/workflows/pages.yml from the workspace version at
+     deploy, so the page never names a stale release. The rustdoc this page
+     links under doc/ is built by the same workflow. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Speak into your microphone, and the person on the other end of the call hears a synthetic voice say what you said — in your language or in theirs. Runs entirely on your machine. Windows and Linux.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbfcfd">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f151b">
+<title>Voice2TTS</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='25' y='6' width='14' height='28' rx='7' fill='%232980b9'/%3E%3Cpath d='M17 30a15 15 0 0 0 30 0' stroke='%232980b9' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3Cpath d='M32 45v9M22 55h20' stroke='%232980b9' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <!-- The tray icon, redrawn as vectors so it is crisp at any size. -->
+    <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="25" y="6" width="14" height="28" rx="7" fill="currentColor"/>
+      <path d="M17 30a15 15 0 0 0 30 0" stroke="currentColor" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <path d="M32 45v9M22 55h20" stroke="currentColor" stroke-width="5" fill="none" stroke-linecap="round"/>
+    </svg>
+    <h1>Voice2TTS</h1>
+    <p class="pitch">Speak into your microphone, and the person on the other
+    end of the call hears a synthetic voice say what you said — in your
+    language or in theirs.</p>
+    <p class="local">Everything runs on your machine. Nothing you say is sent
+    anywhere.</p>
+
+    <div class="buttons">
+      <a class="button primary" href="https://github.com/aldenparker/Voice2TTS/releases/latest">Download for Windows</a>
+      <a class="button" href="https://github.com/aldenparker/Voice2TTS/releases/latest">Linux packages</a>
+      <a class="button" href="https://github.com/aldenparker/Voice2TTS">View on GitHub</a>
+    </div>
+    <p class="version">Version {{version}} · Windows and Linux · one binary,
+    GPU when you have one</p>
+
+    <div class="pipeline" role="img"
+         aria-label="Pipeline: you speak, it is recognised, optionally corrected, optionally translated, optionally corrected again, spoken by a voice, played into the cable, and heard in Discord, a game, or a call.">
+      <svg viewBox="0 0 944 100" aria-hidden="true">
+        <rect class="box" x="8"   y="30" width="88"  height="40" rx="8"/>
+        <rect class="box" x="122" y="30" width="92"  height="40" rx="8"/>
+        <rect class="box optional" x="240" y="30" width="76"  height="40" rx="8"/>
+        <rect class="box optional" x="342" y="30" width="86"  height="40" rx="8"/>
+        <rect class="box optional" x="454" y="30" width="76"  height="40" rx="8"/>
+        <rect class="box" x="556" y="30" width="68"  height="40" rx="8"/>
+        <rect class="box cable" x="650" y="30" width="90"  height="40" rx="8"/>
+        <rect class="box" x="766" y="30" width="170" height="40" rx="8"/>
+
+        <text x="52"  y="55" text-anchor="middle">you speak</text>
+        <text x="168" y="55" text-anchor="middle">recognise</text>
+        <text x="278" y="55" text-anchor="middle">correct</text>
+        <text x="385" y="55" text-anchor="middle">translate</text>
+        <text x="492" y="55" text-anchor="middle">correct</text>
+        <text x="590" y="55" text-anchor="middle">speak</text>
+        <text x="695" y="55" text-anchor="middle" class="cable-label">the cable</text>
+        <text x="851" y="55" text-anchor="middle">Discord, a game, a call</text>
+
+        <g stroke-width="1.5">
+          <line class="arrow" x1="100" y1="50" x2="113" y2="50"/><path class="head" d="M121 50l-8-4v8z"/>
+          <line class="arrow" x1="218" y1="50" x2="231" y2="50"/><path class="head" d="M239 50l-8-4v8z"/>
+          <line class="arrow" x1="320" y1="50" x2="333" y2="50"/><path class="head" d="M341 50l-8-4v8z"/>
+          <line class="arrow" x1="432" y1="50" x2="445" y2="50"/><path class="head" d="M453 50l-8-4v8z"/>
+          <line class="arrow" x1="534" y1="50" x2="547" y2="50"/><path class="head" d="M555 50l-8-4v8z"/>
+          <line class="arrow" x1="628" y1="50" x2="641" y2="50"/><path class="head" d="M649 50l-8-4v8z"/>
+          <line class="arrow" x1="744" y1="50" x2="757" y2="50"/><path class="head" d="M765 50l-8-4v8z"/>
+        </g>
+      </svg>
+    </div>
+    <p class="pipeline-note">The dashed steps are optional; every step runs
+    locally.</p>
+  </div>
+</header>
+
+<main>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p class="lead">Four ways in, all from the
+    <a href="https://github.com/aldenparker/Voice2TTS/releases/latest">latest
+    release</a>. Per-user on Windows, no administrator anywhere.</p>
+    <div class="targets">
+      <div class="target">
+        <h3>Windows</h3>
+        <p>Download <code>Voice2TTS-{{version}}-setup.exe</code> and run it.
+        SmartScreen will warn the first time: the installer is not code-signed,
+        and the <code>.sha256</code> beside it is how to check it.</p>
+      </div>
+      <div class="target">
+        <h3>Ubuntu / Debian</h3>
+        <pre><code>sudo apt install ./voice2tts_{{version}}-1_amd64.deb</code></pre>
+      </div>
+      <div class="target">
+        <h3>Fedora</h3>
+        <pre><code>sudo dnf install ./voice2tts-{{version}}-1.x86_64.rpm</code></pre>
+      </div>
+      <div class="target">
+        <h3>Nix</h3>
+        <pre><code>nix run github:aldenparker/Voice2TTS</code></pre>
+        <p>Builds from source. <code>#voice2tts-cuda</code> is the build that
+        uses the graphics card (needs <code>allowUnfree</code>, and compiles
+        CUDA device code for a while).</p>
+      </div>
+    </div>
+    <div class="note">
+      <p><strong>The first run</strong> fetches what the installer does not
+      carry, after asking: the ONNX Runtime (about 10&nbsp;MB), the speech
+      detector (2&nbsp;MB), a recognition model (the default is about
+      145&nbsp;MB) and one voice for your language (about 63&nbsp;MB). Each
+      comes from its publisher and is verified before it is used.</p>
+    </div>
+  </div>
+</section>
+
+<section id="cable">
+  <div class="wrap">
+    <h2>The cable</h2>
+    <p class="lead">The synthetic voice has to reach the other program as if
+    it were a microphone, which takes a virtual audio device.</p>
+    <div class="targets">
+      <div class="target">
+        <h3>Windows</h3>
+        <p><a href="https://vb-audio.com/Cable/">VB-CABLE</a> (donationware,
+        install it yourself). Voice2TTS recognises it, picks it as the
+        speaker, and proves it carries audio by playing a tone through it and
+        listening for it on the way back.</p>
+      </div>
+      <div class="target">
+        <h3>Linux</h3>
+        <p>A null sink does the job, no install:</p>
+        <pre><code>pactl load-module module-null-sink \
+  sink_name=voice2tts \
+  sink_properties=device.description=Voice2TTS</code></pre>
+        <p>Its monitor source is the microphone the other program listens
+        to.</p>
+      </div>
+    </div>
+    <div class="note">
+      <p>Then in Discord (or whatever): input device → the cable. Voice2TTS's
+      own <strong>monitor</strong> setting plays the voice to your headphones
+      too, so you hear what they hear.</p>
+    </div>
+  </div>
+</section>
+
+<section id="window">
+  <div class="wrap">
+    <h2>What the window does</h2>
+    <p class="lead">The app lives in the notification area; the window is
+    where the settings are, one tab per concern.</p>
+    <div class="cards">
+      <div class="card">
+        <h3>Speak</h3>
+        <p>Type or paste something and have the voice say it — or say the
+        clipboard. A history of everything said, with what was heard and a
+        button to say it again.</p>
+      </div>
+      <div class="card">
+        <h3>Speaking</h3>
+        <p>How speech starts: push-to-talk, voice detection, or both. Whether
+        it waits for a whole sentence or speaks each phrase while you talk.
+        Three global keys — talk, say the clipboard, stop — and the language
+        you speak.</p>
+      </div>
+      <div class="card">
+        <h3>Translation</h3>
+        <p>Off, by the recogniser (Whisper translates to English, no
+        download), or by downloaded models — any published pair, both
+        directions. The page says up front which voice speaks the target
+        language and why a combination will not work.</p>
+      </div>
+      <div class="card">
+        <h3>Voice</h3>
+        <p>Pick a voice for the language being spoken, and how loudly you
+        hear it yourself. Japanese works out of the box — its phonemiser and
+        dictionary are compiled in.</p>
+      </div>
+      <div class="card">
+        <h3>Recognition</h3>
+        <p>Which model listens, where it runs (the processor or the card),
+        its precision, and how many candidates it carries while it decides
+        what you said.</p>
+      </div>
+      <div class="card">
+        <h3>Devices</h3>
+        <p>The microphone and the output, and a proof: the far-end check
+        plays a tone through the chosen speaker and listens for it, so a
+        silent cable is caught here rather than mid-call.</p>
+      </div>
+      <div class="card">
+        <h3>Rules</h3>
+        <p>Two lists of corrections: what the recogniser mishears, fixed
+        before translation, and what the voice says badly, fixed after. Each
+        rule is exact-word or anywhere, literal or pattern.</p>
+      </div>
+      <div class="card">
+        <h3>Models</h3>
+        <p>Everything downloadable in one place: installed, published,
+        remove, fetch. Nothing is fetched without asking.</p>
+      </div>
+      <div class="card">
+        <h3>Advanced</h3>
+        <p>Start at login, open the data folder, check for a newer version,
+        and a bug-report button that writes everything useful into one text
+        and opens an issue with it.</p>
+      </div>
+    </div>
+    <div class="note">
+      <p>The microphone stays open while the voice plays: the echo canceller
+      takes the voice back out of what the microphone hears, so it listens
+      while it speaks.</p>
+    </div>
+  </div>
+</section>
+
+<section id="gpu">
+  <div class="wrap">
+    <h2>The graphics card</h2>
+    <p class="lead">The shipped binary uses CUDA when the runtime is there —
+    same file, no separate build. On Windows, <code>voice2tts cuda</code> says
+    whether it is, and <code>voice2tts cuda --get</code> fetches NVIDIA's
+    runtime libraries (about a gigabyte, from NVIDIA's own wheels). On Linux,
+    install your distribution's CUDA runtime packages. A card makes
+    recognition several times faster.</p>
+  </div>
+</section>
+
+<section id="cli">
+  <div class="wrap">
+    <h2>From the command line</h2>
+    <p class="lead">Everything the window does, scriptable. Running
+    <code>voice2tts</code> with nothing opens the window.</p>
+    <div class="tablewrap">
+      <table>
+        <tr><th>Command</th><th>What it does</th></tr>
+        <tr><td><code>run</code></td><td>Speak into the microphone and hear it come out, with no window</td></tr>
+        <tr><td><code>transcribe</code></td><td>Recognise speech in a WAV file and print the transcript</td></tr>
+        <tr><td><code>say</code></td><td>Synthesise text through a voice and write it to a WAV file</td></tr>
+        <tr><td><code>voices</code></td><td>List the installed voices, or fetch one</td></tr>
+        <tr><td><code>models</code></td><td>List the recognition models that are here, or fetch one</td></tr>
+        <tr><td><code>pairs</code></td><td>List the translation pairs that are here, or install one</td></tr>
+        <tr><td><code>devices</code></td><td>List the microphones and output devices that are here</td></tr>
+        <tr><td><code>setup</code></td><td>Fetch the pieces this build needs and cannot carry itself</td></tr>
+        <tr><td><code>plan</code></td><td>Show what the app would do with the current settings</td></tr>
+        <tr><td><code>cuda</code></td><td>Say whether the graphics card can be used, and fetch what it needs</td></tr>
+        <tr><td><code>update</code></td><td>See whether there is a newer release, and optionally fetch it</td></tr>
+        <tr><td><code>window</code></td><td>Open the settings window (the default when nothing is asked for)</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="updates">
+  <div class="wrap">
+    <h2>Updates</h2>
+    <p class="lead">The window's check, or <code>voice2tts update</code>, asks
+    GitHub for the newest release. If it publishes a checksum for this
+    platform's package, <code>voice2tts update --get</code> downloads and
+    verifies it and tells you what to do with it. The app never runs an
+    installer itself, and it never elevates anything.</p>
+    <div class="note">
+      <p><strong>Coming from 0.7</strong> (the Python version): its updater
+      offers 0.8, whose installer upgrades in place — and starts fresh. 0.8
+      reads nothing 0.7 wrote; models re-download on first run, and word lists
+      and key bindings want re-entering. Deliberate: one settings file, one
+      schema, one parser.</p>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <tr><th>Where things live</th><th>Path</th></tr>
+        <tr><td>Windows</td><td><code>%LOCALAPPDATA%\Voice2TTS\data</code></td></tr>
+        <tr><td>Linux</td><td><code>~/.local/share/voice2tts</code> (<code>$XDG_DATA_HOME</code>)</td></tr>
+      </table>
+    </div>
+    <p>Settings, voices, models, translation pairs, the ONNX Runtime and
+    logs, all under that one root. <code>VOICE2TTS_DATA</code> (or
+    <code>--data</code>) moves it — point it beside the binary for a portable
+    install.</p>
+  </div>
+</section>
+
+<section id="trouble">
+  <div class="wrap">
+    <h2>When something is wrong</h2>
+    <dl class="trouble">
+      <dt>Nothing is spoken and the log says <code>phontab</code></dt>
+      <dd>The <code>espeak-ng-data</code> directory is missing from beside the
+      binary. A package without it is a packaging bug; please report it.</dd>
+      <dt>The voice sounds wrong for the language</dt>
+      <dd>Read the plan at the bottom of the window; it names the voice, the
+      language it speaks, and what to change.</dd>
+      <dt>The far end hears nothing</dt>
+      <dd>The cable. The Devices tab proves whether the chosen speaker
+      carries audio.</dd>
+      <dt>The window will not open on Linux</dt>
+      <dd>It needs a display and the usual desktop libraries; the package
+      declares them. <code>voice2tts run</code> works without a display.</dd>
+      <dt>Anything else</dt>
+      <dd>The window's bug-report button writes everything useful into one
+      text and <a href="https://github.com/aldenparker/Voice2TTS/issues">opens
+      an issue</a> with it; or <code>voice2tts plan</code> on a terminal.</dd>
+    </dl>
+  </div>
+</section>
+
+<section id="internals">
+  <div class="wrap">
+    <h2>For the curious</h2>
+    <p class="lead">The whole application is documented end to end — the doc
+    comments carry the <em>why</em> — and the documentation is built and
+    published from every change to <code>main</code>.</p>
+    <div class="buttons" style="justify-content: flex-start;">
+      <a class="button" href="doc/">Read the code documentation</a>
+      <a class="button" href="https://github.com/aldenparker/Voice2TTS/blob/main/crates/README.md">How it is built</a>
+      <a class="button" href="https://github.com/aldenparker/Voice2TTS/blob/main/PRINCIPLES.md">The principles</a>
+      <a class="button" href="https://github.com/aldenparker/Voice2TTS/blob/main/CONTRIBUTING.md">Contributing</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Voice2TTS is free software, GPL-3.0-or-later —
+    <a href="https://github.com/aldenparker/Voice2TTS/blob/main/LICENSE.txt">what a build contains</a> ·
+    <a href="https://github.com/aldenparker/Voice2TTS/blob/main/COPYING">the licence text</a>.</p>
+    <p>This page is like the app: no analytics, no cookies, no request leaves
+    your machine.</p>
+  </div>
+</footer>
+
+</body>
+</html>

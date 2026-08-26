@@ -58,7 +58,7 @@ jobs:
       # from source. Named one per line with what wants it, because a build
       # that fails on a missing header three hundred lines into CMake output is
       # a morning nobody gets back. The same list is in test.yml, docs.yml,
-      # package.yml and release.yml; change all five.
+      # package.yml, release.yml and pages.yml; change all six.
       - name: Build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |

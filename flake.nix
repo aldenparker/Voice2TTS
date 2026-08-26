@@ -279,7 +279,7 @@
           meta = {
             description = "Speak, get recognised, optionally translated, and re-spoken through a virtual microphone"
               + lib.optionalString withCuda " (with CUDA device code compiled in)";
-            homepage = "https://github.com/aldenparker/Voice2TTS";
+            homepage = "https://aldenparker.github.io/Voice2TTS/";
             license = lib.licenses.gpl3Plus;
             mainProgram = "voice2tts";
             platforms = [ system ];

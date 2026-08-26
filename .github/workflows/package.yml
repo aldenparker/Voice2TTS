@@ -146,7 +146,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # The same list as lint.yml, plus `rpm` to read the .rpm back and
-      # `binutils` for objdump; change all five files.
+      # `binutils` for objdump; change all six files.
       - name: Build dependencies
         run: |
           sudo apt-get update
