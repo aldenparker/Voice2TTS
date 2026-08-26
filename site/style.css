@@ -1,42 +1,29 @@
 /* Voice2TTS — the one stylesheet for the one page.
  *
  * The rules of the page mirror the rules of the app: no JavaScript, no
- * webfonts, no request leaves the visitor's machine. Light and dark follow
- * the system; the accent is #2980b9, sampled from the tray icon, so the
- * site and the notification area agree on what blue this thing is.
+ * webfonts, no request leaves the visitor's machine. One deliberate look —
+ * midnight blues with a cyan-to-violet aurora — rather than a theme switch;
+ * the background and every colour are painted explicitly. The install
+ * section's OS picker is CSS radio buttons, so even that needs no script.
  */
 
 :root {
-    --bg: #fbfcfd;
-    --surface: #f2f6f9;
-    --border: #d9e2ea;
-    --ink: #1b2733;
-    --muted: #5a6b7a;
-    --accent: #2980b9;
-    --accent-ink: #ffffff;
-    --link: #1f6a9c;
-    --code-bg: #eef3f7;
-}
-
-@media (prefers-color-scheme: dark) {
-    :root {
-        --bg: #0f151b;
-        --surface: #151e26;
-        --border: #26323f;
-        --ink: #dde6ee;
-        --muted: #93a4b2;
-        --accent: #2980b9;
-        --accent-ink: #ffffff;
-        --link: #64b1e4;
-        --code-bg: #131c24;
-    }
+    --bg: #0b0e1a;
+    --band: #0e1324;
+    --surface: #141a30;
+    --border: #232c4a;
+    --ink: #e4e9f7;
+    --muted: #8d97bd;
+    --aurora-a: #38bdf8;   /* sky   */
+    --aurora-b: #a78bfa;   /* violet */
+    --link: #93c5fd;
+    --code-bg: #0d1226;
+    --aurora: linear-gradient(100deg, var(--aurora-a), var(--aurora-b));
 }
 
 * { box-sizing: border-box; }
 
-html {
-    scroll-behavior: smooth;
-}
+html { scroll-behavior: smooth; }
 
 body {
     margin: 0;
@@ -63,6 +50,52 @@ a:hover { text-decoration-thickness: 2px; }
     padding: 0 1.25rem;
 }
 
+/* ------------------------------------------------------------------- nav */
+
+.top {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+}
+
+.top .wrap {
+    display: flex;
+    align-items: center;
+    gap: 1.1rem;
+    padding-top: 0.55rem;
+    padding-bottom: 0.55rem;
+    overflow-x: auto;          /* the page never scrolls sideways; this strip may */
+    white-space: nowrap;
+}
+
+.top .name {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 700;
+    color: var(--ink);
+    text-decoration: none;
+    margin-right: auto;
+}
+
+.top .name svg { width: 1.15rem; height: 1.15rem; }
+
+.top nav {
+    display: flex;
+    gap: 1.1rem;
+}
+
+.top nav a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 0.92rem;
+}
+
+.top nav a:hover { color: var(--ink); }
+
 /* ------------------------------------------------------------------ hero */
 
 .hero {
@@ -70,33 +103,32 @@ a:hover { text-decoration-thickness: 2px; }
     text-align: center;
     border-bottom: 1px solid var(--border);
     background:
-        radial-gradient(60rem 24rem at 50% -8rem,
-            color-mix(in srgb, var(--accent) 12%, transparent), transparent);
+        radial-gradient(42rem 20rem at 28% -6rem,
+            color-mix(in srgb, var(--aurora-a) 16%, transparent), transparent),
+        radial-gradient(42rem 22rem at 72% -4rem,
+            color-mix(in srgb, var(--aurora-b) 14%, transparent), transparent);
 }
 
-.hero .mark {
-    width: 4.5rem;
-    height: 4.5rem;
-    color: var(--accent);
-}
+.hero .mark { width: 4.5rem; height: 4.5rem; }
 
 .hero h1 {
     margin: 0.75rem 0 0;
-    font-size: clamp(2.2rem, 6vw, 3.2rem);
+    font-size: clamp(2.2rem, 6vw, 3.4rem);
     letter-spacing: -0.02em;
     line-height: 1.1;
+    background: var(--aurora);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
 }
 
 .hero .pitch {
     max-width: 36rem;
-    margin: 1rem auto 0;
+    margin: 1.1rem auto 0;
     font-size: 1.15rem;
 }
 
-.hero .local {
-    margin: 0.5rem 0 0;
-    color: var(--muted);
-}
+.hero .local { margin: 0.5rem 0 0; color: var(--muted); }
 
 .buttons {
     display: flex;
@@ -118,12 +150,12 @@ a:hover { text-decoration-thickness: 2px; }
 }
 
 .button.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--accent-ink);
+    background: var(--aurora);
+    border: none;
+    color: #081019;
 }
 
-.button:hover { filter: brightness(1.06); }
+.button:hover { filter: brightness(1.12); }
 
 .hero .version {
     margin-top: 1rem;
@@ -135,7 +167,7 @@ a:hover { text-decoration-thickness: 2px; }
 
 .pipeline {
     margin: 2.5rem auto 0;
-    overflow-x: auto;         /* the page never scrolls sideways; this strip may */
+    overflow-x: auto;          /* this strip may scroll; the page must not */
 }
 
 .pipeline svg {
@@ -146,17 +178,11 @@ a:hover { text-decoration-thickness: 2px; }
     margin: 0 auto;
 }
 
-.pipeline .box {
-    fill: var(--surface);
-    stroke: var(--border);
-}
+.pipeline .box { fill: var(--surface); stroke: var(--border); }
 
 .pipeline .optional { stroke-dasharray: 5 4; }
 
-.pipeline .cable {
-    fill: var(--accent);
-    stroke: var(--accent);
-}
+.pipeline .cable { fill: url(#cablegrad); stroke: none; }
 
 .pipeline text {
     fill: var(--ink);
@@ -164,7 +190,7 @@ a:hover { text-decoration-thickness: 2px; }
     font-size: 14px;
 }
 
-.pipeline .cable-label { fill: var(--accent-ink); }
+.pipeline .cable-label { fill: #081019; font-weight: 600; }
 
 .pipeline .arrow { stroke: var(--muted); fill: none; }
 .pipeline .head { fill: var(--muted); stroke: none; }
@@ -178,48 +204,99 @@ a:hover { text-decoration-thickness: 2px; }
 
 /* -------------------------------------------------------------- sections */
 
-section {
-    padding: 3rem 0 0.5rem;
+section { padding: 3.25rem 0 2.5rem; }
+
+/* Alternating bands give the scroll its rhythm. */
+section.alt {
+    background: var(--band);
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
 }
 
 section > .wrap > h2 {
-    font-size: 1.6rem;
+    font-size: 1.7rem;
     letter-spacing: -0.01em;
     margin: 0 0 0.25rem;
 }
 
+section > .wrap > h2::before {
+    content: "";
+    display: inline-block;
+    width: 1.6rem;
+    height: 0.35rem;
+    margin: 0 0.6rem 0.28rem 0;
+    border-radius: 0.2rem;
+    background: var(--aurora);
+    vertical-align: middle;
+}
+
 section > .wrap > .lead {
-    max-width: 44rem;
+    max-width: 46rem;
     margin-top: 0;
     color: var(--muted);
 }
 
-/* --------------------------------------------------------------- install */
+/* ------------------------------------------------- install: OS picker */
 
-.targets {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-    gap: 1rem;
-    margin-top: 1.5rem;
+.os-tabs { margin-top: 1.5rem; }
+
+.os-tabs > input { position: absolute; opacity: 0; pointer-events: none; }
+
+.tabstrip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
 }
 
-.target {
+.tabstrip label {
+    padding: 0.45rem 1.1rem;
+    border: 1px solid var(--border);
+    border-radius: 2rem;
+    color: var(--muted);
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 0.95rem;
+}
+
+.tabstrip label:hover { color: var(--ink); }
+
+#os-windows:checked ~ .tabstrip label[for="os-windows"],
+#os-ubuntu:checked  ~ .tabstrip label[for="os-ubuntu"],
+#os-fedora:checked  ~ .tabstrip label[for="os-fedora"],
+#os-nix:checked     ~ .tabstrip label[for="os-nix"] {
+    background: var(--aurora);
+    border-color: transparent;
+    color: #081019;
+}
+
+.os-tabs > input:focus-visible ~ .tabstrip label {
+    text-decoration: underline;
+}
+
+.panels {
+    margin-top: 1rem;
     border: 1px solid var(--border);
     border-radius: 0.65rem;
     background: var(--surface);
-    padding: 1rem 1.15rem;
+    padding: 1.15rem 1.25rem;
 }
 
-.target h3 { margin: 0 0 0.5rem; font-size: 1.05rem; }
+.panel { display: none; }
 
-.target p { margin: 0.5rem 0 0; font-size: 0.95rem; }
+#os-windows:checked ~ .panels .panel-windows,
+#os-ubuntu:checked  ~ .panels .panel-ubuntu,
+#os-fedora:checked  ~ .panels .panel-fedora,
+#os-nix:checked     ~ .panels .panel-nix { display: block; }
+
+.panel p { margin: 0.6rem 0 0; }
+.panel p:first-child { margin-top: 0; }
 
 pre {
-    margin: 0.5rem 0 0;
-    padding: 0.7rem 0.9rem;
+    margin: 0.6rem 0 0;
+    padding: 0.75rem 1rem;
     background: var(--code-bg);
     border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
+    border-left: 3px solid var(--aurora-a);
     border-radius: 0.4rem;
     overflow-x: auto;
     line-height: 1.45;
@@ -237,30 +314,38 @@ pre {
 .card {
     border: 1px solid var(--border);
     border-radius: 0.65rem;
+    background: var(--surface);
     padding: 1rem 1.15rem;
 }
+
+.card:hover { border-color: color-mix(in srgb, var(--aurora-b) 55%, var(--border)); }
 
 .card h3 {
     margin: 0;
     font-size: 1rem;
-    color: var(--accent);
-}
-
-.card h3::before {
-    content: "▸ ";
-    color: var(--muted);
+    background: var(--aurora);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    display: inline-block;
 }
 
 .card p { margin: 0.4rem 0 0; font-size: 0.95rem; }
+
+.pair {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+    gap: 1rem;
+    margin-top: 1.5rem;
+}
+
+.pair .card h3 { font-size: 1.05rem; }
 
 /* ---------------------------------------------------------------- tables */
 
 .tablewrap { overflow-x: auto; margin-top: 1.25rem; }
 
-table {
-    border-collapse: collapse;
-    width: 100%;
-}
+table { border-collapse: collapse; width: 100%; }
 
 th, td {
     text-align: left;
@@ -271,18 +356,18 @@ th, td {
 
 th { color: var(--muted); font-weight: 600; font-size: 0.9rem; }
 
-td code { white-space: nowrap; }
+td code { white-space: nowrap; color: var(--aurora-a); }
 
 /* ----------------------------------------------------------------- notes */
 
 .note {
     border: 1px solid var(--border);
-    border-left: 3px solid var(--accent);
+    border-left: 3px solid var(--aurora-b);
     border-radius: 0.4rem;
     background: var(--surface);
     padding: 0.75rem 1rem;
     margin-top: 1.25rem;
-    max-width: 44rem;
+    max-width: 46rem;
 }
 
 .note p { margin: 0; font-size: 0.95rem; }
@@ -296,7 +381,6 @@ dl.trouble dd { margin: 0.15rem 0 0; color: var(--muted); }
 /* ---------------------------------------------------------------- footer */
 
 footer {
-    margin-top: 4rem;
     padding: 2rem 0 2.5rem;
     border-top: 1px solid var(--border);
     color: var(--muted);

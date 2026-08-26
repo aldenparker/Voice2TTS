@@ -1,30 +1,67 @@
 <!doctype html>
 <!-- Voice2TTS — the user-side page. Hand-written; no JavaScript, no webfonts,
-     no analytics, no request leaves the visitor's machine. {{version}} is
-     substituted by .github/workflows/pages.yml from the workspace version at
-     deploy, so the page never names a stale release. The rustdoc this page
-     links under doc/ is built by the same workflow. -->
+     no analytics, no request leaves the visitor's machine. Even the install
+     section's OS picker is CSS radio buttons. {{version}} is substituted by
+     .github/workflows/pages.yml from the workspace version at deploy, so the
+     page never names a stale release. The rustdoc this page links under doc/
+     is built by the same workflow (and is absent when the page is served
+     straight from site/, so /doc/ 404s in a local preview — expected). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <meta name="description" content="Speak into your microphone, and the person on the other end of the call hears a synthetic voice say what you said — in your language or in theirs. Runs entirely on your machine. Windows and Linux.">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#fbfcfd">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f151b">
+<meta name="theme-color" content="#0b0e1a">
 <title>Voice2TTS</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='25' y='6' width='14' height='28' rx='7' fill='%232980b9'/%3E%3Cpath d='M17 30a15 15 0 0 0 30 0' stroke='%232980b9' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3Cpath d='M32 45v9M22 55h20' stroke='%232980b9' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338bdf8'/%3E%3Cstop offset='1' stop-color='%23a78bfa'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='25' y='6' width='14' height='28' rx='7' fill='url(%23g)'/%3E%3Cpath d='M17 30a15 15 0 0 0 30 0' stroke='url(%23g)' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3Cpath d='M32 45v9M22 55h20' stroke='url(%23g)' stroke-width='5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
+<!-- Shared gradients for every inline SVG on the page. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="aurora-grad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+    <linearGradient id="cablegrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+</svg>
+
+<div class="top">
+  <div class="wrap">
+    <a class="name" href="#">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="25" y="6" width="14" height="28" rx="7" fill="url(#aurora-grad)"/>
+        <path d="M17 30a15 15 0 0 0 30 0" stroke="url(#aurora-grad)" stroke-width="5" fill="none" stroke-linecap="round"/>
+        <path d="M32 45v9M22 55h20" stroke="url(#aurora-grad)" stroke-width="5" fill="none" stroke-linecap="round"/>
+      </svg>
+      Voice2TTS
+    </a>
+    <nav>
+      <a href="#install">Install</a>
+      <a href="#cable">The cable</a>
+      <a href="#window">The window</a>
+      <a href="#cli">CLI</a>
+      <a href="#trouble">Help</a>
+      <a href="doc/">Docs</a>
+      <a href="https://github.com/aldenparker/Voice2TTS">GitHub</a>
+    </nav>
+  </div>
+</div>
 
 <header class="hero">
   <div class="wrap">
     <!-- The tray icon, redrawn as vectors so it is crisp at any size. -->
     <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
-      <rect x="25" y="6" width="14" height="28" rx="7" fill="currentColor"/>
-      <path d="M17 30a15 15 0 0 0 30 0" stroke="currentColor" stroke-width="5" fill="none" stroke-linecap="round"/>
-      <path d="M32 45v9M22 55h20" stroke="currentColor" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <rect x="25" y="6" width="14" height="28" rx="7" fill="url(#aurora-grad)"/>
+      <path d="M17 30a15 15 0 0 0 30 0" stroke="url(#aurora-grad)" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <path d="M32 45v9M22 55h20" stroke="url(#aurora-grad)" stroke-width="5" fill="none" stroke-linecap="round"/>
     </svg>
     <h1>Voice2TTS</h1>
     <p class="pitch">Speak into your microphone, and the person on the other
@@ -86,29 +123,47 @@
     <p class="lead">Four ways in, all from the
     <a href="https://github.com/aldenparker/Voice2TTS/releases/latest">latest
     release</a>. Per-user on Windows, no administrator anywhere.</p>
-    <div class="targets">
-      <div class="target">
-        <h3>Windows</h3>
-        <p>Download <code>Voice2TTS-{{version}}-setup.exe</code> and run it.
-        SmartScreen will warn the first time: the installer is not code-signed,
-        and the <code>.sha256</code> beside it is how to check it.</p>
+
+    <div class="os-tabs">
+      <input type="radio" name="os" id="os-windows" checked>
+      <input type="radio" name="os" id="os-ubuntu">
+      <input type="radio" name="os" id="os-fedora">
+      <input type="radio" name="os" id="os-nix">
+      <div class="tabstrip">
+        <label for="os-windows">Windows</label>
+        <label for="os-ubuntu">Ubuntu / Debian</label>
+        <label for="os-fedora">Fedora</label>
+        <label for="os-nix">Nix</label>
       </div>
-      <div class="target">
-        <h3>Ubuntu / Debian</h3>
-        <pre><code>sudo apt install ./voice2tts_{{version}}-1_amd64.deb</code></pre>
-      </div>
-      <div class="target">
-        <h3>Fedora</h3>
-        <pre><code>sudo dnf install ./voice2tts-{{version}}-1.x86_64.rpm</code></pre>
-      </div>
-      <div class="target">
-        <h3>Nix</h3>
-        <pre><code>nix run github:aldenparker/Voice2TTS</code></pre>
-        <p>Builds from source. <code>#voice2tts-cuda</code> is the build that
-        uses the graphics card (needs <code>allowUnfree</code>, and compiles
-        CUDA device code for a while).</p>
+      <div class="panels">
+        <div class="panel panel-windows">
+          <p>Download <code>Voice2TTS-{{version}}-setup.exe</code> from the
+          <a href="https://github.com/aldenparker/Voice2TTS/releases/latest">latest
+          release</a> and run it. SmartScreen will warn the first time: the
+          installer is not code-signed, and the <code>.sha256</code> beside it
+          is how to check it.</p>
+        </div>
+        <div class="panel panel-ubuntu">
+          <p>Download the <code>.deb</code> from the
+          <a href="https://github.com/aldenparker/Voice2TTS/releases/latest">latest
+          release</a>, then:</p>
+          <pre><code>sudo apt install ./voice2tts_{{version}}-1_amd64.deb</code></pre>
+        </div>
+        <div class="panel panel-fedora">
+          <p>Download the <code>.rpm</code> from the
+          <a href="https://github.com/aldenparker/Voice2TTS/releases/latest">latest
+          release</a>, then:</p>
+          <pre><code>sudo dnf install ./voice2tts-{{version}}-1.x86_64.rpm</code></pre>
+        </div>
+        <div class="panel panel-nix">
+          <pre><code>nix run github:aldenparker/Voice2TTS</code></pre>
+          <p>Builds from source. The build that uses the graphics card is
+          <code>#voice2tts-cuda</code> (needs <code>allowUnfree</code>, and
+          compiles CUDA device code for a while).</p>
+        </div>
       </div>
     </div>
+
     <div class="note">
       <p><strong>The first run</strong> fetches what the installer does not
       carry, after asking: the ONNX Runtime (about 10&nbsp;MB), the speech
@@ -119,20 +174,20 @@
   </div>
 </section>
 
-<section id="cable">
+<section id="cable" class="alt">
   <div class="wrap">
     <h2>The cable</h2>
     <p class="lead">The synthetic voice has to reach the other program as if
     it were a microphone, which takes a virtual audio device.</p>
-    <div class="targets">
-      <div class="target">
+    <div class="pair">
+      <div class="card">
         <h3>Windows</h3>
         <p><a href="https://vb-audio.com/Cable/">VB-CABLE</a> (donationware,
         install it yourself). Voice2TTS recognises it, picks it as the
         speaker, and proves it carries audio by playing a tone through it and
         listening for it on the way back.</p>
       </div>
-      <div class="target">
+      <div class="card">
         <h3>Linux</h3>
         <p>A null sink does the job, no install:</p>
         <pre><code>pactl load-module module-null-sink \
@@ -220,7 +275,7 @@
   </div>
 </section>
 
-<section id="gpu">
+<section id="gpu" class="alt">
   <div class="wrap">
     <h2>The graphics card</h2>
     <p class="lead">The shipped binary uses CUDA when the runtime is there —
@@ -257,7 +312,7 @@
   </div>
 </section>
 
-<section id="updates">
+<section id="updates" class="alt">
   <div class="wrap">
     <h2>Updates</h2>
     <p class="lead">The window's check, or <code>voice2tts update</code>, asks
@@ -310,7 +365,7 @@
   </div>
 </section>
 
-<section id="internals">
+<section id="internals" class="alt">
   <div class="wrap">
     <h2>For the curious</h2>
     <p class="lead">The whole application is documented end to end — the doc
